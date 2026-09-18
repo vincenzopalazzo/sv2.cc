@@ -275,24 +275,26 @@ static int mine_and_submit(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job) {
 	volatile int stop = 0;
 	uint64_t t0, t1;
 	bool found = false;
-	int i;
+	int i, pass;
 	
 	if (nthreads < 1) nthreads = 1;
 	if (nthreads > 64) nthreads = 64;
 	
+	if (job->version_rolling_allowed) version |= 0x00002000; // roll one BIP 320 bit to prove it is honoured
+	t0 = (uint64_t)time(NULL);
+	
+	// Each pass covers the whole nonce space for one coinbase/ntime; when it
+	// is exhausted, roll the extranonce (extended channel) or ntime
+	// (standard channel, fixed coinbase) and go again, like a real miner.
+	for (pass = 0; !found && pass < 64; pass++) {
 	sv2_crypto_random(extranonce, sizeof(extranonce));
 	if (m->extended) {
 		sv2_share_merkle_root(sv2_bytes(job->prefix, job->prefix_len), sv2_bytes(m->extranonce_prefix, m->extranonce_prefix_len), sv2_bytes(extranonce, m->extranonce_size), sv2_bytes(job->suffix, job->suffix_len), job->merkle_path, job->merkle_path_count, root);
 	} else {
 		memcpy(root, job->merkle_root, 32);
+		ntime = m->min_ntime + (uint32_t)pass;
 	}
-	if (job->version_rolling_allowed) version |= 0x00002000; // roll one BIP 320 bit to prove it is honoured
-	
-	t0 = (uint64_t)time(NULL);
-	// One ntime value, the whole nonce space split across the threads; on
-	// a standard channel the coinbase is fixed so a random ntime offset
-	// within the allowed window keeps consecutive shares distinct.
-	if (!m->extended) ntime += (uint32_t)(extranonce[0] % 60);
+	stop = 0;
 	for (i = 0; i < nthreads; i++) {
 		jobs[i].version = version;
 		jobs[i].prev_hash = m->prev_hash;
@@ -319,9 +321,11 @@ static int mine_and_submit(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job) {
 			memcpy(hash, jobs[i].hash, 32);
 		}
 	}
+	if (!found) sv2_tool_log("nonce space exhausted on pass %d, rolling %s", pass + 1, m->extended ? "extranonce" : "ntime");
+	}
 	t1 = (uint64_t)time(NULL);
 	if (!found) {
-		sv2_tool_log("nonce space exhausted without a share (%d threads, %llu s)", nthreads, (unsigned long long)(t1 - t0));
+		sv2_tool_log("no share after %d passes (%d threads, %llu s)", pass, nthreads, (unsigned long long)(t1 - t0));
 		return SV2_ERR_INVALID;
 	}
 	
