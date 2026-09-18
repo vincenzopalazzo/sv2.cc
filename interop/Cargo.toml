@@ -1,0 +1,17 @@
+[package]
+name = "sri_peer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Interop harness: drives the SRI reference crates against sv2.cc"
+
+[dependencies]
+noise_sv2 = { git = "https://github.com/stratum-mining/stratum", features = ["std"] }
+codec_sv2 = { git = "https://github.com/stratum-mining/stratum", features = ["noise_sv2"] }
+framing_sv2 = { git = "https://github.com/stratum-mining/stratum" }
+binary_sv2 = { git = "https://github.com/stratum-mining/stratum" }
+mining_sv2 = { git = "https://github.com/stratum-mining/stratum" }
+common_messages_sv2 = { git = "https://github.com/stratum-mining/stratum" }
+secp256k1 = { version = "0.28", features = ["hashes", "rand-std"] }
+rand = "0.8"
+

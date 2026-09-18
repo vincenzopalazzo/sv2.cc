@@ -1,0 +1,93 @@
+# sv2.cc
+
+Stratum V2 in C, written to drop into [DATUM Gateway](https://github.com/OCEAN-xyz/datum_gateway)
+and to be portable enough for the [Bitaxe](https://github.com/bitaxeorg/ESP-Miner).
+
+The goal is an SV2 mining-protocol server inside DATUM Gateway, so a Bitaxe on
+SV2 mines against templates built by the operator's own Bitcoin Core node.
+`doc/BRAINSTORM.md` has the reasoning, the DATUM job-model mapping and the
+phasing. This repository is phase 1: the protocol core.
+
+## What is here
+
+| Path | Contents |
+|------|----------|
+| `src/sv2_codec.*` | Binary primitives (u8..u64, u24, u256, STR0_255, B0_32/255/64K/16M, SEQ0_*, OPTION) with bounded readers and writers |
+| `src/sv2_frame.*` | 6-byte frame header, channel_msg bit |
+| `src/sv2_msg_common.*` | SetupConnection, Success, Error, ChannelEndpointChanged, Reconnect |
+| `src/sv2_msg_mining.*` | Open{Standard,Extended}MiningChannel and Success, OpenMiningChannelError, New{,Extended}MiningJob, SetNewPrevHash, SetTarget, UpdateChannel, CloseChannel, SetExtranoncePrefix, SubmitShares{Standard,Extended,Success,Error}, SetGroupChannel |
+| `src/sv2_noise.*` | Noise_NX_Secp256k1+EllSwift_ChaChaPoly_SHA256 handshake (both roles), certificate signing and verification, encrypted frame transport with chunking, base58 authority keys |
+| `src/sv2_crypto.h` | Symmetric crypto interface; `sv2_crypto_sodium.c` is the libsodium backend |
+| `src/sv2_tests.c` | Unit tests |
+| `tools/sv2_pool_sim.c` | Minimal pool-side role: handshake, channels, synthetic jobs, share validation |
+| `tools/sv2_miner_sim.c` | Minimal mining device: handshake with a pinned authority key, CPU mines real shares |
+| `interop/` | Rust harness on the SRI reference crates, run against both simulators |
+
+Design rules, inherited from DATUM Gateway:
+
+- No dynamic allocation. Every message decodes into views over the caller's
+  buffer; every state machine is a fixed-size struct the caller owns.
+- No OS dependencies in `src/`. The only system-level interface is
+  `sv2_crypto.h`, so the same code can build against mbedTLS on ESP-IDF.
+- Every read is bounds checked and every length prefix is validated against
+  both the remaining payload and the type's maximum. A malformed frame is
+  an error code, never a crash.
+- Little endian is never assumed; byte access is explicit.
+
+## Building
+
+Dependencies: CMake 3.13+, a C11 compiler, libsodium, and libsecp256k1 0.4
+or newer built with the `ellswift`, `schnorrsig` and `extrakeys` modules.
+Distribution packages are often too old (Ubuntu 24.04 ships 0.2.0); build
+libsecp256k1 from source in that case:
+
+    git clone --depth 1 -b v0.7.1 https://github.com/bitcoin-core/secp256k1
+    cmake -S secp256k1 -B secp256k1/build -DSECP256K1_ENABLE_MODULE_ELLSWIFT=ON \
+        -DSECP256K1_BUILD_TESTS=OFF -DSECP256K1_BUILD_EXHAUSTIVE_TESTS=OFF \
+        -DSECP256K1_BUILD_BENCHMARK=OFF -DCMAKE_INSTALL_PREFIX=$HOME/.local
+    cmake --build secp256k1/build && cmake --install secp256k1/build
+
+Then:
+
+    PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig cmake -S . -B build
+    cmake --build build
+    ctest --test-dir build --output-on-failure
+
+`-DSV2_SANITIZE=ON` builds with ASan and UBSan; the test suite is expected
+to be clean under both.
+
+## Testing
+
+`ctest` runs two tests:
+
+- `unit`: codec round trips and malformed-input rejection for every message,
+  frame header layout, base58 authority keys, handshake success and every
+  failure mode (wrong authority key, expired certificate, tampered
+  handshake, out-of-order calls), transport chunking across the 65535-byte
+  Noise frame limit, replay and tamper detection, nonce exhaustion.
+- `end_to_end`: `sv2_pool_sim` and `sv2_miner_sim` complete a handshake with
+  certificate verification, open an extended channel, exchange a job, and
+  the pool validates three CPU-mined shares.
+
+`tests/interop.sh` runs the SRI reference implementation against both C
+roles, on standard and extended channels, and checks that a wrong authority
+key is refused in both directions. Build the harness first:
+
+    cargo build --release --manifest-path interop/Cargo.toml
+    tests/interop.sh build/sv2_pool_sim build/sv2_miner_sim interop/target/release/sri_peer
+
+Pass `-DSV2_SRI_PEER=/path/to/sri_peer` to CMake to register it with ctest.
+
+## Trying it by hand
+
+    build/sv2_pool_sim --port 34254 --diff-shift 16
+    # prints "authority: <base58>", the key a miner pins
+    build/sv2_miner_sim --port 34254 --authority <base58> --shares 5
+
+The simulators speak exactly what a Bitaxe on ESP-Miner expects, so
+pointing a Bitaxe at `sv2_pool_sim` with that authority key is the next
+manual check; the pool simulator will validate and accept its shares.
+
+## License
+
+Apache License 2.0, see `LICENSE`.

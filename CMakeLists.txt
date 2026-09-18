@@ -1,0 +1,84 @@
+cmake_minimum_required(VERSION 3.13)
+
+project(sv2cc VERSION 0.1.0 LANGUAGES C)
+
+# C11 is the floor: the code has to build with ESP-IDF's toolchain as well as
+# with whatever DATUM Gateway builds with.
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+option(SV2_BUILD_TOOLS "Build the pool and miner simulators" ON)
+option(SV2_BUILD_TESTS "Build the unit tests" ON)
+option(SV2_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(SV2_WERROR "Treat warnings as errors" ON)
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SODIUM REQUIRED libsodium)
+# ElligatorSwift arrived in libsecp256k1 0.4.0; distro packages older than
+# that (Ubuntu 24.04 ships 0.2.0) cannot do the SV2 handshake.
+pkg_check_modules(SECP256K1 REQUIRED libsecp256k1>=0.4.0)
+
+include(CheckIncludeFile)
+set(CMAKE_REQUIRED_INCLUDES ${SECP256K1_INCLUDE_DIRS})
+check_include_file(secp256k1_ellswift.h HAVE_SECP256K1_ELLSWIFT_H)
+if(NOT HAVE_SECP256K1_ELLSWIFT_H)
+	message(FATAL_ERROR "libsecp256k1 was built without the ellswift module; rebuild it with -DSECP256K1_ENABLE_MODULE_ELLSWIFT=ON")
+endif()
+
+set(SV2_WARNINGS -Wall -Wextra -Wshadow -Wvla -Wstrict-prototypes -Wmissing-prototypes -Wpointer-arith -Wcast-qual -Wformat=2)
+if(SV2_WERROR)
+	list(APPEND SV2_WARNINGS -Werror)
+endif()
+
+add_library(sv2 STATIC
+	src/sv2_codec.c
+	src/sv2_crypto_sodium.c
+	src/sv2_frame.c
+	src/sv2_msg_common.c
+	src/sv2_msg_mining.c
+	src/sv2_noise.c
+)
+target_include_directories(sv2 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${SODIUM_INCLUDE_DIRS} ${SECP256K1_INCLUDE_DIRS})
+target_link_directories(sv2 PUBLIC ${SODIUM_LIBRARY_DIRS} ${SECP256K1_LIBRARY_DIRS})
+target_link_libraries(sv2 PUBLIC ${SODIUM_LIBRARIES} ${SECP256K1_LIBRARIES})
+target_compile_options(sv2 PRIVATE ${SV2_WARNINGS} ${SODIUM_CFLAGS_OTHER} ${SECP256K1_CFLAGS_OTHER})
+# The library must never assume the host word size or alignment rules.
+target_compile_definitions(sv2 PUBLIC _FORTIFY_SOURCE=2)
+
+if(SV2_SANITIZE)
+	set(SV2_SAN_FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer)
+	target_compile_options(sv2 PUBLIC ${SV2_SAN_FLAGS})
+	target_link_options(sv2 PUBLIC ${SV2_SAN_FLAGS})
+endif()
+
+# Keep the runtime search path so a libsecp256k1 installed in a prefix
+# (needed on distros without 0.4+) is found without LD_LIBRARY_PATH.
+set(CMAKE_BUILD_RPATH ${SECP256K1_LIBRARY_DIRS} ${SODIUM_LIBRARY_DIRS})
+
+if(SV2_BUILD_TESTS)
+	enable_testing()
+	add_executable(sv2_tests src/sv2_tests.c)
+	target_link_libraries(sv2_tests PRIVATE sv2)
+	target_compile_options(sv2_tests PRIVATE ${SV2_WARNINGS})
+	add_test(NAME unit COMMAND sv2_tests)
+endif()
+
+if(SV2_BUILD_TOOLS)
+	add_executable(sv2_pool_sim tools/sv2_pool_sim.c tools/sv2_tool_net.c tools/sv2_share.c)
+	target_link_libraries(sv2_pool_sim PRIVATE sv2)
+	target_compile_options(sv2_pool_sim PRIVATE ${SV2_WARNINGS})
+	
+	add_executable(sv2_miner_sim tools/sv2_miner_sim.c tools/sv2_tool_net.c tools/sv2_share.c)
+	target_link_libraries(sv2_miner_sim PRIVATE sv2)
+	target_compile_options(sv2_miner_sim PRIVATE ${SV2_WARNINGS})
+	
+	if(SV2_BUILD_TESTS)
+		add_test(NAME end_to_end COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/end_to_end.sh $<TARGET_FILE:sv2_pool_sim> $<TARGET_FILE:sv2_miner_sim>)
+		# Cross-implementation test against the SRI crates; see interop/README.md
+		set(SV2_SRI_PEER "" CACHE FILEPATH "Path to the sri_peer binary built from interop/")
+		if(SV2_SRI_PEER)
+			add_test(NAME interop COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/interop.sh $<TARGET_FILE:sv2_pool_sim> $<TARGET_FILE:sv2_miner_sim> ${SV2_SRI_PEER})
+		endif()
+	endif()
+endif()

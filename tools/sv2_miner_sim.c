@@ -1,0 +1,494 @@
+/*
+ *
+ * sv2.cc
+ * Stratum V2 in C for DATUM Gateway and the Bitaxe
+ *
+ * ---
+ *
+ * Copyright (c) 2026 Vincenzo Palazzo and contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ */
+
+// sv2_miner_sim: a mining device that talks SV2 the way a Bitaxe does.
+// Noise initiator with a pinned authority key, SetupConnection requiring
+// version rolling, one extended (or standard) channel, and a CPU nonce loop
+// that submits real shares against the job it was given.
+
+#define _POSIX_C_SOURCE 200809L
+
+#include <getopt.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "sv2_msg_common.h"
+#include "sv2_msg_mining.h"
+#include "sv2_share.h"
+#include "sv2_tool_net.h"
+
+#define MAX_JOBS 8
+
+typedef struct {
+	bool valid;
+	bool active;
+	uint32_t job_id;
+	uint32_t version;
+	bool version_rolling_allowed;
+	unsigned char merkle_root[32]; // standard channels
+	unsigned char prefix[65536];
+	uint32_t prefix_len;
+	unsigned char suffix[65536];
+	uint32_t suffix_len;
+	unsigned char merkle_path[255 * 32];
+	uint8_t merkle_path_count;
+} T_MINER_JOB;
+
+typedef struct {
+	bool extended;
+	uint32_t channel_id;
+	unsigned char extranonce_prefix[32];
+	uint8_t extranonce_prefix_len;
+	uint16_t extranonce_size;
+	unsigned char target[32];
+	bool has_prev_hash;
+	unsigned char prev_hash[32];
+	uint32_t min_ntime;
+	uint32_t nbits;
+	T_MINER_JOB jobs[MAX_JOBS];
+	uint32_t seq;
+	uint32_t accepted;
+	uint32_t rejected;
+} T_MINER;
+
+#define ENC_BUF(c) ((c)->tx + sizeof((c)->tx) / 2)
+#define ENC_CAP(c) ((uint32_t)(sizeof((c)->tx) / 2))
+
+static T_MINER_JOB *job_slot(T_MINER *m, uint32_t job_id) {
+	unsigned int i;
+	for (i = 0; i < MAX_JOBS; i++) {
+		if (m->jobs[i].valid && m->jobs[i].job_id == job_id) return &m->jobs[i];
+	}
+	for (i = 0; i < MAX_JOBS; i++) {
+		if (!m->jobs[i].valid) return &m->jobs[i];
+	}
+	return &m->jobs[job_id % MAX_JOBS];
+}
+
+static T_MINER_JOB *active_job(T_MINER *m) {
+	unsigned int i;
+	for (i = 0; i < MAX_JOBS; i++) {
+		if (m->jobs[i].valid && m->jobs[i].active) return &m->jobs[i];
+	}
+	return NULL;
+}
+
+// Returns SV2_OK on a handled message, positive 2 when a share reply
+// arrived (accepted or rejected), negative on a fatal problem.
+static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
+	T_SV2_FRAME_HEADER h;
+	const unsigned char *payload = frame + SV2_FRAME_HEADER_SIZE;
+	uint32_t plen;
+	
+	if (sv2_frame_header_parse(frame, len, &h) != SV2_OK) return SV2_ERR_INVALID;
+	plen = h.msg_length;
+	if (sv2_frame_extension(&h) != SV2_EXTENSION_BASE) return SV2_OK;
+	if (sv2_frame_is_channel_msg(&h) != sv2_msg_has_channel_bit(h.msg_type)) {
+		sv2_tool_log("channel bit wrong for msg 0x%02x", h.msg_type);
+		return SV2_ERR_INVALID;
+	}
+	
+	switch (h.msg_type) {
+		case SV2_MSG_NEW_EXTENDED_MINING_JOB: {
+			T_SV2_MSG_NEW_EXTENDED_MINING_JOB j;
+			T_MINER_JOB *slot;
+			if (sv2_msg_new_extended_mining_job_decode(payload, plen, &j) != SV2_OK) return SV2_ERR_INVALID;
+			if (j.channel_id != m->channel_id) return SV2_OK;
+			if (!m->extended) return SV2_OK;
+			slot = job_slot(m, j.job_id);
+			memset(slot, 0, sizeof(*slot));
+			slot->valid = true;
+			slot->job_id = j.job_id;
+			slot->version = j.version;
+			slot->version_rolling_allowed = j.version_rolling_allowed;
+			slot->prefix_len = j.coinbase_tx_prefix.len;
+			memcpy(slot->prefix, j.coinbase_tx_prefix.data, slot->prefix_len);
+			slot->suffix_len = j.coinbase_tx_suffix.len;
+			memcpy(slot->suffix, j.coinbase_tx_suffix.data, slot->suffix_len);
+			slot->merkle_path_count = j.merkle_path_count;
+			memcpy(slot->merkle_path, j.merkle_path.data, j.merkle_path.len);
+			if (j.has_min_ntime) {
+				// a non-future job replaces the active one on the current chain tip
+				unsigned int i;
+				for (i = 0; i < MAX_JOBS; i++) m->jobs[i].active = false;
+				slot->active = m->has_prev_hash;
+				if (j.min_ntime > m->min_ntime) m->min_ntime = j.min_ntime;
+			}
+			sv2_tool_log("NewExtendedMiningJob id=%u future=%d prefix=%u suffix=%u path=%u", j.job_id, !j.has_min_ntime, slot->prefix_len, slot->suffix_len, slot->merkle_path_count);
+			return SV2_OK;
+		}
+		case SV2_MSG_NEW_MINING_JOB: {
+			T_SV2_MSG_NEW_MINING_JOB j;
+			T_MINER_JOB *slot;
+			if (sv2_msg_new_mining_job_decode(payload, plen, &j) != SV2_OK) return SV2_ERR_INVALID;
+			if (j.channel_id != m->channel_id || m->extended) return SV2_OK;
+			slot = job_slot(m, j.job_id);
+			memset(slot, 0, sizeof(*slot));
+			slot->valid = true;
+			slot->job_id = j.job_id;
+			slot->version = j.version;
+			memcpy(slot->merkle_root, j.merkle_root, 32);
+			if (j.has_min_ntime) {
+				unsigned int i;
+				for (i = 0; i < MAX_JOBS; i++) m->jobs[i].active = false;
+				slot->active = m->has_prev_hash;
+			}
+			sv2_tool_log("NewMiningJob id=%u future=%d", j.job_id, !j.has_min_ntime);
+			return SV2_OK;
+		}
+		case SV2_MSG_SET_NEW_PREV_HASH: {
+			T_SV2_MSG_SET_NEW_PREV_HASH p;
+			T_MINER_JOB *slot;
+			unsigned int i;
+			if (sv2_msg_set_new_prev_hash_decode(payload, plen, &p) != SV2_OK) return SV2_ERR_INVALID;
+			if (p.channel_id != m->channel_id) return SV2_OK;
+			memcpy(m->prev_hash, p.prev_hash, 32);
+			m->min_ntime = p.min_ntime;
+			m->nbits = p.nbits;
+			m->has_prev_hash = true;
+			for (i = 0; i < MAX_JOBS; i++) m->jobs[i].active = false;
+			slot = job_slot(m, p.job_id);
+			if (slot->valid && slot->job_id == p.job_id) {
+				slot->active = true;
+				sv2_tool_log("SetNewPrevHash activates job %u", p.job_id);
+			} else {
+				sv2_tool_log("SetNewPrevHash for unknown job %u", p.job_id);
+			}
+			return SV2_OK;
+		}
+		case SV2_MSG_SET_TARGET: {
+			T_SV2_MSG_SET_TARGET t;
+			if (sv2_msg_set_target_decode(payload, plen, &t) != SV2_OK) return SV2_ERR_INVALID;
+			if (t.channel_id != m->channel_id) return SV2_OK;
+			memcpy(m->target, t.maximum_target, 32);
+			sv2_tool_log("SetTarget");
+			return SV2_OK;
+		}
+		case SV2_MSG_SUBMIT_SHARES_SUCCESS: {
+			T_SV2_MSG_SUBMIT_SHARES_SUCCESS s;
+			if (sv2_msg_submit_shares_success_decode(payload, plen, &s) != SV2_OK) return SV2_ERR_INVALID;
+			m->accepted += s.new_submits_accepted_count;
+			sv2_tool_log("SubmitSharesSuccess last_seq=%u accepted=%u sum=%llu", s.last_sequence_number, s.new_submits_accepted_count, (unsigned long long)s.new_shares_sum);
+			return 2;
+		}
+		case SV2_MSG_SUBMIT_SHARES_ERROR: {
+			T_SV2_MSG_SUBMIT_SHARES_ERROR e;
+			char code[256];
+			if (sv2_msg_submit_shares_error_decode(payload, plen, &e) != SV2_OK) return SV2_ERR_INVALID;
+			sv2_str_copy(code, sizeof(code), e.error_code);
+			m->rejected++;
+			sv2_tool_log("SubmitSharesError seq=%u: %s", e.sequence_number, code);
+			return 2;
+		}
+		case SV2_MSG_SET_EXTRANONCE_PREFIX: {
+			T_SV2_MSG_SET_EXTRANONCE_PREFIX p;
+			if (sv2_msg_set_extranonce_prefix_decode(payload, plen, &p) != SV2_OK) return SV2_ERR_INVALID;
+			if (p.channel_id != m->channel_id) return SV2_OK;
+			m->extranonce_prefix_len = (uint8_t)p.extranonce_prefix.len;
+			memcpy(m->extranonce_prefix, p.extranonce_prefix.data, p.extranonce_prefix.len);
+			sv2_tool_log("SetExtranoncePrefix");
+			return SV2_OK;
+		}
+		case SV2_MSG_CLOSE_CHANNEL: {
+			sv2_tool_log("CloseChannel from pool");
+			return SV2_ERR_STATE;
+		}
+		case SV2_MSG_RECONNECT: {
+			sv2_tool_log("Reconnect from pool");
+			return SV2_ERR_STATE;
+		}
+		default: {
+			sv2_tool_log("unhandled message type 0x%02x (%u bytes)", h.msg_type, plen);
+			return SV2_OK;
+		}
+	}
+}
+
+static int mine_and_submit(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job) {
+	unsigned char extranonce[32], root[32], hash[32];
+	uint32_t nonce, ntime = m->min_ntime, version = job->version;
+	uint64_t tries = 0;
+	
+	// Start from a random nonce so a standard channel, where the coinbase
+	// is fixed, does not produce the same share twice.
+	sv2_crypto_random(extranonce, sizeof(extranonce));
+	sv2_crypto_random((unsigned char *)&nonce, sizeof(nonce));
+	if (m->extended) {
+		sv2_share_merkle_root(sv2_bytes(job->prefix, job->prefix_len), sv2_bytes(m->extranonce_prefix, m->extranonce_prefix_len), sv2_bytes(extranonce, m->extranonce_size), sv2_bytes(job->suffix, job->suffix_len), job->merkle_path, job->merkle_path_count, root);
+	} else {
+		memcpy(root, job->merkle_root, 32);
+	}
+	if (job->version_rolling_allowed) version |= 0x00002000; // roll one BIP 320 bit to prove it is honoured
+	
+	for (;; nonce++) {
+		tries++;
+		sv2_share_header_hash(version, m->prev_hash, root, ntime, m->nbits, nonce, hash);
+		if (sv2_share_meets_target(hash, m->target)) break;
+		if (nonce == 0xFFFFFFFFu) {
+			ntime++;
+			nonce = 0;
+		}
+	}
+	
+	{
+		char hex[65];
+		sv2_share_hex(hash, 32, hex);
+		sv2_tool_log("found share after %llu hashes: %s", (unsigned long long)tries, hex);
+	}
+	
+	if (m->extended) {
+		T_SV2_MSG_SUBMIT_SHARES_EXTENDED s;
+		s.channel_id = m->channel_id;
+		s.sequence_number = m->seq++;
+		s.job_id = job->job_id;
+		s.nonce = nonce;
+		s.ntime = ntime;
+		s.version = version;
+		s.extranonce = sv2_bytes(extranonce, m->extranonce_size);
+		return sv2_tool_send_frame(c, ENC_BUF(c), (uint32_t)sv2_msg_submit_shares_extended_encode(ENC_BUF(c), ENC_CAP(c), &s));
+	} else {
+		T_SV2_MSG_SUBMIT_SHARES_STANDARD s;
+		s.channel_id = m->channel_id;
+		s.sequence_number = m->seq++;
+		s.job_id = job->job_id;
+		s.nonce = nonce;
+		s.ntime = ntime;
+		s.version = version;
+		return sv2_tool_send_frame(c, ENC_BUF(c), (uint32_t)sv2_msg_submit_shares_standard_encode(ENC_BUF(c), ENC_CAP(c), &s));
+	}
+}
+
+static void usage(void) {
+	fprintf(stderr,
+		"usage: sv2_miner_sim [--host H] [--port P] [--authority B58] [--user U] [--shares N] [--standard]\n"
+		"  --host       pool host (default 127.0.0.1)\n"
+		"  --port       pool port (default 34254)\n"
+		"  --authority  pool authority public key, base58 (default: unauthenticated)\n"
+		"  --authority-hex  the same key as 64 hex characters\n"
+		"  --user       user identity (default bc1qexample.sim)\n"
+		"  --shares     stop after N accepted shares (default 1)\n"
+		"  --standard   open a standard channel instead of an extended one\n");
+}
+
+int main(int argc, char **argv) {
+	static T_SV2_TOOL_CONN conn;
+	static T_MINER miner;
+	static const struct option opts[] = {
+		{ "host", required_argument, NULL, 'H' },
+		{ "port", required_argument, NULL, 'p' },
+		{ "authority", required_argument, NULL, 'a' },
+		{ "authority-hex", required_argument, NULL, 'x' },
+		{ "user", required_argument, NULL, 'u' },
+		{ "shares", required_argument, NULL, 's' },
+		{ "standard", no_argument, NULL, 'S' },
+		{ "help", no_argument, NULL, 'h' },
+		{ 0, 0, 0, 0 }
+	};
+	const char *host = "127.0.0.1";
+	const char *user = "bc1qexample.sim";
+	uint16_t port = 34254;
+	uint32_t want_shares = 1;
+	bool standard = false;
+	unsigned char authority_pk[32];
+	bool have_authority = false;
+	secp256k1_context *secp;
+	int ch, r;
+	
+	while ((ch = getopt_long(argc, argv, "H:p:a:x:u:s:Sh", opts, NULL)) != -1) {
+		switch (ch) {
+			case 'H': host = optarg; break;
+			case 'p': port = (uint16_t)atoi(optarg); break;
+			case 'a':
+				if (sv2_noise_authority_pk_from_base58(optarg, authority_pk) != SV2_OK) {
+					sv2_tool_log("bad authority key");
+					return 2;
+				}
+				have_authority = true;
+				break;
+			case 'x': {
+				size_t i;
+				if (strlen(optarg) != 64) { sv2_tool_log("bad authority hex"); return 2; }
+				for (i = 0; i < 32; i++) {
+					unsigned int v;
+					if (sscanf(optarg + i * 2, "%2x", &v) != 1) { sv2_tool_log("bad authority hex"); return 2; }
+					authority_pk[i] = (unsigned char)v;
+				}
+				have_authority = true;
+				break;
+			}
+			case 'u': user = optarg; break;
+			case 's': want_shares = (uint32_t)atoi(optarg); break;
+			case 'S': standard = true; break;
+			default: usage(); return 2;
+		}
+	}
+	
+	signal(SIGPIPE, SIG_IGN);
+	if (sv2_crypto_init() != SV2_OK) return 1;
+	secp = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+	{
+		unsigned char seed[32];
+		sv2_crypto_random(seed, sizeof(seed));
+		if (!secp256k1_context_randomize(secp, seed)) {
+			sv2_tool_log("context randomize failed");
+			return 1;
+		}
+	}
+	
+	memset(&miner, 0, sizeof(miner));
+	miner.extended = !standard;
+	
+	conn.fd = sv2_tool_connect(host, port);
+	if (conn.fd < 0) {
+		sv2_tool_log("connect to %s:%u failed", host, (unsigned)port);
+		return 1;
+	}
+	if (sv2_noise_init_initiator(&conn.noise, secp, have_authority ? authority_pk : NULL) != SV2_OK) return 1;
+	r = sv2_tool_handshake_initiator(&conn, sv2_tool_now());
+	if (r != SV2_OK) {
+		sv2_tool_log("handshake failed: %d%s", r, r == SV2_ERR_CERT ? " (certificate rejected)" : "");
+		return 1;
+	}
+	sv2_tool_log("handshake complete, responder %s", conn.noise.cert.authenticated ? "authenticated" : "NOT authenticated");
+	
+	{
+		T_SV2_MSG_SETUP_CONNECTION s;
+		memset(&s, 0, sizeof(s));
+		s.protocol = SV2_PROTOCOL_MINING;
+		s.min_version = SV2_PROTOCOL_VERSION;
+		s.max_version = SV2_PROTOCOL_VERSION;
+		s.flags = SV2_SETUP_FLAG_REQUIRES_VERSION_ROLLING;
+		s.endpoint_host = sv2_str(host);
+		s.endpoint_port = port;
+		s.vendor = sv2_str("sv2.cc");
+		s.hardware_version = sv2_str("sim");
+		s.firmware = sv2_str("sv2_miner_sim 0.1");
+		s.device_id = sv2_str("");
+		r = sv2_tool_send_frame(&conn, ENC_BUF(&conn), (uint32_t)sv2_msg_setup_connection_encode(ENC_BUF(&conn), ENC_CAP(&conn), &s));
+		if (r != SV2_OK) return 1;
+	}
+	{
+		T_SV2_FRAME_HEADER h;
+		T_SV2_MSG_SETUP_CONNECTION_SUCCESS ok;
+		r = sv2_tool_recv_frame(&conn);
+		if (r < 0 || sv2_frame_header_parse(conn.frame, (uint32_t)r, &h) != SV2_OK) return 1;
+		if (h.msg_type != SV2_MSG_SETUP_CONNECTION_SUCCESS) {
+			sv2_tool_log("SetupConnection rejected (msg 0x%02x)", h.msg_type);
+			return 1;
+		}
+		if (sv2_msg_setup_connection_success_decode(conn.frame + 6, h.msg_length, &ok) != SV2_OK) return 1;
+		if (ok.flags & SV2_SETUP_SUCCESS_FLAG_REQUIRES_FIXED_VERSION) {
+			sv2_tool_log("pool requires a fixed version, giving up");
+			return 1;
+		}
+		if (standard && (ok.flags & SV2_SETUP_SUCCESS_FLAG_REQUIRES_EXTENDED_CHANNELS)) {
+			sv2_tool_log("pool requires extended channels, giving up");
+			return 1;
+		}
+		sv2_tool_log("SetupConnectionSuccess version=%u flags=0x%x", ok.used_version, ok.flags);
+	}
+	
+	if (miner.extended) {
+		T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL o;
+		o.request_id = 1;
+		o.user_identity = sv2_str(user);
+		o.nominal_hash_rate = 1.0e6f;
+		memset(o.max_target, 0xFF, 32);
+		o.min_extranonce_size = 8;
+		r = sv2_tool_send_frame(&conn, ENC_BUF(&conn), (uint32_t)sv2_msg_open_extended_mining_channel_encode(ENC_BUF(&conn), ENC_CAP(&conn), &o));
+	} else {
+		T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL o;
+		o.request_id = 1;
+		o.user_identity = sv2_str(user);
+		o.nominal_hash_rate = 1.0e6f;
+		memset(o.max_target, 0xFF, 32);
+		r = sv2_tool_send_frame(&conn, ENC_BUF(&conn), (uint32_t)sv2_msg_open_standard_mining_channel_encode(ENC_BUF(&conn), ENC_CAP(&conn), &o));
+	}
+	if (r != SV2_OK) return 1;
+	{
+		T_SV2_FRAME_HEADER h;
+		r = sv2_tool_recv_frame(&conn);
+		if (r < 0 || sv2_frame_header_parse(conn.frame, (uint32_t)r, &h) != SV2_OK) return 1;
+		if (h.msg_type == SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS && miner.extended) {
+			T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS ok;
+			if (sv2_msg_open_extended_mining_channel_success_decode(conn.frame + 6, h.msg_length, &ok) != SV2_OK) return 1;
+			if (ok.extranonce_size < 8 || ok.extranonce_size + ok.extranonce_prefix.len > 32) {
+				sv2_tool_log("unacceptable extranonce layout");
+				return 1;
+			}
+			miner.channel_id = ok.channel_id;
+			memcpy(miner.target, ok.target, 32);
+			miner.extranonce_size = ok.extranonce_size;
+			miner.extranonce_prefix_len = (uint8_t)ok.extranonce_prefix.len;
+			memcpy(miner.extranonce_prefix, ok.extranonce_prefix.data, ok.extranonce_prefix.len);
+			sv2_tool_log("OpenExtendedMiningChannelSuccess channel=%u extranonce_size=%u prefix_len=%u", ok.channel_id, ok.extranonce_size, (unsigned)ok.extranonce_prefix.len);
+		} else if (h.msg_type == SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS && !miner.extended) {
+			T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS ok;
+			if (sv2_msg_open_standard_mining_channel_success_decode(conn.frame + 6, h.msg_length, &ok) != SV2_OK) return 1;
+			miner.channel_id = ok.channel_id;
+			memcpy(miner.target, ok.target, 32);
+			sv2_tool_log("OpenStandardMiningChannelSuccess channel=%u", ok.channel_id);
+		} else {
+			sv2_tool_log("channel open rejected (msg 0x%02x)", h.msg_type);
+			return 1;
+		}
+	}
+	
+	while (miner.accepted < want_shares) {
+		T_MINER_JOB *job = active_job(&miner);
+		if (miner.rejected >= want_shares) {
+			sv2_tool_log("giving up: %u rejected", miner.rejected);
+			return 1;
+		}
+		if (job && miner.has_prev_hash) {
+			r = mine_and_submit(&conn, &miner, job);
+			if (r != SV2_OK) return 1;
+			// wait for the verdict before mining the next one
+			for (;;) {
+				r = sv2_tool_recv_frame(&conn);
+				if (r < 0) {
+					sv2_tool_log("connection lost: %d", r);
+					return 1;
+				}
+				r = handle_frame(&miner, conn.frame, (uint32_t)r);
+				if (r < 0) return 1;
+				if (r == 2) break;
+			}
+			continue;
+		}
+		r = sv2_tool_recv_frame(&conn);
+		if (r < 0) {
+			sv2_tool_log("connection lost: %d", r);
+			return 1;
+		}
+		if (handle_frame(&miner, conn.frame, (uint32_t)r) < 0) return 1;
+	}
+	
+	sv2_tool_log("done: %u accepted, %u rejected", miner.accepted, miner.rejected);
+	close(conn.fd);
+	secp256k1_context_destroy(secp);
+	return miner.rejected ? 1 : 0;
+}
