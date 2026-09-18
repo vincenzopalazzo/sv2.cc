@@ -1,0 +1,3 @@
+[submodule "third_party/datum_gateway"]
+	path = third_party/datum_gateway
+	url = https://github.com/OCEAN-xyz/datum_gateway

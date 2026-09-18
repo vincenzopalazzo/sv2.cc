@@ -6,7 +6,8 @@ and to be portable enough for the [Bitaxe](https://github.com/bitaxeorg/ESP-Mine
 The goal is an SV2 mining-protocol server inside DATUM Gateway, so a Bitaxe on
 SV2 mines against templates built by the operator's own Bitcoin Core node.
 `doc/BRAINSTORM.md` has the reasoning, the DATUM job-model mapping and the
-phasing. This repository is phase 1: the protocol core.
+phasing. Phase 1 is the protocol core; phase 2, in `datum/`, is the server
+inside the gateway.
 
 ## What is here
 
@@ -22,6 +23,9 @@ phasing. This repository is phase 1: the protocol core.
 | `tools/sv2_pool_sim.c` | Minimal pool-side role: handshake, channels, synthetic jobs, share validation |
 | `tools/sv2_miner_sim.c` | Minimal mining device: handshake with a pinned authority key, CPU mines real shares |
 | `interop/` | Rust harness on the SRI reference crates, run against both simulators |
+| `datum/` | The DATUM Gateway integration: `datum_sv2.c` plus the patch DATUM needs, see `datum/README.md` |
+| `third_party/datum_gateway` | Pinned DATUM Gateway submodule that `datum/build.sh` patches and builds |
+| `tests/fake_bitcoind.py` | JSON-RPC stand-in for bitcoind with regtest difficulty, for the DATUM end-to-end test |
 
 Design rules, inherited from DATUM Gateway:
 
@@ -77,6 +81,14 @@ key is refused in both directions. Build the harness first:
     tests/interop.sh build/sv2_pool_sim build/sv2_miner_sim interop/target/release/sri_peer
 
 Pass `-DSV2_SRI_PEER=/path/to/sri_peer` to CMake to register it with ctest.
+
+`tests/datum_end_to_end.sh` builds nothing itself; after `datum/build.sh`
+it runs a fake bitcoind, the patched gateway and the miner simulator and
+checks that a block mined over SV2 is submitted and accepted:
+
+    git submodule update --init
+    PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig datum/build.sh
+    tests/datum_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim
 
 ## Trying it by hand
 

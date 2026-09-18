@@ -49,4 +49,14 @@ void sv2_share_target_from_shift(unsigned int shift, unsigned char target[32]);
 
 void sv2_share_hex(const unsigned char *in, size_t len, char *out);
 
+// Scan nonce_count nonces from nonce_start for a header hash at or below
+// target, keeping the midstate of the constant first 64 bytes.  Returns 1
+// with *found_nonce and hash filled in, 0 when the range is exhausted or
+// *stop became non-zero.
+int sv2_share_scan(uint32_t version, const unsigned char prev_hash[32], const unsigned char merkle_root[32], uint32_t ntime, uint32_t nbits, uint32_t nonce_start, uint32_t nonce_count, const unsigned char target[32], uint32_t *found_nonce, unsigned char hash[32], volatile int *stop);
+
+// Cross-check sv2_share_scan() against the reference hash on a few inputs;
+// returns true when they agree.
+bool sv2_share_scan_selftest(void);
+
 #endif

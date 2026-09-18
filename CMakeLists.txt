@@ -14,6 +14,7 @@ option(SV2_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer"
 option(SV2_WERROR "Treat warnings as errors" ON)
 
 find_package(PkgConfig REQUIRED)
+find_package(Threads REQUIRED)
 pkg_check_modules(SODIUM REQUIRED libsodium)
 # ElligatorSwift arrived in libsecp256k1 0.4.0; distro packages older than
 # that (Ubuntu 24.04 ships 0.2.0) cannot do the SV2 handshake.
@@ -65,11 +66,12 @@ if(SV2_BUILD_TESTS)
 endif()
 
 if(SV2_BUILD_TOOLS)
-	add_executable(sv2_pool_sim tools/sv2_pool_sim.c tools/sv2_tool_net.c tools/sv2_share.c)
+	add_executable(sv2_pool_sim tools/sv2_pool_sim.c tools/sv2_tool_net.c tools/sv2_share.c tools/sv2_sha256.c)
 	target_link_libraries(sv2_pool_sim PRIVATE sv2)
 	target_compile_options(sv2_pool_sim PRIVATE ${SV2_WARNINGS})
 	
-	add_executable(sv2_miner_sim tools/sv2_miner_sim.c tools/sv2_tool_net.c tools/sv2_share.c)
+	add_executable(sv2_miner_sim tools/sv2_miner_sim.c tools/sv2_tool_net.c tools/sv2_share.c tools/sv2_sha256.c)
+	target_link_libraries(sv2_miner_sim PRIVATE Threads::Threads)
 	target_link_libraries(sv2_miner_sim PRIVATE sv2)
 	target_compile_options(sv2_miner_sim PRIVATE ${SV2_WARNINGS})
 	

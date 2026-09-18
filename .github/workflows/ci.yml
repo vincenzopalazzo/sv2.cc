@@ -60,3 +60,31 @@ jobs:
           cmake --build build -j
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  datum:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libsodium-dev libcurl4-openssl-dev libjansson-dev libmicrohttpd-dev
+      - name: Build libsecp256k1 with ellswift
+        run: |
+          git clone --depth 1 -b v0.7.1 https://github.com/bitcoin-core/secp256k1 /tmp/secp256k1
+          cmake -S /tmp/secp256k1 -B /tmp/secp256k1/build -DCMAKE_BUILD_TYPE=Release \
+            -DSECP256K1_ENABLE_MODULE_ELLSWIFT=ON -DSECP256K1_ENABLE_MODULE_SCHNORRSIG=ON \
+            -DSECP256K1_ENABLE_MODULE_EXTRAKEYS=ON -DSECP256K1_BUILD_TESTS=OFF \
+            -DSECP256K1_BUILD_EXHAUSTIVE_TESTS=OFF -DSECP256K1_BUILD_BENCHMARK=OFF \
+            -DSECP256K1_BUILD_CTIME_TESTS=OFF -DCMAKE_INSTALL_PREFIX=$HOME/.local
+          cmake --build /tmp/secp256k1/build -j
+          cmake --install /tmp/secp256k1/build
+      - name: Build sv2.cc tools
+        run: |
+          PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+      - name: Build the patched DATUM Gateway
+        run: PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig datum/build.sh
+      - name: Mine a block through DATUM over SV2
+        run: tests/datum_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim 1

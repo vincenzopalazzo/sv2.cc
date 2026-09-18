@@ -29,6 +29,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <getopt.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +39,7 @@
 #include "sv2_msg_common.h"
 #include "sv2_msg_mining.h"
 #include "sv2_share.h"
+#include "sv2_sha256.h"
 #include "sv2_tool_net.h"
 
 #define MAX_JOBS 8
@@ -72,6 +74,7 @@ typedef struct {
 	uint32_t seq;
 	uint32_t accepted;
 	uint32_t rejected;
+	uint32_t activations;
 } T_MINER;
 
 #define ENC_BUF(c) ((c)->tx + sizeof((c)->tx) / 2)
@@ -173,6 +176,7 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 			slot = job_slot(m, p.job_id);
 			if (slot->valid && slot->job_id == p.job_id) {
 				slot->active = true;
+				m->activations++;
 				sv2_tool_log("SetNewPrevHash activates job %u", p.job_id);
 			} else {
 				sv2_tool_log("SetNewPrevHash for unknown job %u", p.job_id);
@@ -227,15 +231,45 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 	}
 }
 
+static int mine_threads = 0;
+
+typedef struct {
+	uint32_t version;
+	const unsigned char *prev_hash;
+	const unsigned char *merkle_root;
+	uint32_t ntime;
+	uint32_t nbits;
+	uint32_t nonce_start;
+	uint32_t nonce_count;
+	const unsigned char *target;
+	volatile int *stop;
+	int found;
+	uint32_t nonce;
+	unsigned char hash[32];
+} T_SCAN_JOB;
+
+static void *scan_thread(void *arg) {
+	T_SCAN_JOB *j = arg;
+	j->found = sv2_share_scan(j->version, j->prev_hash, j->merkle_root, j->ntime, j->nbits, j->nonce_start, j->nonce_count, j->target, &j->nonce, j->hash, j->stop);
+	if (j->found) *j->stop = 1;
+	return NULL;
+}
+
 static int mine_and_submit(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job) {
 	unsigned char extranonce[32], root[32], hash[32];
-	uint32_t nonce, ntime = m->min_ntime, version = job->version;
-	uint64_t tries = 0;
+	uint32_t nonce = 0, ntime = m->min_ntime, version = job->version;
+	int nthreads = mine_threads > 0 ? mine_threads : (int)sysconf(_SC_NPROCESSORS_ONLN);
+	pthread_t threads[64];
+	T_SCAN_JOB jobs[64];
+	volatile int stop = 0;
+	uint64_t t0, t1;
+	bool found = false;
+	int i;
 	
-	// Start from a random nonce so a standard channel, where the coinbase
-	// is fixed, does not produce the same share twice.
+	if (nthreads < 1) nthreads = 1;
+	if (nthreads > 64) nthreads = 64;
+	
 	sv2_crypto_random(extranonce, sizeof(extranonce));
-	sv2_crypto_random((unsigned char *)&nonce, sizeof(nonce));
 	if (m->extended) {
 		sv2_share_merkle_root(sv2_bytes(job->prefix, job->prefix_len), sv2_bytes(m->extranonce_prefix, m->extranonce_prefix_len), sv2_bytes(extranonce, m->extranonce_size), sv2_bytes(job->suffix, job->suffix_len), job->merkle_path, job->merkle_path_count, root);
 	} else {
@@ -243,20 +277,47 @@ static int mine_and_submit(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job) {
 	}
 	if (job->version_rolling_allowed) version |= 0x00002000; // roll one BIP 320 bit to prove it is honoured
 	
-	for (;; nonce++) {
-		tries++;
-		sv2_share_header_hash(version, m->prev_hash, root, ntime, m->nbits, nonce, hash);
-		if (sv2_share_meets_target(hash, m->target)) break;
-		if (nonce == 0xFFFFFFFFu) {
-			ntime++;
-			nonce = 0;
+	t0 = (uint64_t)time(NULL);
+	// One ntime value, the whole nonce space split across the threads; on
+	// a standard channel the coinbase is fixed so a random ntime offset
+	// within the allowed window keeps consecutive shares distinct.
+	if (!m->extended) ntime += (uint32_t)(extranonce[0] % 60);
+	for (i = 0; i < nthreads; i++) {
+		jobs[i].version = version;
+		jobs[i].prev_hash = m->prev_hash;
+		jobs[i].merkle_root = root;
+		jobs[i].ntime = ntime;
+		jobs[i].nbits = m->nbits;
+		jobs[i].nonce_start = (uint32_t)(((uint64_t)0x100000000ULL * (uint64_t)i) / (uint64_t)nthreads);
+		jobs[i].nonce_count = (uint32_t)(((uint64_t)0x100000000ULL * (uint64_t)(i + 1)) / (uint64_t)nthreads - jobs[i].nonce_start);
+		jobs[i].target = m->target;
+		jobs[i].stop = &stop;
+		jobs[i].found = 0;
+		if (pthread_create(&threads[i], NULL, scan_thread, &jobs[i]) != 0) {
+			sv2_tool_log("cannot start scan thread %d", i);
+			stop = 1;
+			nthreads = i;
+			break;
 		}
+	}
+	for (i = 0; i < nthreads; i++) {
+		pthread_join(threads[i], NULL);
+		if (jobs[i].found && !found) {
+			found = true;
+			nonce = jobs[i].nonce;
+			memcpy(hash, jobs[i].hash, 32);
+		}
+	}
+	t1 = (uint64_t)time(NULL);
+	if (!found) {
+		sv2_tool_log("nonce space exhausted without a share (%d threads, %llu s)", nthreads, (unsigned long long)(t1 - t0));
+		return SV2_ERR_INVALID;
 	}
 	
 	{
 		char hex[65];
 		sv2_share_hex(hash, 32, hex);
-		sv2_tool_log("found share after %llu hashes: %s", (unsigned long long)tries, hex);
+		sv2_tool_log("found share nonce %08x after %llu s on %d threads: %s", nonce, (unsigned long long)(t1 - t0), nthreads, hex);
 	}
 	
 	if (m->extended) {
@@ -290,6 +351,8 @@ static void usage(void) {
 		"  --authority-hex  the same key as 64 hex characters\n"
 		"  --user       user identity (default bc1qexample.sim)\n"
 		"  --shares     stop after N accepted shares (default 1)\n"
+		"  --jobs       do not mine; exit 0 after N job activations (SetNewPrevHash)\n"
+		"  --threads    CPU threads for the nonce search (default: all)\n"
 		"  --standard   open a standard channel instead of an extended one\n");
 }
 
@@ -303,6 +366,8 @@ int main(int argc, char **argv) {
 		{ "authority-hex", required_argument, NULL, 'x' },
 		{ "user", required_argument, NULL, 'u' },
 		{ "shares", required_argument, NULL, 's' },
+		{ "jobs", required_argument, NULL, 'j' },
+		{ "threads", required_argument, NULL, 't' },
 		{ "standard", no_argument, NULL, 'S' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0, 0, 0, 0 }
@@ -311,13 +376,14 @@ int main(int argc, char **argv) {
 	const char *user = "bc1qexample.sim";
 	uint16_t port = 34254;
 	uint32_t want_shares = 1;
+	uint32_t want_jobs = 0;
 	bool standard = false;
 	unsigned char authority_pk[32];
 	bool have_authority = false;
 	secp256k1_context *secp;
 	int ch, r;
 	
-	while ((ch = getopt_long(argc, argv, "H:p:a:x:u:s:Sh", opts, NULL)) != -1) {
+	while ((ch = getopt_long(argc, argv, "H:p:a:x:u:s:j:t:Sh", opts, NULL)) != -1) {
 		switch (ch) {
 			case 'H': host = optarg; break;
 			case 'p': port = (uint16_t)atoi(optarg); break;
@@ -341,6 +407,8 @@ int main(int argc, char **argv) {
 			}
 			case 'u': user = optarg; break;
 			case 's': want_shares = (uint32_t)atoi(optarg); break;
+			case 'j': want_jobs = (uint32_t)atoi(optarg); break;
+			case 't': mine_threads = atoi(optarg); break;
 			case 'S': standard = true; break;
 			default: usage(); return 2;
 		}
@@ -348,6 +416,11 @@ int main(int argc, char **argv) {
 	
 	signal(SIGPIPE, SIG_IGN);
 	if (sv2_crypto_init() != SV2_OK) return 1;
+	if (!sv2_share_scan_selftest()) {
+		sv2_tool_log("SHA-256 self-test failed (%s backend)", sv2_sha256_backend());
+		return 1;
+	}
+	sv2_tool_log("hashing with %s", sv2_sha256_backend());
 	secp = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
 	{
 		unsigned char seed[32];
@@ -462,6 +535,19 @@ int main(int argc, char **argv) {
 		if (miner.rejected >= want_shares) {
 			sv2_tool_log("giving up: %u rejected", miner.rejected);
 			return 1;
+		}
+		if (want_jobs) {
+			if (miner.activations >= want_jobs) {
+				sv2_tool_log("done: %u job activations observed", miner.activations);
+				return 0;
+			}
+			r = sv2_tool_recv_frame(&conn);
+			if (r < 0) {
+				sv2_tool_log("connection lost: %d", r);
+				return 1;
+			}
+			if (handle_frame(&miner, conn.frame, (uint32_t)r) < 0) return 1;
+			continue;
 		}
 		if (job && miner.has_prev_hash) {
 			r = mine_and_submit(&conn, &miner, job);

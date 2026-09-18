@@ -1,0 +1,353 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0e4df76..c3105b7 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -32,10 +32,17 @@ add_executable(datum_gateway
+ 	src/datum_stratum_dupes.c
+ 	src/datum_stratum_tests.c
+ 	src/datum_submitblock.c
++	src/datum_sv2.c
+ 	src/datum_utils.c
+ 	src/datum_utils_tests.c
+ 	src/thirdparty_base58.c
+ 	src/thirdparty_segwit_addr.c
++	src/sv2_codec.c
++	src/sv2_crypto_sodium.c
++	src/sv2_frame.c
++	src/sv2_msg_common.c
++	src/sv2_msg_mining.c
++	src/sv2_noise.c
+ 	${CMAKE_CURRENT_BINARY_DIR}/web_resources.h
+ )
+ install(TARGETS datum_gateway DESTINATION bin)
+@@ -64,6 +71,8 @@ if(ENABLE_API)
+ pkg_check_modules(MICROHTTPD REQUIRED libmicrohttpd)
+ endif()
+ pkg_check_modules(SODIUM REQUIRED libsodium)
++# Stratum V2 needs ElligatorSwift, which arrived in libsecp256k1 0.4.0
++pkg_check_modules(SECP256K1 REQUIRED libsecp256k1>=0.4.0)
+ find_package(Threads REQUIRED)
+ 
+ include(CheckFunctionExists)
+@@ -125,12 +134,14 @@ target_include_directories(datum_gateway
+ 	${CURL_INCLUDE_DIRS}
+ 	${JANSSON_INCLUDE_DIRS}
+ 	${SODIUM_INCLUDE_DIRS}
++	${SECP256K1_INCLUDE_DIRS}
+ )
+ target_link_directories(datum_gateway
+ 	PUBLIC
+ 	${CURL_LIBRARY_DIRS}
+ 	${JANSSON_LIBRARY_DIRS}
+ 	${SODIUM_LIBRARY_DIRS}
++	${SECP256K1_LIBRARY_DIRS}
+ )
+ target_link_libraries(datum_gateway
+ 	PUBLIC
+@@ -141,12 +152,14 @@ target_link_libraries(datum_gateway
+ 	${CURL_LIBRARIES} ${CURL_LDFLAGS} ${CURL_LDFLAGS_OTHER}
+ 	${JANSSON_LIBRARIES} ${JANSSON_LDFLAGS} ${JANSSON_LDFLAGS_OTHER}
+ 	${SODIUM_LIBRARIES} ${SODIUM_LDFLAGS} ${SODIUM_LDFLAGS_OTHER}
++	${SECP256K1_LIBRARIES} ${SECP256K1_LDFLAGS} ${SECP256K1_LDFLAGS_OTHER}
+ )
+ target_compile_options(datum_gateway
+ 	PUBLIC
+ 	${CURL_CFLAGS} ${CURL_CFLAGS_OTHER}
+ 	${JANSSON_CFLAGS} ${JANSSON_CFLAGS_OTHER}
+ 	${SODIUM_CFLAGS} ${SODIUM_CFLAGS_OTHER}
++	${SECP256K1_CFLAGS} ${SECP256K1_CFLAGS_OTHER}
+ )
+ 
+ if(ENABLE_API)
+diff --git a/doc/example_datum_gateway_config.json b/doc/example_datum_gateway_config.json
+index e46d983..5e52e6f 100644
+--- a/doc/example_datum_gateway_config.json
++++ b/doc/example_datum_gateway_config.json
+@@ -8,6 +8,10 @@
+ 	"stratum": {
+ 		"listen_port": 23334
+ 	},
++	"stratum_v2": {
++		"listen_port": 23335,
++		"authority_key_file": "datum_sv2_authority.key"
++	},
+ 	"mining": {
+ 		"pool_address": "put your own Bitcoin invoice address here",
+ 		"coinbase_tag_primary": "DATUM Gateway",
+diff --git a/src/datum_conf.c b/src/datum_conf.c
+index 3be2cf3..6c6dbab 100644
+--- a/src/datum_conf.c
++++ b/src/datum_conf.c
+@@ -113,6 +113,24 @@ const T_DATUM_CONFIG_ITEM datum_config_options[] = {
+ 		.required = false, .ptr = &datum_config.stratum_v1_idle_timeout_max_last_work, 	.default_int = 0 },
+ 	{ .var_type = DATUM_CONF_USERNAME_MODS, .category = "stratum", .name = "username_modifiers", .description = "Modifiers to redirect some portion of shares to alternate usernames", .required = false, .ptr = &datum_config.stratum_username_mod, },
+ 	
++	// stratum v2 server configs.  Difficulty, idle and fingerprinting policy is shared with the "stratum" (v1) settings.
++	{ .var_type = DATUM_CONF_STRING, 	.category = "stratum_v2", 	.name = "listen_addr",				.description = "IP address to listen for Stratum V2 connections",
++		.required = false, .ptr = datum_config.stratum_v2_listen_addr,				.default_string[0] = "", .max_string_len = sizeof(datum_config.stratum_v2_listen_addr) },
++	{ .var_type = DATUM_CONF_INT, 		.category = "stratum_v2", 	.name = "listen_port",				.description = "Listening port for Stratum V2 (0 disables the Stratum V2 server)",
++		.example_default = true,
++		.required = false, .ptr = &datum_config.stratum_v2_listen_port, 				.default_int = 23335 },
++	{ .var_type = DATUM_CONF_INT, 		.category = "stratum_v2", 	.name = "max_clients_per_thread",	.description = "Maximum clients per Stratum V2 server thread",
++		.required = false, .ptr = &datum_config.stratum_v2_max_clients_per_thread, 		.default_int = 128 },
++	{ .var_type = DATUM_CONF_INT, 		.category = "stratum_v2", 	.name = "max_threads",				.description = "Maximum Stratum V2 server threads",
++		.required = false, .ptr = &datum_config.stratum_v2_max_threads,					.default_int = 4 },
++	{ .var_type = DATUM_CONF_INT, 		.category = "stratum_v2", 	.name = "max_clients",				.description = "Maximum total Stratum V2 clients before rejecting connections",
++		.required = false, .ptr = &datum_config.stratum_v2_max_clients, 				.default_int = 512 },
++	{ .var_type = DATUM_CONF_STRING, 	.category = "stratum_v2", 	.name = "authority_key_file",		.description = "File holding the Stratum V2 authority secret key (created with a new key if missing). Miners pin the matching public key, printed at startup.",
++		.example_default = true,
++		.required = false, .ptr = datum_config.stratum_v2_authority_key_file,			.default_string[0] = "datum_sv2_authority.key", .max_string_len = sizeof(datum_config.stratum_v2_authority_key_file) },
++	{ .var_type = DATUM_CONF_INT, 		.category = "stratum_v2", 	.name = "certificate_validity_hours",	.description = "How long each Stratum V2 handshake certificate stays valid (renewed automatically at half life)",
++		.required = false, .ptr = &datum_config.stratum_v2_certificate_validity_hours, 	.default_int = 24 },
++	
+ 	// mining settings
+ 	{ .var_type = DATUM_CONF_STRING, 	.category = "mining", 		.name = "pool_address",				.description = "Bitcoin address used for mining rewards.",
+ 		.example = "\"put your own Bitcoin invoice address here\"",
+@@ -543,6 +561,31 @@ int datum_read_config(const char *conffile) {
+ 	}
+ #endif
+ 	
++	if (datum_config.stratum_v2_max_threads > MAX_THREADS) {
++		DLOG_ERROR("stratum_v2.max_threads (%d) exceeds compiled maximum (%d)", datum_config.stratum_v2_max_threads, MAX_THREADS);
++		return 0;
++	}
++	if (datum_config.stratum_v2_max_clients_per_thread > MAX_CLIENTS_THREAD) {
++		DLOG_ERROR("stratum_v2.max_clients_per_thread (%d) exceeds compiled maximum (%d)", datum_config.stratum_v2_max_clients_per_thread, MAX_CLIENTS_THREAD);
++		return 0;
++	}
++	if (datum_config.stratum_v2_max_threads < 1 || datum_config.stratum_v2_max_clients_per_thread < 1) {
++		DLOG_ERROR("stratum_v2.max_threads and stratum_v2.max_clients_per_thread must be at least 1");
++		return 0;
++	}
++	if (datum_config.stratum_v2_max_clients > (datum_config.stratum_v2_max_clients_per_thread * datum_config.stratum_v2_max_threads)) {
++		DLOG_WARN("stratum_v2.max_clients (%d) exceeds max_clients_per_thread * max_threads (%d); lowering", datum_config.stratum_v2_max_clients, datum_config.stratum_v2_max_clients_per_thread * datum_config.stratum_v2_max_threads);
++		datum_config.stratum_v2_max_clients = datum_config.stratum_v2_max_clients_per_thread * datum_config.stratum_v2_max_threads;
++	}
++	if (datum_config.stratum_v2_certificate_validity_hours < 1) {
++		DLOG_WARN("stratum_v2.certificate_validity_hours must be at least 1; using 1");
++		datum_config.stratum_v2_certificate_validity_hours = 1;
++	}
++	if (datum_config.stratum_v2_listen_port && datum_config.stratum_v2_listen_port == datum_config.stratum_v1_listen_port) {
++		DLOG_ERROR("stratum_v2.listen_port must differ from stratum.listen_port");
++		return 0;
++	}
++	
+ 	if (datum_config.stratum_v1_max_threads > MAX_THREADS) {
+ 		DLOG_FATAL("Maximum threads must be less than %d.", MAX_THREADS);
+ 		return 0;
+diff --git a/src/datum_conf.h b/src/datum_conf.h
+index 40efe84..bf01f74 100644
+--- a/src/datum_conf.h
++++ b/src/datum_conf.h
+@@ -124,6 +124,14 @@ typedef struct {
+ 	
+ 	void *stratum_username_mod;
+ 	
++	char stratum_v2_listen_addr[128];
++	int stratum_v2_listen_port;
++	int stratum_v2_max_clients;
++	int stratum_v2_max_threads;
++	int stratum_v2_max_clients_per_thread;
++	char stratum_v2_authority_key_file[1024];
++	int stratum_v2_certificate_validity_hours;
++	
+ 	char mining_pool_address[256];
+ 	char mining_coinbase_tag_primary[64];
+ 	char mining_coinbase_tag_secondary[64];
+diff --git a/src/datum_gateway.c b/src/datum_gateway.c
+index 3a32d0f..c3c758d 100644
+--- a/src/datum_gateway.c
++++ b/src/datum_gateway.c
+@@ -60,6 +60,7 @@
+ #include "datum_api.h"
+ #include "datum_coinbaser.h"
+ #include "datum_protocol.h"
++#include "datum_sv2.h"
+ 
+ const char *datum_gateway_config_filename = NULL;
+ 
+@@ -138,6 +139,7 @@ int main(const int argc, const char * const * const argv) {
+ 	
+ 	struct arguments arguments;
+ 	pthread_t pthread_datum_stratum_v1;
++	pthread_t pthread_datum_stratum_v2;
+ 	pthread_t pthread_datum_gateway_template;
+ 	int i;
+ 	int fail_retries=0;
+@@ -192,6 +194,14 @@ int main(const int argc, const char * const * const argv) {
+ 	}
+ 	last_datum_protocol_connect_tsms = current_time_millis();
+ 	
++	if (datum_config.stratum_v2_listen_port) {
++		if (datum_sv2_init()) {
++			DLOG_FATAL("Error initializing the Stratum V2 server!");
++			usleep(100000);
++			exit(1);
++		}
++	}
++	
+ #ifdef ENABLE_API
+ 	if (datum_api_init()) {
+ 		DLOG_FATAL("Error initializing API interface");
+@@ -230,6 +240,11 @@ int main(const int argc, const char * const * const argv) {
+ 	DLOG_DEBUG("Starting Stratum v1 server");
+ 	pthread_create(&pthread_datum_stratum_v1, NULL, datum_stratum_v1_socket_server, NULL);
+ 	
++	if (datum_config.stratum_v2_listen_port) {
++		DLOG_DEBUG("Starting Stratum v2 server");
++		pthread_create(&pthread_datum_stratum_v2, NULL, datum_sv2_socket_server, NULL);
++	}
++	
+ 	// Randomize the reconnect delay from 5 to 20 seconds to prevent hammering the server
+ 	next_reconnect_attempt_ms = ( 5000 + (rand() % 15001) );
+ 
+@@ -248,6 +263,10 @@ int main(const int argc, const char * const * const argv) {
+ 		if (i>=600) { // Roughly every 5 minutes spit out some stats to the log
+ 			i = datum_stratum_v1_global_subscriber_count();
+ 			DLOG_INFO("Server stats: %d client%s / %.2f Th/s", i, (i!=1)?"s":"", datum_stratum_v1_est_total_th_sec());
++			if (datum_config.stratum_v2_listen_port) {
++				i = datum_sv2_global_client_count();
++				DLOG_INFO("Stratum V2 stats: %d client%s / %.2f Th/s", i, (i!=1)?"s":"", datum_sv2_est_total_th_sec());
++			}
+ 			i=0;
+ 		}
+ 		
+@@ -262,6 +281,7 @@ int main(const int argc, const char * const * const argv) {
+ 				DLOG_WARN("Configured for pooled mining only, and connection lost to DATUM server!  Shutting down Stratum v1 server until DATUM connection reestablished.");
+ 				rejecting_stratum = true;
+ 				datum_stratum_v1_shutdown_all();
++				datum_sv2_shutdown_all();
+ 			}
+ 		} else {
+ 			rejecting_stratum = false;
+diff --git a/src/datum_sockets.c b/src/datum_sockets.c
+index b70ca39..0cececc 100644
+--- a/src/datum_sockets.c
++++ b/src/datum_sockets.c
+@@ -100,7 +100,7 @@ void *datum_threadpool_thread(void *arg) {
+ 	int i, nfds, n, cidx, j;
+ 	size_t leftover = 0;
+ 	
+-	if (!my->app->client_cmd_func) {
++	if (!my->app->client_cmd_func && !my->app->client_data_func) {
+ 		DLOG_FATAL("Thread pool thread started with no client command function pointer. :(");
+ 		panic_from_thread(__LINE__);
+ 		return 0;
+@@ -260,6 +260,36 @@ void *datum_threadpool_thread(void *arg) {
+ 							
+ 							datum_socket_thread_client_count_decrement(my, cidx, true);
+ 						}
++					} else if (my->app->client_data_func) {
++						// binary protocol: hand over everything buffered, keep what was not consumed
++						my->client_data[cidx].in_buf += n;
++						j = my->app->client_data_func(&my->client_data[cidx], (unsigned char *)my->client_data[cidx].buffer, my->client_data[cidx].in_buf);
++						if (j < 0 || j > my->client_data[cidx].in_buf) {
++							epoll_ctl(my->epollfd, EPOLL_CTL_DEL, my->client_data[cidx].fd, NULL);
++							close(my->client_data[cidx].fd);
++							
++							// call closed client function, if any
++							if (my->app->closed_client_func) my->app->closed_client_func(&my->client_data[cidx], "client_data_func returned error");
++							
++							datum_socket_thread_client_count_decrement(my, cidx, true);
++						} else {
++							if (j > 0 && j < my->client_data[cidx].in_buf) {
++								memmove(my->client_data[cidx].buffer, my->client_data[cidx].buffer + j, my->client_data[cidx].in_buf - j);
++							}
++							my->client_data[cidx].in_buf -= j;
++							if (my->client_data[cidx].in_buf >= (CLIENT_BUFFER - 1)) {
++								// a complete unit must fit in the buffer; a client that never completes one is punted
++								my->client_data[cidx].in_buf = 0;
++								
++								epoll_ctl(my->epollfd, EPOLL_CTL_DEL, my->client_data[cidx].fd, NULL);
++								close(my->client_data[cidx].fd);
++								
++								// call closed client function, if any
++								if (my->app->closed_client_func) my->app->closed_client_func(&my->client_data[cidx], "read buffer overrun without a complete unit");
++								
++								datum_socket_thread_client_count_decrement(my, cidx, true);
++							}
++						}
+ 					} else {
+ 						// null terminate the buffer for simplicity
+ 						// this set of functions is currently only used for stratum v1-like protocols, but can easily be adopted to others.
+@@ -684,7 +714,7 @@ void *datum_gateway_listener_thread(void *arg) {
+ 		return NULL;
+ 	}
+ 	
+-	DLOG_DEBUG("Setting up app '%s' on address %s port %d. (T:%d/TC:%d/C:%d)", app->name, datum_config.stratum_v1_listen_addr[0] ? datum_config.stratum_v1_listen_addr : "(any)", app->listen_port, app->max_threads, app->max_clients_thread, app->max_clients);
++	DLOG_DEBUG("Setting up app '%s' on address %s port %d. (T:%d/TC:%d/C:%d)", app->name, app->listen_addr[0] ? app->listen_addr : "(any)", app->listen_port, app->max_threads, app->max_clients_thread, app->max_clients);
+ 	
+ 	// we assume the caller sets up the thread data in some way
+ 	// don't clobber those pointers
+@@ -706,7 +736,7 @@ void *datum_gateway_listener_thread(void *arg) {
+ 	app->datum_active_threads = 0;
+ 	
+ 	size_t listen_socks_len = 2;
+-	if (!datum_sockets_setup_listening_sockets("stratum", datum_config.stratum_v1_listen_addr, app->listen_port, listen_socks, &listen_socks_len)) {
++	if (!datum_sockets_setup_listening_sockets(app->name, app->listen_addr, app->listen_port, listen_socks, &listen_socks_len)) {
+ 		return NULL;
+ 	}
+ 	if (listen_socks_len < 2) listen_socks[1] = -1;
+diff --git a/src/datum_sockets.h b/src/datum_sockets.h
+index 115a8c8..3587105 100644
+--- a/src/datum_sockets.h
++++ b/src/datum_sockets.h
+@@ -51,6 +51,11 @@ typedef void (*DATUM_ThreadPool_Init_Func)(T_DATUM_THREAD_DATA *);
+ typedef void (*DATUM_ThreadPool_Loop_Func)(T_DATUM_THREAD_DATA *);
+ typedef int (*DATUM_ThreadPool_ClientCmd_Func)(T_DATUM_CLIENT_DATA *, char *);
+ 
++// Binary protocols: called with everything buffered so far, returns how many
++// bytes were consumed (0 to wait for more) or a negative value to drop the
++// client.  When set, client_cmd_func and line splitting are not used.
++typedef int (*DATUM_ThreadPool_ClientData_Func)(T_DATUM_CLIENT_DATA *, unsigned char *, int);
++
+ typedef void (*DATUM_ThreadPool_ClientClosed_Func)(T_DATUM_CLIENT_DATA *, const char *);
+ typedef void (*DATUM_ThreadPool_ClientNew_Func)(T_DATUM_CLIENT_DATA *);
+ 
+@@ -97,13 +102,17 @@ typedef struct {
+ 	// Called for each command the threadpool thread receives from a client
+ 	DATUM_ThreadPool_ClientCmd_Func client_cmd_func;
+ 	
++	// Called with buffered bytes for binary protocols (instead of client_cmd_func)
++	DATUM_ThreadPool_ClientData_Func client_data_func;
++	
+ 	// Called each time a client is disconnected (either on purpose or via an error)
+ 	DATUM_ThreadPool_ClientClosed_Func closed_client_func;
+ 	
+ 	// Called each time a new client connects and is assigned to a threadpool thread
+ 	DATUM_ThreadPool_ClientNew_Func new_client_func;
+ 	
+-	// TCP port this server will listen on
++	// TCP address and port this server will listen on (empty address = any)
++	char listen_addr[128];
+ 	int listen_port;
+ 	
+ 	// Maximum clients each thread can handle
+diff --git a/src/datum_stratum.c b/src/datum_stratum.c
+index 6ad2361..c2accab 100644
+--- a/src/datum_stratum.c
++++ b/src/datum_stratum.c
+@@ -158,7 +158,8 @@ void *datum_stratum_v1_socket_server(void *arg) {
+ 	app->closed_client_func = datum_stratum_v1_socket_thread_client_closed;
+ 	app->new_client_func = datum_stratum_v1_socket_thread_client_new;
+ 	
+-	// set listen port
++	// set listen address and port
++	strncpy(app->listen_addr, datum_config.stratum_v1_listen_addr, sizeof(app->listen_addr) - 1);
+ 	app->listen_port = datum_config.stratum_v1_listen_port;
+ 	
+ 	// setup limits
+diff --git a/src/datum_stratum.h b/src/datum_stratum.h
+index f63d70d..78f645b 100644
+--- a/src/datum_stratum.h
++++ b/src/datum_stratum.h
+@@ -272,6 +272,9 @@ void stratum_job_merkle_root_calc(T_DATUM_STRATUM_JOB *s, unsigned char *coinbas
+ int assembleBlockAndSubmit(uint8_t *block_header, uint8_t *coinbase_txn, size_t coinbase_txn_size, T_DATUM_STRATUM_JOB *job, T_DATUM_STRATUM_THREADPOOL_DATA *sdata, const char *block_hash_hex, bool empty_work);
+ void generate_coinbase_txns_for_stratum_job(T_DATUM_STRATUM_JOB *s, bool empty_only);
+ int send_mining_set_difficulty(T_DATUM_CLIENT_DATA *c);
++void stratum_update_miner_stats_accepted(T_DATUM_CLIENT_DATA *c, uint64_t diff_accepted);
++void datum_stratum_fingerprint_by_UA(T_DATUM_MINER_DATA *m);
++bool stratum_job_coinbaser_ready(T_DATUM_STRATUM_THREADPOOL_DATA *sdata, T_DATUM_STRATUM_JOB *job);
+ bool stratum_latest_empty_check_ready_for_full(void);
+ 
+ // Server thread main loop
