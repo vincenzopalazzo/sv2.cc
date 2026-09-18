@@ -90,6 +90,9 @@ checks that a block mined over SV2 is submitted and accepted:
     PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig datum/build.sh
     tests/datum_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim
 
+Build `sv2_miner_sim` in Release mode for this: the difficulty-1 search is
+2^32 hashes, and a sanitizer build is several times slower.
+
 ## Trying it by hand
 
     build/sv2_pool_sim --port 34254 --diff-shift 16

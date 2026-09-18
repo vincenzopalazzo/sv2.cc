@@ -5,7 +5,8 @@
 # DATUM accepts at difficulty 1 is a block: DATUM must submit it, the node
 # must accept it, and DATUM must move every SV2 channel to the new tip.
 # Finding a difficulty-1 share is 2^32 hashes of CPU work; with the SHA
-# extensions and four cores that is a few minutes.
+# extensions and four cores that is a few minutes.  Use a release build of
+# sv2_miner_sim: a sanitizer build hashes six times slower.
 #
 #   tests/datum_end_to_end.sh <datum_gateway> <sv2_miner_sim> [blocks]
 set -eu
