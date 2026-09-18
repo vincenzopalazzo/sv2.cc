@@ -62,12 +62,31 @@ static bool sv2_authority_ready = false;
 //   bits  8..15  coinbase index (255 = subsidy-only empty coinbase)
 //   bit  16      quick diff job (coinbase tail tweaked, target from quickdiff)
 //   bit  17      empty (new block) job
-#define SV2_JOB_FLAG_QUICKDIFF 1
-#define SV2_JOB_FLAG_EMPTY 2
-#define SV2_JOB_ID(gidx, cbidx, flags) (((uint32_t)(gidx) & 0xFFu) | (((uint32_t)(cbidx) & 0xFFu) << 8) | (((uint32_t)(flags) & 0xFFu) << 16))
-#define SV2_JOB_GIDX(id) ((id) & 0xFFu)
-#define SV2_JOB_CBIDX(id) (((id) >> 8) & 0xFFu)
-#define SV2_JOB_FLAGS(id) (((id) >> 16) & 0xFFu)
+#define SV2_JOB_FLAG_QUICKDIFF DATUM_SV2_JOB_FLAG_QUICKDIFF
+#define SV2_JOB_FLAG_EMPTY DATUM_SV2_JOB_FLAG_EMPTY
+#define SV2_JOB_ID(gidx, cbidx, flags) datum_sv2_job_id_pack((gidx), (cbidx), (flags))
+
+uint32_t datum_sv2_job_id_pack(unsigned int gidx, unsigned int cbidx, unsigned int flags) {
+	return ((uint32_t)gidx & 0xFFu) | (((uint32_t)cbidx & 0xFFu) << 8) | (((uint32_t)flags & 0xFFu) << 16);
+}
+
+// False for ids that could never have been handed out: unused bits set,
+// index out of range, unknown flags, or a coinbase index that does not
+// match the empty flag.
+bool datum_sv2_job_id_unpack(uint32_t job_id, unsigned int *gidx, unsigned int *cbidx, unsigned int *flags) {
+	*gidx = job_id & 0xFFu;
+	*cbidx = (job_id >> 8) & 0xFFu;
+	*flags = (job_id >> 16) & 0xFFu;
+	if (job_id >> 24) return false;
+	if (*gidx >= MAX_STRATUM_JOBS) return false;
+	if (*flags & ~(unsigned int)(SV2_JOB_FLAG_QUICKDIFF | SV2_JOB_FLAG_EMPTY)) return false;
+	if (*flags & SV2_JOB_FLAG_EMPTY) {
+		if (*cbidx != 255) return false;
+	} else {
+		if (*cbidx >= MAX_COINBASE_TYPES) return false;
+	}
+	return true;
+}
 
 // General purpose version bits a miner may roll (BIP 320)
 #define SV2_VERSION_ROLLING_MASK 0x1fffe000u
@@ -487,11 +506,8 @@ static int sv2_handle_share(T_DATUM_CLIENT_DATA *c, uint32_t seq, uint32_t job_i
 	T_DATUM_MINER_DATA *m = &cl->m;
 	T_DATUM_STRATUM_JOB *job;
 	T_DATUM_STRATUM_COINBASE *cb;
-	unsigned int g_job_index = SV2_JOB_GIDX(job_id);
-	unsigned int coinbase_index = SV2_JOB_CBIDX(job_id);
-	unsigned int flags = SV2_JOB_FLAGS(job_id);
-	bool quickdiff = (flags & SV2_JOB_FLAG_QUICKDIFF) != 0;
-	bool empty_work = (flags & SV2_JOB_FLAG_EMPTY) != 0;
+	unsigned int g_job_index, coinbase_index, flags;
+	bool quickdiff, empty_work;
 	bool was_block = false;
 	unsigned char extranonce_bin[12];
 	unsigned char block_header[80];
@@ -507,9 +523,11 @@ static int sv2_handle_share(T_DATUM_CLIENT_DATA *c, uint32_t seq, uint32_t job_i
 	
 	if (!cl->channel_open) return sv2_reject_share(c, seq, m->last_sent_diff, SV2_ERROR_INVALID_CHANNEL_ID);
 	
-	if (g_job_index >= MAX_STRATUM_JOBS || (flags & ~(SV2_JOB_FLAG_QUICKDIFF | SV2_JOB_FLAG_EMPTY)) || (job_id >> 24)) {
+	if (!datum_sv2_job_id_unpack(job_id, &g_job_index, &coinbase_index, &flags)) {
 		return sv2_reject_share(c, seq, m->last_sent_diff, SV2_ERROR_INVALID_JOB_ID);
 	}
+	quickdiff = (flags & SV2_JOB_FLAG_QUICKDIFF) != 0;
+	empty_work = (flags & SV2_JOB_FLAG_EMPTY) != 0;
 	job = global_cur_stratum_jobs[g_job_index];
 	if (!job || cl->job_tsms_sent[g_job_index] != job->tsms) {
 		return sv2_reject_share(c, seq, m->last_sent_diff, SV2_ERROR_INVALID_JOB_ID);
@@ -530,13 +548,7 @@ static int sv2_handle_share(T_DATUM_CLIENT_DATA *c, uint32_t seq, uint32_t job_i
 		memcpy(extranonce_bin, cl->extranonce_prefix, 12);
 	}
 	
-	if (empty_work) {
-		if (coinbase_index != 255) return sv2_reject_share(c, seq, job_diff, SV2_ERROR_INVALID_JOB_ID);
-		cb = &job->subsidy_only_coinbase;
-	} else {
-		if (coinbase_index >= MAX_COINBASE_TYPES) return sv2_reject_share(c, seq, job_diff, SV2_ERROR_INVALID_JOB_ID);
-		cb = &job->coinbase[coinbase_index];
-	}
+	cb = empty_work ? &job->subsidy_only_coinbase : &job->coinbase[coinbase_index];
 	
 	pk_u32le(block_header, 0, bver);
 	memcpy(&block_header[4], job->prevhash_bin, 32);
@@ -649,18 +661,22 @@ static int sv2_handle_share(T_DATUM_CLIENT_DATA *c, uint32_t seq, uint32_t job_i
 // Connection setup and channels
 /////////////////////////////////
 
-static uint32_t sv2_session_id(T_DATUM_CLIENT_DATA *c) {
+uint32_t datum_sv2_session_id(int thread_id, int cid) {
 	// Same construction as get_new_session_id(), offset so an SV2 thread can
 	// never collide with a V1 thread of the same index.  The extranonce
 	// prefix is derived from this, and it has to be unique per gateway.
-	uint32_t i = ((uint32_t)c->cid) & 0x003FFFFFu;
-	i |= (((uint32_t)c->datum_thread->thread_id + 512u) << 22) & 0xFFC00000u;
+	uint32_t i = ((uint32_t)cid) & 0x003FFFFFu;
+	i |= (((uint32_t)thread_id + 512u) << 22) & 0xFFC00000u;
 	return i ^ 0xB10CF00Du;
+}
+
+static uint32_t sv2_session_id(T_DATUM_CLIENT_DATA *c) {
+	return datum_sv2_session_id(c->datum_thread->thread_id, c->cid);
 }
 
 // Difficulty implied by a miner's max_target (the hardest work it will
 // accept), as a power of two.  0 when the target is the usual "anything".
-static uint64_t sv2_diff_from_max_target(const unsigned char target[32]) {
+uint64_t datum_sv2_diff_from_max_target(const unsigned char target[32]) {
 	int hb = -1, i, b;
 	for (i = 31; i >= 0 && hb < 0; i--) {
 		for (b = 7; b >= 0; b--) {
@@ -670,8 +686,9 @@ static uint64_t sv2_diff_from_max_target(const unsigned char target[32]) {
 			}
 		}
 	}
-	// difficulty 1 has its highest bit at 223 (0x00000000FFFF0000...)
-	if (hb < 0 || hb >= 223) return 0;
+	// difficulty 1 has its highest bit at 223 (0x00000000FFFF0000...);
+	// anything easier than that is "no floor"
+	if (hb < 0 || hb > 223) return 0;
 	if (223 - hb >= 63) return (uint64_t)1 << 62;
 	return (uint64_t)1 << (223 - hb);
 }
@@ -709,10 +726,10 @@ static int sv2_handle_setup_connection(T_DATUM_CLIENT_DATA *c, const unsigned ch
 	cl->m.current_diff = datum_config.stratum_v1_vardiff_min;
 	if (datum_config.stratum_v1_fingerprint_miners) {
 		if (strncasecmp(vendor, "bitaxe", 6) == 0) {
-			// SV2 jobs are binary, so the bandwidth argument for a smaller
-			// coinbase on the Bitaxe is weaker; the V1 choice is kept for
-			// parity until the larger size is tested over SV2.
-			cl->m.coinbase_selection = 3;
+			// ESP-Miner receives SV2 frames into an 8 KB buffer and drops
+			// anything larger.  A 6.5 KB coinbase plus merkle path would sit
+			// right at that edge, so the 2.25 KB coinbase is used instead.
+			cl->m.coinbase_selection = 5;
 		} else {
 			datum_stratum_fingerprint_by_UA(&cl->m);
 		}
@@ -767,7 +784,7 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 	
 	// a miner that only accepts hard work sets a low max_target; the
 	// fingerprint floor stays in force underneath it
-	d = sv2_diff_from_max_target(max_target);
+	d = datum_sv2_diff_from_max_target(max_target);
 	m->forced_high_min_diff = (d > cl->fingerprint_min_diff) ? d : cl->fingerprint_min_diff;
 	if (m->current_diff < m->forced_high_min_diff) m->current_diff = m->forced_high_min_diff;
 	
@@ -874,7 +891,7 @@ static int sv2_handle_frame(T_DATUM_CLIENT_DATA *c, const unsigned char *frame, 
 			uint64_t d;
 			if (sv2_msg_update_channel_decode(payload, plen, &m) != SV2_OK) return -1;
 			if (!cl->channel_open || m.channel_id != cl->channel_id) return 0;
-			d = sv2_diff_from_max_target(m.maximum_target);
+			d = datum_sv2_diff_from_max_target(m.maximum_target);
 			cl->m.forced_high_min_diff = (d > cl->fingerprint_min_diff) ? d : cl->fingerprint_min_diff;
 			if (cl->m.current_diff < cl->m.forced_high_min_diff) {
 				cl->m.current_diff = cl->m.forced_high_min_diff;

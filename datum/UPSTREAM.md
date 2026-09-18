@@ -1,0 +1,67 @@
+# Upstreaming to OCEAN-xyz/datum_gateway
+
+What a pull request against DATUM Gateway would contain, and what a
+reviewer there will want to know.
+
+## Files
+
+New, dropped into `src/`:
+
+- `datum_sv2.c`, `datum_sv2.h`: the Stratum V2 server (from `datum/`).
+- `datum_sv2_tests.c`: `--test` coverage for job id packing, session ids
+  and the max_target to difficulty conversion (in the patch).
+- `sv2_codec.[ch]`, `sv2_frame.[ch]`, `sv2_msg_common.[ch]`,
+  `sv2_msg_mining.[ch]`, `sv2_noise.[ch]`, `sv2_crypto.h`,
+  `sv2_crypto_sodium.c`: the protocol core (from `src/`).
+
+Changed (all in `datum/patches/0001-stratum-v2-server.patch`):
+
+| File | Change |
+|------|--------|
+| `src/datum_sockets.[ch]` | `client_data_func` callback for binary protocols; `listen_addr` per socket app |
+| `src/datum_stratum.[ch]` | V1 server fills its `listen_addr`; three existing functions get prototypes |
+| `src/datum_conf.[ch]` | `stratum_v2` config section and validation |
+| `src/datum_gateway.c` | key setup, server thread, stats line, pooled-only shutdown, `--test` hook |
+| `src/datum_api.[ch]`, `www/home.html` | SV2 status and authority key on the dashboard, SV2 rows on the clients and threads pages, kick/empty commands with a `v2` flag |
+| `CMakeLists.txt` | sources and `libsecp256k1 >= 0.4.0` |
+| `doc/example_datum_gateway_config.json` | regenerated |
+
+## Dependencies
+
+libsecp256k1 0.4 or newer with the `ellswift`, `schnorrsig` and
+`extrakeys` modules. Debian and Ubuntu packages are older; the CI
+workflow in this repository shows the from-source build. libsodium was
+already a dependency and provides the AEAD, hashing and randomness.
+
+## Behaviour a reviewer should check
+
+- Nothing changes for V1 miners. The only V1-visible edits are the listen
+  address moving from a global to the socket app and the relaxed "no
+  callback" fatal check in the thread pool.
+- SV2 shares take the same path as `mining.submit`: same checks in the
+  same order, same coinbase assembly, same `datum_protocol_pow_submit`
+  call. `datum/README.md` lists the mapping.
+- The extranonce layout is unchanged (session id prefix plus eight
+  rollable bytes), so the DATUM server sees SV2 shares exactly as V1
+  shares.
+- The authority key file is created with mode 0600 next to the config on
+  first start; its public key is logged and shown on the dashboard.
+
+## Licensing
+
+DATUM Gateway is MIT. The files in this repository are Apache-2.0. The
+author will relicense the files that go upstream under MIT as part of the
+pull request; nothing in them was derived from code under another license.
+
+## Verification done here
+
+- Unit tests and simulator end-to-end tests, under ASan and UBSan, with
+  gcc and clang.
+- Interoperability with the SRI reference crates in both roles and both
+  channel types.
+- Blocks mined through the patched gateway over SV2 against a regtest
+  stand-in, including the new-block transition, on normal and sanitizer
+  builds.
+- An independent line-by-line review of the server against the V1 code.
+
+Not yet done: a real Bitaxe on the bench.

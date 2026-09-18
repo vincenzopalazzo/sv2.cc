@@ -115,6 +115,19 @@ int datum_sv2_socket_thread_client_data(T_DATUM_CLIENT_DATA *c, unsigned char *b
 void datum_sv2_socket_thread_client_closed(T_DATUM_CLIENT_DATA *c, const char *msg);
 void datum_sv2_socket_thread_client_new(T_DATUM_CLIENT_DATA *c);
 
+// SV2 job ids pack the DATUM job index, the coinbase index and two flags;
+// exposed for the self-tests and the API.
+#define DATUM_SV2_JOB_FLAG_QUICKDIFF 1
+#define DATUM_SV2_JOB_FLAG_EMPTY 2
+uint32_t datum_sv2_job_id_pack(unsigned int gidx, unsigned int cbidx, unsigned int flags);
+bool datum_sv2_job_id_unpack(uint32_t job_id, unsigned int *gidx, unsigned int *cbidx, unsigned int *flags);
+
+// Difficulty (power of two) implied by a miner's max_target, 0 for "anything"
+uint64_t datum_sv2_diff_from_max_target(const unsigned char target[32]);
+
+// Session id for a client slot; unique across the V1 and V2 servers
+uint32_t datum_sv2_session_id(int thread_id, int cid);
+
 int datum_sv2_global_client_count(void);
 double datum_sv2_est_total_th_sec(void);
 const char *datum_sv2_authority_pubkey_base58(void);

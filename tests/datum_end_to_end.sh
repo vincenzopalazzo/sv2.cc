@@ -24,6 +24,7 @@ BASE=$((30000 + ($$ % 3000) * 10))
 RPC=$BASE
 V1=$((BASE + 1))
 V2=$((BASE + 2))
+API=$((BASE + 3))
 
 python3 "$HERE/fake_bitcoind.py" --port $RPC --state "$W/state.json" > "$W/node.log" 2>&1 &
 NODE_PID=$!
@@ -35,7 +36,7 @@ cat > "$W/datum.json" <<JSON
 	"stratum": { "listen_addr": "127.0.0.1", "listen_port": $V1, "vardiff_min": 1, "max_threads": 1, "max_clients_per_thread": 8, "max_clients": 8 },
 	"stratum_v2": { "listen_addr": "127.0.0.1", "listen_port": $V2, "authority_key_file": "$W/authority.key", "max_threads": 1, "max_clients_per_thread": 8, "max_clients": 8 },
 	"mining": { "pool_address": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "coinbase_tag_primary": "sv2.cc", "coinbase_tag_secondary": "end-to-end" },
-	"api": { "listen_port": 0 },
+	"api": { "listen_addr": "127.0.0.1", "listen_port": $API, "admin_password": "" },
 	"logger": { "log_to_console": true, "log_level_console": 1, "log_to_file": false },
 	"datum": { "pool_host": "", "pooled_mining_only": false }
 }
@@ -66,4 +67,10 @@ OK=$(grep -c "submitted to upstream node successfully" "$W/datum.log" || true)
 H=$(python3 -c "import json;print(json.load(open('$W/state.json'))['height'])")
 [ "$H" -ge $((100 + BLOCKS)) ] || { echo "fake node height is $H, expected at least $((100 + BLOCKS))"; cat "$W/node.log"; exit 1; }
 grep -q "accepted block" "$W/node.log"
+
+# the dashboard shows the SV2 server and the key miners must pin
+curl -s "http://127.0.0.1:$API/" > "$W/home.html" || { echo "dashboard not reachable"; exit 1; }
+grep -q "Stratum V2 Server Info" "$W/home.html" || { echo "dashboard lacks the SV2 section"; exit 1; }
+grep -q "$AUTH" "$W/home.html" || { echo "dashboard lacks the authority key"; exit 1; }
+grep -q "Listening on port $V2" "$W/home.html" || { echo "dashboard lacks the SV2 status"; exit 1; }
 echo "datum end-to-end: $BLOCKS blocks mined over SV2, chain height $H"

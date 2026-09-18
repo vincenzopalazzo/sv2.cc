@@ -75,10 +75,18 @@ difficulty-1 share (2^32 hashes, a few minutes on four cores with the SHA
 extensions), the gateway recognises it as a block, submits it, the fake node
 accepts it and the chain advances.
 
+## Dashboard and API
+
+The status page gets a "Stratum V2 Server Info" table with the listen
+status, the authority key miners must pin, thread and connection counts
+and the hashrate estimate. The clients and threads pages list SV2
+clients and threads with a `v2` prefix; kick and disconnect-all work for
+them through the same commands with a `v2` flag (JSON) or a `v` prefix on
+the form value. `datum_gateway --test` runs the SV2 self-tests.
+
 ## Not yet done
 
 - Group channels and `SetExtranoncePrefix` rotation.
-- API dashboard entries for SV2 clients (the counts are in the periodic
-  server stats log line).
 - Pre-staging the next height's empty job before the block arrives.
-- A real Bitaxe on the bench.
+- A real Bitaxe on the bench. The Bitaxe firmware reads SV2 frames into
+  an 8 KB buffer, so its channels get the 2.25 KB coinbase.
