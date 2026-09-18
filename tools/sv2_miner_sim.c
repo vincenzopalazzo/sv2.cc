@@ -77,6 +77,17 @@ typedef struct {
 	uint32_t activations;
 } T_MINER;
 
+
+// Approximate pool difficulty for a little endian target, for logs only
+static double target_to_diff(const unsigned char target[32]) {
+	double t = 0.0;
+	int i;
+	for (i = 31; i >= 0; i--) t = t * 256.0 + (double)target[i];
+	if (t <= 0.0) return 0.0;
+	// difficulty 1 target is 0x00000000ffff0000000000000000000000000000000000000000000000000000
+	return 26959535291011309493156476344723991336010898738574164086137773096960.0 / t;
+}
+
 #define ENC_BUF(c) ((c)->tx + sizeof((c)->tx) / 2)
 #define ENC_CAP(c) ((uint32_t)(sizeof((c)->tx) / 2))
 
@@ -188,7 +199,7 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 			if (sv2_msg_set_target_decode(payload, plen, &t) != SV2_OK) return SV2_ERR_INVALID;
 			if (t.channel_id != m->channel_id) return SV2_OK;
 			memcpy(m->target, t.maximum_target, 32);
-			sv2_tool_log("SetTarget");
+			sv2_tool_log("SetTarget diff=%g", target_to_diff(m->target));
 			return SV2_OK;
 		}
 		case SV2_MSG_SUBMIT_SHARES_SUCCESS: {
@@ -517,13 +528,13 @@ int main(int argc, char **argv) {
 			miner.extranonce_size = ok.extranonce_size;
 			miner.extranonce_prefix_len = (uint8_t)ok.extranonce_prefix.len;
 			memcpy(miner.extranonce_prefix, ok.extranonce_prefix.data, ok.extranonce_prefix.len);
-			sv2_tool_log("OpenExtendedMiningChannelSuccess channel=%u extranonce_size=%u prefix_len=%u", ok.channel_id, ok.extranonce_size, (unsigned)ok.extranonce_prefix.len);
+			sv2_tool_log("OpenExtendedMiningChannelSuccess channel=%u extranonce_size=%u prefix_len=%u diff=%g", ok.channel_id, ok.extranonce_size, (unsigned)ok.extranonce_prefix.len, target_to_diff(miner.target));
 		} else if (h.msg_type == SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS && !miner.extended) {
 			T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS ok;
 			if (sv2_msg_open_standard_mining_channel_success_decode(conn.frame + 6, h.msg_length, &ok) != SV2_OK) return 1;
 			miner.channel_id = ok.channel_id;
 			memcpy(miner.target, ok.target, 32);
-			sv2_tool_log("OpenStandardMiningChannelSuccess channel=%u", ok.channel_id);
+			sv2_tool_log("OpenStandardMiningChannelSuccess channel=%u diff=%g", ok.channel_id, target_to_diff(miner.target));
 		} else {
 			sv2_tool_log("channel open rejected (msg 0x%02x)", h.msg_type);
 			return 1;
