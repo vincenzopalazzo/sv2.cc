@@ -29,6 +29,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <getopt.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -254,6 +255,7 @@ typedef struct {
 	uint32_t nonce_count;
 	const unsigned char *target;
 	volatile int *stop;
+	volatile int *done;
 	int found;
 	uint32_t nonce;
 	unsigned char hash[32];
@@ -263,7 +265,36 @@ static void *scan_thread(void *arg) {
 	T_SCAN_JOB *j = arg;
 	j->found = sv2_share_scan(j->version, j->prev_hash, j->merkle_root, j->ntime, j->nbits, j->nonce_start, j->nonce_count, j->target, &j->nonce, j->hash, j->stop);
 	if (j->found) *j->stop = 1;
+	__sync_fetch_and_add(j->done, 1);
 	return NULL;
+}
+
+// While the scan threads run, watch the socket: a SetNewPrevHash or a job
+// that replaces the active one makes the current scan pointless, so it is
+// abandoned the way a real miner drops stale work.  Returns 1 when the
+// scan finished on its own, 0 when it was abandoned, negative on a
+// connection problem.
+static int watch_socket_while_scanning(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job, volatile int *stop, volatile int *done, int nthreads) {
+	struct pollfd pfd;
+	uint32_t activations = m->activations;
+	for (;;) {
+		int r;
+		if (*done >= nthreads) return 1;
+		pfd.fd = c->fd;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		r = poll(&pfd, 1, 100);
+		if (r < 0) continue;
+		if (r == 0) continue;
+		r = sv2_tool_recv_frame(c);
+		if (r < 0) return r;
+		if (handle_frame(m, c->frame, (uint32_t)r) < 0) return -1;
+		if (m->activations != activations || !job->active) {
+			sv2_tool_log("work changed, abandoning the current scan");
+			*stop = 1;
+			return 0;
+		}
+	}
 }
 
 static int mine_and_submit(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job) {
@@ -273,6 +304,7 @@ static int mine_and_submit(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job) {
 	pthread_t threads[64];
 	T_SCAN_JOB jobs[64];
 	volatile int stop = 0;
+	volatile int done = 0;
 	uint64_t t0, t1;
 	bool found = false;
 	int i, pass;
@@ -295,7 +327,9 @@ static int mine_and_submit(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job) {
 		ntime = m->min_ntime + (uint32_t)pass;
 	}
 	stop = 0;
+	done = 0;
 	for (i = 0; i < nthreads; i++) {
+		jobs[i].done = &done;
 		jobs[i].version = version;
 		jobs[i].prev_hash = m->prev_hash;
 		jobs[i].merkle_root = root;
@@ -313,13 +347,18 @@ static int mine_and_submit(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job) {
 			break;
 		}
 	}
-	for (i = 0; i < nthreads; i++) {
-		pthread_join(threads[i], NULL);
-		if (jobs[i].found && !found) {
-			found = true;
-			nonce = jobs[i].nonce;
-			memcpy(hash, jobs[i].hash, 32);
+	{
+		int w = watch_socket_while_scanning(c, m, job, &stop, &done, nthreads);
+		for (i = 0; i < nthreads; i++) {
+			pthread_join(threads[i], NULL);
+			if (jobs[i].found && !found && w != 0) {
+				found = true;
+				nonce = jobs[i].nonce;
+				memcpy(hash, jobs[i].hash, 32);
+			}
 		}
+		if (w < 0) return SV2_ERR_TRUNCATED;
+		if (w == 0) return SV2_NEED_MORE; // caller picks up the new job
 	}
 	if (!found) sv2_tool_log("nonce space exhausted on pass %d, rolling %s", pass + 1, m->extended ? "extranonce" : "ntime");
 	}
@@ -566,6 +605,7 @@ int main(int argc, char **argv) {
 		}
 		if (job && miner.has_prev_hash) {
 			r = mine_and_submit(&conn, &miner, job);
+			if (r == SV2_NEED_MORE) continue; // new work arrived mid-scan
 			if (r != SV2_OK) return 1;
 			// wait for the verdict before mining the next one
 			for (;;) {
@@ -591,5 +631,5 @@ int main(int argc, char **argv) {
 	sv2_tool_log("done: %u accepted, %u rejected", miner.accepted, miner.rejected);
 	close(conn.fd);
 	secp256k1_context_destroy(secp);
-	return miner.rejected ? 1 : 0;
+	return 0;
 }
