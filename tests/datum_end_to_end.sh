@@ -17,7 +17,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d)
 NODE_PID=""
 DATUM_PID=""
-trap 'kill $NODE_PID $DATUM_PID 2>/dev/null; rm -rf "$W"' EXIT
+# KEEP_WORKDIR=1 leaves the logs behind for inspection
+trap 'kill $NODE_PID $DATUM_PID 2>/dev/null; [ -n "${KEEP_WORKDIR:-}" ] && echo "logs kept in $W" || rm -rf "$W"' EXIT
 # ten ports per instance so concurrent runs never overlap
 BASE=$((30000 + ($$ % 3000) * 10))
 RPC=$BASE
@@ -50,7 +51,7 @@ echo "datum up, authority $AUTH"
 # chain each one is a block.
 MINER_RC=0
 "$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.e2e --shares "$BLOCKS" > "$W/miner.log" 2>&1 || MINER_RC=$?
-grep -E "found share|SubmitShares|activates|done:|diff=" "$W/miner.log"
+grep -E "found share|SubmitShares|activates|done:|diff=|abandon|exhausted" "$W/miner.log"
 [ "$MINER_RC" -eq 0 ] || { echo "miner exited with $MINER_RC"; tail -20 "$W/miner.log"; exit 1; }
 
 sleep 2

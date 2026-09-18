@@ -43,6 +43,13 @@ uint32_t sv2_tool_now(void) {
 
 void sv2_tool_log(const char *fmt, ...) {
 	va_list ap;
+	struct timespec ts;
+	struct tm tm;
+	char stamp[32];
+	clock_gettime(CLOCK_REALTIME, &ts);
+	gmtime_r(&ts.tv_sec, &tm);
+	strftime(stamp, sizeof(stamp), "%H:%M:%S", &tm);
+	fprintf(stdout, "%s.%03ld ", stamp, ts.tv_nsec / 1000000L);
 	va_start(ap, fmt);
 	vfprintf(stdout, fmt, ap);
 	va_end(ap);
