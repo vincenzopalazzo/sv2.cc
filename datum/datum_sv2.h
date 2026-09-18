@@ -59,6 +59,7 @@
 #define DATUM_SV2_STATE_HANDSHAKE 0 // waiting for the initiator's 64 byte act 1
 #define DATUM_SV2_STATE_SETUP 1     // transport up, waiting for SetupConnection
 #define DATUM_SV2_STATE_READY 2     // SetupConnection done
+#define DATUM_SV2_STATE_CLOSING 3   // an error reply is queued; drop the client once it is flushed
 
 // Per thread data.  T_DATUM_MINER_DATA.sdata points at the first member,
 // so everything that works on a V1 thread's data works here too.
@@ -82,6 +83,10 @@ typedef struct {
 	T_SV2_NOISE noise;
 	int state;
 	uint32_t setup_flags;
+	
+	// per-model difficulty floor from fingerprinting, kept apart from the
+	// floor a miner asks for with max_target so neither can erase the other
+	uint64_t fingerprint_min_diff;
 	
 	bool channel_open;
 	bool channel_extended;

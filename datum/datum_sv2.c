@@ -200,13 +200,16 @@ static int sv2_queue_frame(T_DATUM_CLIENT_DATA *c, int frame_len) {
 		DLOG_ERROR("SV2 frame encode failed (%d) for client %d/%d", frame_len, c->datum_thread->thread_id, c->cid);
 		return -1;
 	}
+	// Check the room before encrypting: encryption consumes a nonce, and a
+	// frame that is encrypted but never sent would desynchronise the stream.
+	n = (int)sv2_noise_encrypted_frame_size((uint32_t)frame_len);
+	if (c->out_buf + n >= CLIENT_BUFFER) {
+		DLOG_WARN("SV2 client %d/%d (%s) write buffer full (%d + %d), dropping client", c->datum_thread->thread_id, c->cid, c->rem_host, c->out_buf, n);
+		return -1;
+	}
 	n = sv2_noise_encrypt_frame(&cl->noise, td->frame, (uint32_t)frame_len, td->wire, sizeof(td->wire));
 	if (n < 0) {
 		DLOG_ERROR("SV2 frame encrypt failed (%d) for client %d/%d", n, c->datum_thread->thread_id, c->cid);
-		return -1;
-	}
-	if (c->out_buf + n >= CLIENT_BUFFER) {
-		DLOG_WARN("SV2 client %d/%d (%s) write buffer full (%d + %d), dropping client", c->datum_thread->thread_id, c->cid, c->rem_host, c->out_buf, n);
 		return -1;
 	}
 	return datum_socket_send_chars_to_client(c, (char *)td->wire, n) == n ? 0 : -1;
@@ -217,12 +220,18 @@ static void sv2_kill(T_DATUM_CLIENT_DATA *c) {
 	c->datum_thread->has_client_kill_request = true;
 }
 
+// Queue SetupConnection.Error and let the thread loop drop the client once
+// the reply has left the write buffer; returning an error from the receive
+// callback would close the socket before the reply is flushed.
 static int sv2_send_setup_error(T_DATUM_CLIENT_DATA *c, const char *code) {
 	T_DATUM_SV2_THREAD_DATA *td = (T_DATUM_SV2_THREAD_DATA *)c->datum_thread->app_thread_data;
+	T_DATUM_SV2_CLIENT *cl = c->app_client_data;
 	T_SV2_MSG_SETUP_CONNECTION_ERROR e;
 	e.flags = 0;
 	e.error_code = sv2_str(code);
-	return sv2_queue_frame(c, sv2_msg_setup_connection_error_encode(td->frame, sizeof(td->frame), &e));
+	if (sv2_queue_frame(c, sv2_msg_setup_connection_error_encode(td->frame, sizeof(td->frame), &e)) < 0) return -1;
+	cl->state = DATUM_SV2_STATE_CLOSING;
+	return 0;
 }
 
 static int sv2_send_open_channel_error(T_DATUM_CLIENT_DATA *c, uint32_t request_id, const char *code) {
@@ -299,7 +308,7 @@ static void sv2_update_vardiff(T_DATUM_CLIENT_DATA *c, bool no_quick) {
 		delta_tsms = roundDownToPowerOfTwo_64((target_ms_share / ms_per_share) * m->current_diff);
 		if (delta_tsms < (m->current_diff << 2)) delta_tsms = (m->current_diff << 2);
 		m->current_diff = delta_tsms;
-		sv2_send_job(c, false, true, false);
+		if (sv2_send_job(c, false, true, false) < 0) sv2_kill(c);
 		m->share_count_since_snap = 0;
 		m->share_diff_since_snap = 0;
 		m->share_snap_tsms = m->sdata->loop_tsms;
@@ -498,7 +507,7 @@ static int sv2_handle_share(T_DATUM_CLIENT_DATA *c, uint32_t seq, uint32_t job_i
 	
 	if (!cl->channel_open) return sv2_reject_share(c, seq, m->last_sent_diff, SV2_ERROR_INVALID_CHANNEL_ID);
 	
-	if (g_job_index >= MAX_STRATUM_JOBS || (flags & ~(SV2_JOB_FLAG_QUICKDIFF | SV2_JOB_FLAG_EMPTY))) {
+	if (g_job_index >= MAX_STRATUM_JOBS || (flags & ~(SV2_JOB_FLAG_QUICKDIFF | SV2_JOB_FLAG_EMPTY)) || (job_id >> 24)) {
 		return sv2_reject_share(c, seq, m->last_sent_diff, SV2_ERROR_INVALID_JOB_ID);
 	}
 	job = global_cur_stratum_jobs[g_job_index];
@@ -677,23 +686,21 @@ static int sv2_handle_setup_connection(T_DATUM_CLIENT_DATA *c, const unsigned ch
 	if (cl->state != DATUM_SV2_STATE_SETUP) return -1;
 	if (sv2_msg_setup_connection_decode(payload, len, &m) != SV2_OK) return -1;
 	
-	if (m.protocol != SV2_PROTOCOL_MINING) {
-		sv2_send_setup_error(c, SV2_ERROR_UNSUPPORTED_PROTOCOL);
-		return -1;
-	}
-	if (m.min_version > SV2_PROTOCOL_VERSION || m.max_version < SV2_PROTOCOL_VERSION) {
-		sv2_send_setup_error(c, SV2_ERROR_PROTOCOL_VERSION_MISMATCH);
-		return -1;
-	}
-	if (m.flags & SV2_SETUP_FLAG_REQUIRES_WORK_SELECTION) {
-		sv2_send_setup_error(c, SV2_ERROR_UNSUPPORTED_FEATURE_FLAGS);
-		return -1;
-	}
+	if (m.protocol != SV2_PROTOCOL_MINING) return sv2_send_setup_error(c, SV2_ERROR_UNSUPPORTED_PROTOCOL);
+	if (m.min_version > SV2_PROTOCOL_VERSION || m.max_version < SV2_PROTOCOL_VERSION) return sv2_send_setup_error(c, SV2_ERROR_PROTOCOL_VERSION_MISMATCH);
+	if (m.flags & SV2_SETUP_FLAG_REQUIRES_WORK_SELECTION) return sv2_send_setup_error(c, SV2_ERROR_UNSUPPORTED_FEATURE_FLAGS);
 	
-	vendor[0] = 0;
-	firmware[0] = 0;
-	sv2_str_copy(vendor, sizeof(vendor), m.vendor);
-	sv2_str_copy(firmware, sizeof(firmware), m.firmware);
+	// Strings from the wire are only used after the same character filter
+	// V1 applies to user agents, so they cannot forge log lines.
+	{
+		char raw[130];
+		vendor[0] = 0;
+		firmware[0] = 0;
+		if (sv2_str_copy(raw, sizeof(raw), m.vendor)) strncpy_uachars(vendor, raw, sizeof(vendor) - 1);
+		if (sv2_str_copy(raw, sizeof(raw), m.firmware)) strncpy_uachars(firmware, raw, sizeof(firmware) - 1);
+		vendor[sizeof(vendor) - 1] = 0;
+		firmware[sizeof(firmware) - 1] = 0;
+	}
 	
 	// Feed the V1 fingerprinting the same way a user agent would, so the
 	// coinbase size and any per-model minimum difficulty carry over.
@@ -711,6 +718,7 @@ static int sv2_handle_setup_connection(T_DATUM_CLIENT_DATA *c, const unsigned ch
 		}
 		if (cl->m.current_diff < (uint64_t)datum_config.stratum_v1_vardiff_min) cl->m.current_diff = datum_config.stratum_v1_vardiff_min;
 	}
+	cl->fingerprint_min_diff = cl->m.forced_high_min_diff;
 	
 	cl->setup_flags = m.flags;
 	cl->state = DATUM_SV2_STATE_READY;
@@ -757,9 +765,10 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 	cl->channel_id = sid;
 	cl->channel_extended = extended;
 	
-	// a miner that only accepts hard work sets a low max_target
+	// a miner that only accepts hard work sets a low max_target; the
+	// fingerprint floor stays in force underneath it
 	d = sv2_diff_from_max_target(max_target);
-	if (d > m->forced_high_min_diff) m->forced_high_min_diff = d;
+	m->forced_high_min_diff = (d > cl->fingerprint_min_diff) ? d : cl->fingerprint_min_diff;
 	if (m->current_diff < m->forced_high_min_diff) m->current_diff = m->forced_high_min_diff;
 	
 	// start vardiff near the right place from the declared hashrate:
@@ -767,13 +776,21 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 	if (nominal_hash_rate > 0.0f && nominal_hash_rate < 1.0e18f) {
 		double per_share = ((double)nominal_hash_rate * 60.0) / (double)datum_config.stratum_v1_vardiff_target_shares_min;
 		d = (uint64_t)(per_share / 4294967296.0);
-		d = roundDownToPowerOfTwo_64(d);
-		if (d > m->current_diff) m->current_diff = d;
+		if (d) {
+			d = roundDownToPowerOfTwo_64(d);
+			if (d > m->current_diff) m->current_diff = d;
+		}
 	}
 	
 	cl->channel_open = true;
 	m->subscribed = true;
 	m->subscribe_tsms = td->sdata.loop_tsms;
+	
+	// fresh vardiff window before the first job, or the "no shares for a
+	// minute" rule would halve the starting difficulty immediately
+	m->share_count_since_snap = 0;
+	m->share_diff_since_snap = 0;
+	m->share_snap_tsms = td->sdata.loop_tsms;
 	
 	if (extended) {
 		T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS ok;
@@ -799,12 +816,7 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 	DLOG_DEBUG("SV2 %s channel %08x opened for %s (%s), diff %"PRIu64, extended ? "extended" : "standard", cl->channel_id, m->last_auth_username, c->rem_host, m->current_diff);
 	
 	// first job: future job plus SetNewPrevHash
-	if (sv2_send_job(c, true, false, false) < 0) return -1;
-	
-	m->share_count_since_snap = 0;
-	m->share_diff_since_snap = 0;
-	m->share_snap_tsms = td->sdata.loop_tsms;
-	return 0;
+	return sv2_send_job(c, true, false, false);
 }
 
 static int sv2_handle_frame(T_DATUM_CLIENT_DATA *c, const unsigned char *frame, uint32_t len) {
@@ -823,6 +835,7 @@ static int sv2_handle_frame(T_DATUM_CLIENT_DATA *c, const unsigned char *frame, 
 	}
 	if (sv2_frame_is_channel_msg(&h) != sv2_msg_has_channel_bit(h.msg_type)) return -1;
 	
+	if (cl->state == DATUM_SV2_STATE_CLOSING) return 0;
 	if (cl->state == DATUM_SV2_STATE_SETUP) {
 		if (h.msg_type != SV2_MSG_SETUP_CONNECTION) return -1;
 		return sv2_handle_setup_connection(c, payload, plen);
@@ -862,9 +875,9 @@ static int sv2_handle_frame(T_DATUM_CLIENT_DATA *c, const unsigned char *frame, 
 			if (sv2_msg_update_channel_decode(payload, plen, &m) != SV2_OK) return -1;
 			if (!cl->channel_open || m.channel_id != cl->channel_id) return 0;
 			d = sv2_diff_from_max_target(m.maximum_target);
-			cl->m.forced_high_min_diff = d;
-			if (cl->m.current_diff < d) {
-				cl->m.current_diff = d;
+			cl->m.forced_high_min_diff = (d > cl->fingerprint_min_diff) ? d : cl->fingerprint_min_diff;
+			if (cl->m.current_diff < cl->m.forced_high_min_diff) {
+				cl->m.current_diff = cl->m.forced_high_min_diff;
 				return sv2_send_job(c, false, true, false);
 			}
 			return 0;
@@ -1132,6 +1145,14 @@ void datum_sv2_socket_thread_loop(T_DATUM_THREAD_DATA *my) {
 			}
 			if (i == my->app->max_clients_thread) sdata->notify_remaining_count = 0;
 			sdata->notify_last_time = sdata->loop_tsms;
+		}
+	}
+	
+	// clients that were sent a fatal error reply go once it is flushed
+	for (i = 0; i < my->app->max_clients_thread; i++) {
+		T_DATUM_SV2_CLIENT *cl = my->client_data[i].app_client_data;
+		if (my->client_data[i].fd && cl->state == DATUM_SV2_STATE_CLOSING && my->client_data[i].out_buf == 0) {
+			sv2_kill(&my->client_data[i]);
 		}
 	}
 	
