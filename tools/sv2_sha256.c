@@ -21,12 +21,14 @@
  *
  */
 
+#include <stdbool.h>
 #include <string.h>
 
 #include "sv2_sha256.h"
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 #define SV2_HAVE_SHANI 1
+#include <cpuid.h>
 #include <immintrin.h>
 #endif
 
@@ -148,10 +150,20 @@ static const char *backend_name = "portable";
 static void resolve(void) {
 	transform_impl = transform_portable;
 #ifdef SV2_HAVE_SHANI
-	__builtin_cpu_init();
-	if (__builtin_cpu_supports("sha") && __builtin_cpu_supports("sse4.1") && __builtin_cpu_supports("ssse3")) {
-		transform_impl = transform_shani;
-		backend_name = "x86-64 SHA extensions";
+	{
+		// CPUID leaf 1 ECX: SSSE3 bit 9, SSE4.1 bit 19; leaf 7 EBX: SHA bit 29
+		unsigned int a = 0, b = 0, c = 0, d = 0;
+		bool ok = false;
+		if (__get_cpuid(1, &a, &b, &c, &d)) {
+			ok = ((c >> 9) & 1) && ((c >> 19) & 1);
+		}
+		if (ok) {
+			ok = __get_cpuid_count(7, 0, &a, &b, &c, &d) && ((b >> 29) & 1);
+		}
+		if (ok) {
+			transform_impl = transform_shani;
+			backend_name = "x86-64 SHA extensions";
+		}
 	}
 #endif
 }
