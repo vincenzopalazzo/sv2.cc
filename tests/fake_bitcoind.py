@@ -100,6 +100,10 @@ class Chain:
         header = raw[:80]
         prev = header[4:36]
         h = sha256d(header)
+        # DATUM submits every block twice on purpose (a redundant thread and
+        # a synchronous call); bitcoind answers the second copy "duplicate"
+        if h[::-1].hex() in self.blocks:
+            return "duplicate"
         if prev != self.tip:
             return "inconclusive-not-best-prevblk"
         if int.from_bytes(h, "little") > TARGET:

@@ -59,6 +59,10 @@ echo "--- gateway log (SV2 and block lines)"
 grep -E "SV2|BLOCK FOUND|submitblock|NEW NETWORK BLOCK|Empty work" "$W/datum.log" | grep -v "DEBUG: New SV2 client" | tail -40
 echo "---"
 grep -q "BLOCK FOUND (SV2)" "$W/datum.log" || { echo "DATUM did not report a block"; tail -30 "$W/datum.log"; exit 1; }
+# DATUM submits each block twice (redundant thread plus synchronous call);
+# at least one copy per block must have been accepted
+OK=$(grep -c "submitted to upstream node successfully" "$W/datum.log" || true)
+[ "$OK" -ge "$BLOCKS" ] || { echo "only $OK successful submissions for $BLOCKS blocks"; exit 1; }
 H=$(python3 -c "import json;print(json.load(open('$W/state.json'))['height'])")
 [ "$H" -ge $((100 + BLOCKS)) ] || { echo "fake node height is $H, expected at least $((100 + BLOCKS))"; cat "$W/node.log"; exit 1; }
 grep -q "accepted block" "$W/node.log"
