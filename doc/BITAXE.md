@@ -14,8 +14,10 @@ log lines each side prints.
 
 - A Bitcoin Core node the gateway can reach over RPC, as for any DATUM
   Gateway install.
-- DATUM Gateway built with `datum/build.sh` from this repository (see
-  `datum/README.md`). The stock OCEAN build has no Stratum V2 listener.
+- DATUM Gateway built with `datum/build.sh` from this repository and
+  running, with a `stratum_v2` section in its configuration. The stock
+  OCEAN build has no Stratum V2 listener. `doc/RUNNING.md` covers that
+  side end to end; the next section is the short version.
 - A Bitaxe on an ESP-Miner release with Stratum V2 support. The pool
   settings page shows a **Protocol** selector with `SV2` when the firmware
   has it; older firmware only has Stratum V1 and needs an update first.

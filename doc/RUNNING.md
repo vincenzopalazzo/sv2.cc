@@ -1,0 +1,244 @@
+# Running a pool and mining on it
+
+This is the operator's walkthrough: take a Bitcoin Core node, put a DATUM
+Gateway with the Stratum V2 server from this repository in front of it, and
+point miners at it. When it is done the gateway *is* the pool your miners
+connect to, and every template they hash on was built by your own node.
+
+If you only want to see the protocol work, skip to
+[Without a node or a miner](#without-a-node-or-a-miner) at the end; it needs
+nothing but this repository and a few minutes of CPU.
+
+## What "running a pool" means here
+
+The gateway builds block templates locally and serves them to your miners
+over Stratum V1 and Stratum V2 at the same time. What happens to the reward
+depends on one setting, `datum.pool_host`:
+
+| Mode | `datum.pool_host` | Who gets paid | When to use it |
+|------|-------------------|---------------|----------------|
+| Solo (non-pooled) | `""` | The block pays `mining.pool_address` in full | Home mining, testing, running your own private pool for your own machines |
+| Pooled (DATUM) | A DATUM server, by default OCEAN's `datum-beta1.mine.ocean.xyz:28915` | The pool pays out for shares; you still choose the transactions | You want steady payouts but not someone else's template |
+
+Both modes serve miners identically, so the miner-facing steps below are the
+same either way. Solo is the simpler place to start, and the one that makes
+a private pool of your own machines work with no third party involved.
+
+## 1. A Bitcoin Core node
+
+The gateway needs a synced node it can reach over RPC. In `bitcoin.conf`:
+
+```
+server=1
+rpcuser=datum
+rpcpassword=something only you know
+# Let the node tell the gateway about new blocks the moment they arrive.
+blocknotify=killall -USR1 datum_gateway
+```
+
+The `blocknotify` line matters more than it looks: without it the gateway
+only notices a new block on its next poll, and every second of delay is a
+second your miners spend on a dead template. The gateway also accepts an
+HTTP notification instead, `wget -q -O /dev/null http://localhost:7152/NOTIFY`,
+which is what you want when the node and the gateway are in different
+containers. Restart the node after editing, and make sure it is fully synced
+before you expect the gateway to hand out work.
+
+## 2. Build the gateway with Stratum V2
+
+The Stratum V2 server is not in the upstream OCEAN build. Build the patched
+gateway from this repository:
+
+```sh
+git submodule update --init
+PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig datum/build.sh
+# built: build/datum/build/datum_gateway
+```
+
+`datum/build.sh` copies the pinned gateway submodule, applies the patch in
+`datum/patches/`, drops in the SV2 sources and runs CMake. Nothing in the
+submodule is touched. The dependencies are the gateway's own (cmake,
+pkgconf, libcurl, jansson, libsodium, libmicrohttpd) plus libsecp256k1 0.4
+or newer with the `ellswift`, `schnorrsig` and `extrakeys` modules; the
+top-level `README.md` has the commands to build libsecp256k1 from source if
+your distribution ships an older one.
+
+## 3. Write the configuration
+
+The gateway reads `datum_gateway_config.json` from the working directory,
+or whatever `-c` points at. A complete solo-mining configuration with both
+listeners:
+
+```json
+{
+	"bitcoind": {
+		"rpcuser": "datum",
+		"rpcpassword": "something only you know",
+		"rpcurl": "http://127.0.0.1:8332",
+		"work_update_seconds": 40,
+		"notify_fallback": true
+	},
+	"stratum": {
+		"listen_port": 23334,
+		"vardiff_min": 16384,
+		"fingerprint_miners": true
+	},
+	"stratum_v2": {
+		"listen_port": 23335,
+		"authority_key_file": "datum_sv2_authority.key",
+		"certificate_validity_hours": 24
+	},
+	"mining": {
+		"pool_address": "bc1q... your own address",
+		"coinbase_tag_primary": "my gateway",
+		"coinbase_tag_secondary": "my gateway"
+	},
+	"api": {
+		"listen_port": 7152,
+		"admin_password": "pick something long"
+	},
+	"logger": {
+		"log_to_console": true,
+		"log_level_console": 2
+	},
+	"datum": {
+		"pool_host": "",
+		"pooled_mining_only": false
+	}
+}
+```
+
+Points worth getting right:
+
+- **`mining.pool_address`** must be a real Bitcoin address. In solo mode it
+  receives the whole block; the gateway refuses to start fully without it.
+- **`datum.pool_host: ""` requires `pooled_mining_only: false`.** The
+  gateway rejects the combination of no pool and pooled-only, because that
+  configuration can never mine. For pooled mining, drop both keys to take
+  the OCEAN defaults, or set `pool_host` to your DATUM server.
+- **`api.admin_password`** doubles as the CSRF secret for the dashboard.
+  Set it to something real or turn the API off; do not leave it empty on a
+  reachable interface.
+- **Difficulty, vardiff, idle timeouts and fingerprinting live in the
+  `stratum` section and apply to both protocols.** `stratum_v2` only adds
+  the listener, its thread limits, the authority key file and the
+  certificate lifetime. Lower `vardiff_min` for small machines; a Bitaxe is
+  happy around a few thousand, a big farm wants it high.
+- **`stratum_v2.listen_port: 0`** disables Stratum V2 entirely, leaving a
+  stock V1 gateway.
+
+`datum/README.md` lists every `stratum_v2` key with its default.
+
+## 4. Start it
+
+```sh
+cd /var/lib/datum        # wherever the key file and config should live
+/path/to/datum_gateway -c /etc/datum/datum_gateway_config.json
+```
+
+Three lines in the log tell you the pool is up:
+
+```
+Stratum V2 authority public key: 9bDx7oC6aY3kZDkMHqA4dGgu3Yhw2G1QJtTXt1XBZYKm4MNFyZ
+Stratum V2 Server Init complete. Authority key: 9bDx7oC6aY3kZDkMHqA4dGgu3Yhw2G1QJtTXt1XBZYKm4MNFyZ
+Stratum V1 Server Init complete.
+```
+
+The authority key is generated on the first start and written to
+`authority_key_file` with mode 0600. **Back that file up and do not lose
+it.** Miners pin the matching public key shown above, so replacing the file
+means reconfiguring every miner. The key is also on the dashboard at
+`http://gateway:7152/`, in the "Stratum V2 Server Info" table.
+
+Open the ports your miners need: 23335 for Stratum V2, 23334 for Stratum V1,
+7152 for the dashboard. The Stratum V2 transport is encrypted and
+authenticated end to end, so it needs no TLS proxy, but the dashboard and
+the V1 port are as exposed as any other service and belong on a trusted
+network.
+
+## 5. Point miners at it
+
+**A Bitaxe on Stratum V2** is the case this repository was built for and has
+its own guide: `doc/BITAXE.md`. In short, set the pool's protocol to `SV2`,
+the URL to the gateway, the port to 23335, the channel type to `extended`,
+and paste the authority key from step 4.
+
+**Any other SV2 mining device** needs the same four things: host, port,
+extended channel, authority public key in the base58 form the gateway
+prints. The gateway accepts standard channels too and computes the merkle
+root itself for those.
+
+**Stratum V1 miners** keep working unchanged on port 23334. Running both is
+normal and the two share difficulty policy, statistics and the block
+submission path, so a mixed farm behaves as one pool.
+
+**Usernames** follow DATUM's existing rules: a Bitcoin address, optionally
+followed by `.` and a worker name, for example
+`bc1qexample....rack1`. A username starting with `.` is treated as a worker
+name appended to `mining.pool_address`. In solo mode the address in the
+username is what a found block pays; in pooled mode it is what the pool
+credits. The gateway's own `doc/usernames.md` covers the corner cases,
+including splitting shares between addresses.
+
+## 6. Watch it work
+
+- **Dashboard**, `http://gateway:7152/`: the "Stratum V2 Server Info" table
+  shows the listen status, the authority key, threads, connections, open
+  channels and a hashrate estimate. The clients page lists SV2 miners with a
+  `v2` prefix next to the V1 ones, with their difficulty, share counts and
+  hashrate. Kicking a client and emptying a thread work for both protocols.
+- **Log**: at debug level each connection prints its `SetupConnection`
+  (vendor and firmware) and the channel it opens with the assigned
+  difficulty. A found block prints `BLOCK FOUND` and the submission result,
+  exactly as on V1.
+- **The node**: `bitcoin-cli getblockcount` after a found block, and
+  `getblocktemplate` traffic in the gateway log, confirm the template path
+  is live.
+
+If miners connect but never get work, the node is the usual cause: not
+synced, RPC credentials wrong, or `blocknotify` not firing. The gateway logs
+its Bitcoin Core state on every failure.
+
+## Without a node or a miner
+
+Two ways to exercise the whole stack on one machine.
+
+**The simulators**, for the protocol alone. `sv2_pool_sim` is a minimal
+pool: it runs the handshake, opens channels, hands out synthetic jobs and
+validates shares. `sv2_miner_sim` is a mining device that pins the pool's
+key and CPU mines real shares.
+
+```sh
+cmake -S . -B build && cmake --build build
+build/sv2_pool_sim --port 34254 --diff-shift 16
+# prints "authority: <base58>"
+build/sv2_miner_sim --port 34254 --authority <base58> --shares 5
+```
+
+The pool simulator speaks what ESP-Miner expects, so pointing a real Bitaxe
+at it with that authority key is a good first hardware test, with no node
+and no real money involved.
+
+**The end-to-end test**, for the whole chain. `tests/datum_end_to_end.sh`
+starts a fake bitcoind that hands out regtest-difficulty templates, the
+patched gateway, and the miner simulator; the first share the gateway
+accepts is a block, which it submits and the fake node accepts.
+
+```sh
+PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig datum/build.sh
+tests/datum_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim
+```
+
+Use a release build of the miner simulator: the difficulty-1 search is 2^32
+hashes, a few minutes on four cores with the SHA extensions, and several
+times that under a sanitizer.
+
+## Checklist
+
+1. Node synced, RPC reachable, `blocknotify` set.
+2. Gateway built with `datum/build.sh`.
+3. `mining.pool_address` set; `datum.pool_host` chosen and consistent with
+   `pooled_mining_only`.
+4. `stratum_v2.listen_port` open, authority key file backed up.
+5. Authority key copied into each miner, channel type extended.
+6. Dashboard shows the miner, its difficulty and rising shares.

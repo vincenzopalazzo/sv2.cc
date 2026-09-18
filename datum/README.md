@@ -65,7 +65,8 @@ submodule.
 `listen_port` 0 disables the server. On a Bitaxe: protocol SV2, URL the
 gateway's address, port 23335, channel type extended, authority key as
 printed by the gateway. `doc/BITAXE.md` at the repository root has the
-step-by-step guide, the API equivalent and the troubleshooting table.
+step-by-step guide, the API equivalent and the troubleshooting table;
+`doc/RUNNING.md` has the whole operator path from the node to the miners.
 
 ## Testing
 
