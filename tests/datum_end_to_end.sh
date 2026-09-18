@@ -15,13 +15,17 @@ MINER="$2"
 BLOCKS="${3:-1}"
 HERE=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d)
-trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$W"' EXIT
-BASE=$((30000 + $$ % 20000))
+NODE_PID=""
+DATUM_PID=""
+trap 'kill $NODE_PID $DATUM_PID 2>/dev/null; rm -rf "$W"' EXIT
+# ten ports per instance so concurrent runs never overlap
+BASE=$((30000 + ($$ % 3000) * 10))
 RPC=$BASE
 V1=$((BASE + 1))
 V2=$((BASE + 2))
 
 python3 "$HERE/fake_bitcoind.py" --port $RPC --state "$W/state.json" > "$W/node.log" 2>&1 &
+NODE_PID=$!
 i=0; while ! grep -q listening "$W/node.log" 2>/dev/null; do i=$((i+1)); [ $i -lt 50 ] || { cat "$W/node.log"; exit 1; }; sleep 0.1; done
 
 cat > "$W/datum.json" <<JSON
@@ -36,14 +40,18 @@ cat > "$W/datum.json" <<JSON
 }
 JSON
 
-(cd "$W" && "$DATUM" -c "$W/datum.json" > "$W/datum.log" 2>&1) &
+(cd "$W" && exec "$DATUM" -c "$W/datum.json" > "$W/datum.log" 2>&1) &
+DATUM_PID=$!
 i=0; while ! grep -q "Stratum V2 Server Init complete" "$W/datum.log" 2>/dev/null; do i=$((i+1)); [ $i -lt 300 ] || { cat "$W/datum.log"; exit 1; }; sleep 0.1; done
 AUTH=$(sed -n 's/.*authority public key: //p' "$W/datum.log" | head -1)
 echo "datum up, authority $AUTH"
 
 # The miner keeps mining until DATUM has accepted BLOCKS shares; on this
 # chain each one is a block.
-"$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.e2e --shares "$BLOCKS" 2>&1 | tee "$W/miner.log" | grep -E "found share|SubmitShares|activates|done:"
+MINER_RC=0
+"$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.e2e --shares "$BLOCKS" > "$W/miner.log" 2>&1 || MINER_RC=$?
+grep -E "found share|SubmitShares|activates|done:|diff=" "$W/miner.log"
+[ "$MINER_RC" -eq 0 ] || { echo "miner exited with $MINER_RC"; tail -20 "$W/miner.log"; exit 1; }
 
 sleep 2
 echo "--- gateway log (SV2 and block lines)"
@@ -53,4 +61,4 @@ grep -q "BLOCK FOUND (SV2)" "$W/datum.log" || { echo "DATUM did not report a blo
 H=$(python3 -c "import json;print(json.load(open('$W/state.json'))['height'])")
 [ "$H" -ge $((100 + BLOCKS)) ] || { echo "fake node height is $H, expected at least $((100 + BLOCKS))"; cat "$W/node.log"; exit 1; }
 grep -q "accepted block" "$W/node.log"
-echo "datum end-to-end: $BLOCKS block(s) mined over SV2, chain height $H"
+echo "datum end-to-end: $BLOCKS blocks mined over SV2, chain height $H"

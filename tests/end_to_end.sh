@@ -4,7 +4,7 @@
 set -eu
 POOL="$1"
 MINER="$2"
-PORT=$((20000 + $$ % 20000))
+PORT=$((20000 + ($$ % 1000) * 10))
 LOG=$(mktemp)
 "$POOL" --port "$PORT" --once --diff-shift 12 > "$LOG" 2>&1 &
 PID=$!

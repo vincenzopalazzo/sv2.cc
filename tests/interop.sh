@@ -8,7 +8,7 @@ MINER="$2"
 SRI="$3"
 S=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$S"' EXIT
-BASE=$((21000 + $$ % 20000))
+BASE=$((21000 + ($$ % 800) * 10))
 
 wait_for() {
 	i=0
