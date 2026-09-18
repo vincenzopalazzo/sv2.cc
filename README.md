@@ -7,7 +7,8 @@ The goal is an SV2 mining-protocol server inside DATUM Gateway, so a Bitaxe on
 SV2 mines against templates built by the operator's own Bitcoin Core node.
 `doc/BRAINSTORM.md` has the reasoning, the DATUM job-model mapping and the
 phasing. Phase 1 is the protocol core; phase 2, in `datum/`, is the server
-inside the gateway.
+inside the gateway. `doc/BITAXE.md` walks through pointing a Bitaxe at
+the gateway over SV2.
 
 ## What is here
 
