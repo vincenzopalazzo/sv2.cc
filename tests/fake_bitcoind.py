@@ -2,12 +2,18 @@
 """A stand-in for bitcoind's JSON-RPC, just enough for DATUM Gateway.
 
 Serves getblocktemplate, getbestblockhash, submitblock and preciousblock on
-a regtest-like chain: the target is the regtest maximum (nbits 0x207fffff),
-so any share DATUM accepts at difficulty 1 is also a valid block.  Blocks
-are checked for a correct header hash and a matching previous block hash,
-then the chain advances and the next template builds on the new tip.
+a regtest-like chain: by default the target is the regtest maximum (nbits
+0x207fffff), so any share DATUM accepts at difficulty 1 is also a valid
+block.  Blocks are checked for a correct header hash and a matching
+previous block hash, then the chain advances and the next template builds
+on the new tip.
 
-    fake_bitcoind.py --port 18443 [--state /path/to/state.json]
+    fake_bitcoind.py --port 18443 [--state /path/to/state.json] [--nbits 1b00ffff]
+
+--nbits starts the chain at a harder target, so shares are only shares.  A
+test can then make the next block easy again with the non-bitcoind RPC
+method "setnbits" (one hex string parameter); templates use the new target
+from the next getblocktemplate on.
 
 The state file records the height and every accepted block hash so a test
 can assert on it after the run.
@@ -22,8 +28,12 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-NBITS = 0x207FFFFF
-TARGET = (0x7FFFFF << (8 * (0x20 - 3)))
+REGTEST_NBITS = 0x207FFFFF
+
+
+def nbits_to_target(nbits):
+    exp, mant = nbits >> 24, nbits & 0x007FFFFF
+    return mant << (8 * (exp - 3)) if exp > 3 else mant >> (8 * (3 - exp))
 
 
 def sha256d(b):
@@ -46,8 +56,9 @@ def fake_tx(seed):
 
 
 class Chain:
-    def __init__(self, state_path):
+    def __init__(self, state_path, nbits=REGTEST_NBITS):
         self.state_path = state_path
+        self.nbits = nbits
         self.height = 100
         self.tip = sha256d(b"genesis-of-the-fake-chain")
         self.blocks = []
@@ -77,7 +88,7 @@ class Chain:
             "coinbaseaux": {},
             "coinbasevalue": 5000000000 + sum(t["fee"] for t in txs),
             "longpollid": "%s%d" % (self.tip[::-1].hex(), self.template_serial),
-            "target": TARGET.to_bytes(32, "big").hex(),
+            "target": nbits_to_target(self.nbits).to_bytes(32, "big").hex(),
             "mintime": now - 600,
             "mutable": ["time", "transactions", "prevblock"],
             "noncerange": "00000000ffffffff",
@@ -85,7 +96,7 @@ class Chain:
             "sizelimit": 4000000,
             "weightlimit": 4000000,
             "curtime": now,
-            "bits": "%08x" % NBITS,
+            "bits": "%08x" % self.nbits,
             "height": self.height + 1,
             "default_witness_commitment": "6a24aa21a9ed" + ("e2" * 32),
         }
@@ -106,7 +117,7 @@ class Chain:
             return "duplicate"
         if prev != self.tip:
             return "inconclusive-not-best-prevblk"
-        if int.from_bytes(h, "little") > TARGET:
+        if int.from_bytes(h, "little") > nbits_to_target(struct.unpack_from("<I", header, 72)[0]):
             return "high-hash"
         if raw[80] == 0:
             return "bad-txns"
@@ -144,6 +155,9 @@ class Handler(BaseHTTPRequestHandler):
             result = self.chain.submit(params[0] if params else "")
         elif method == "preciousblock":
             result = None
+        elif method == "setnbits" and params:
+            self.chain.nbits = int(params[0], 16)
+            print("fake_bitcoind: nbits now %08x" % self.chain.nbits, flush=True)
         else:
             error = {"code": -32601, "message": "Method not found"}
         out = json.dumps({"result": result, "error": error, "id": req.get("id")}).encode()
@@ -158,8 +172,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=18443)
     ap.add_argument("--state", default="")
+    ap.add_argument("--nbits", type=lambda v: int(v, 16), default=REGTEST_NBITS)
     args = ap.parse_args()
-    Handler.chain = Chain(args.state)
+    Handler.chain = Chain(args.state, args.nbits)
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print("fake_bitcoind: listening on 127.0.0.1:%d height %d" % (args.port, Handler.chain.height), flush=True)
     try:

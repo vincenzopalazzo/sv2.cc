@@ -1,0 +1,154 @@
+#!/bin/sh
+# Pooled mining over the whole chain, the way a Bitaxe mines on OCEAN:
+#
+#   miner --SV2--> DATUM Gateway (patched) --DATUM protocol--> fake DATUM pool
+#                        |
+#                        +--RPC--> fake bitcoind (templates, blocks)
+#
+# The gateway runs pooled-only against tests/fake_datum_pool.py, which plays
+# OCEAN's side of the DATUM protocol: handshake, encrypted channel, client
+# configuration, coinbasers with payout outputs, template validation and
+# share responses.  The pool rebuilds every share from the job data the
+# gateway sends it and checks the hash, the claimed difficulty and the
+# coinbase payouts, so a share only counts if the SV2 path produced exactly
+# the work DATUM expects.
+#
+# The chain starts at a hard target, so the first SHARES shares are pool
+# shares only.  The test then makes the target easy, and the following
+# shares are blocks: the gateway submits each to the node and to the pool,
+# and the miner moves to the new tip, whose coinbaser comes from the pool.
+# The test stops the miner once the pool has a share on a tip the miner's
+# own block created.
+#
+#   tests/datum_pooled_end_to_end.sh <datum_gateway> <miner> [shares] [blocks]
+#
+# <miner> is build/sv2_miner_sim or build/bitaxe/bitaxe_host (ESP-Miner's SV2
+# client code); both take the same flags.  MINER_ARGS adds flags, for example
+# MINER_ARGS="--threads 8".  Every share is a difficulty-1 share, 2^32
+# hashes; use a release build.  KEEP_WORKDIR=1 keeps the logs.
+#
+# POOL_MIN_DIFF=131072 (what OCEAN sends today) checks the pool minimum
+# instead: the pool configures the gateway with it, and the SV2 channel must
+# be raised to it before its first job.  No CPU reaches that difficulty, so
+# this mode stops once the channel is open and checked.
+set -eu
+DATUM="$1"
+MINER="$2"
+SHARES="${3:-2}"
+BLOCKS="${4:-1}"
+HERE=$(cd "$(dirname "$0")" && pwd)
+W=$(mktemp -d)
+NODE_PID=""
+POOL_PID=""
+DATUM_PID=""
+MINER_PID=""
+trap 'kill $MINER_PID $DATUM_PID $POOL_PID $NODE_PID 2>/dev/null; [ -n "${KEEP_WORKDIR:-}" ] && echo "logs kept in $W" || rm -rf "$W"' EXIT
+# below Linux's ephemeral range (32768 and up), so no outgoing connection holds one
+BASE=$((26000 + ($$ % 200) * 10))
+RPC=$BASE
+V1=$((BASE + 1))
+V2=$((BASE + 2))
+API=$((BASE + 3))
+POOL=$((BASE + 4))
+USER=bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.pooled
+# about one difficulty-1 share in 65536 is a block at this target
+HARD_NBITS=1b00ffff
+EASY_NBITS=207fffff
+
+wait_for() { # file pattern tries
+	i=0; while ! grep -q "$2" "$1" 2>/dev/null; do i=$((i+1)); [ $i -lt "$3" ] || { echo "timed out waiting for '$2' in $1"; tail -30 "$1"; exit 1; }; sleep 0.1; done
+}
+pool_state() { python3 -c "import json,sys; s=json.load(open('$W/pool.json')); print($1)"; }
+
+python3 "$HERE/fake_bitcoind.py" --port $RPC --state "$W/node.json" --nbits $HARD_NBITS > "$W/node.log" 2>&1 &
+NODE_PID=$!
+POOL_MIN_DIFF=${POOL_MIN_DIFF:-1}
+python3 "$HERE/fake_datum_pool.py" --port $POOL --state "$W/pool.json" --min-diff $POOL_MIN_DIFF > "$W/pool.log" 2>&1 &
+POOL_PID=$!
+wait_for "$W/node.log" listening 300
+wait_for "$W/pool.log" listening 300
+POOL_KEY=$(sed -n 's/^fake_datum_pool: pubkey //p' "$W/pool.log")
+
+cat > "$W/datum.json" <<JSON
+{
+	"bitcoind": { "rpcuser": "x", "rpcpassword": "y", "rpcurl": "http://127.0.0.1:$RPC", "work_update_seconds": 5, "notify_fallback": true },
+	"stratum": { "listen_addr": "127.0.0.1", "listen_port": $V1, "vardiff_min": 1, "max_threads": 1, "max_clients_per_thread": 8, "max_clients": 8 },
+	"stratum_v2": { "listen_addr": "127.0.0.1", "listen_port": $V2, "authority_key_file": "$W/authority.key", "max_threads": 1, "max_clients_per_thread": 8, "max_clients": 8 },
+	"mining": { "pool_address": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "coinbase_tag_primary": "sv2.cc", "coinbase_tag_secondary": "pooled" },
+	"api": { "listen_addr": "127.0.0.1", "listen_port": $API, "admin_password": "secret123" },
+	"logger": { "log_to_console": true, "log_level_console": 1, "log_to_file": false },
+	"datum": { "pool_host": "127.0.0.1", "pool_port": $POOL, "pool_pubkey": "$POOL_KEY", "pooled_mining_only": true, "pool_pass_full_users": true }
+}
+JSON
+
+(cd "$W" && exec "$DATUM" -c "$W/datum.json" > "$W/datum.log" 2>&1) &
+DATUM_PID=$!
+# "Init complete" is logged before the listener thread binds; this line is not
+wait_for "$W/datum.log" "DATUM Socket listener thread active for 'Stratum V2 Server'" 1200
+grep -q "DATUM Server MOTD" "$W/datum.log" || { echo "gateway did not complete the DATUM handshake"; tail -30 "$W/datum.log"; exit 1; }
+AUTH=$(sed -n 's/.*authority public key: //p' "$W/datum.log" | head -1)
+echo "pool up, gateway up and configured by the pool, SV2 authority $AUTH"
+
+"$MINER" --port $V2 --authority "$AUTH" --user "$USER" --shares 1000000 ${MINER_ARGS:-} > "$W/miner.log" 2>&1 &
+MINER_PID=$!
+
+if [ "$POOL_MIN_DIFF" -gt 1 ]; then
+	wait_for "$W/datum.log" "SV2 extended channel .* opened" 300
+	sleep 1
+	VDIFF=$(curl -s --digest --user admin:secret123 "http://127.0.0.1:$API/v1/stratum_v2_client_list" \
+		| python3 -c 'import json,sys; print(min(v["vdiff"] for cs in json.load(sys.stdin).values() for v in cs.values()))')
+	grep -E "DATUM Pool Min Diff|SV2 extended channel" "$W/datum.log" | sed 's/^/  gateway | /'
+	[ "$VDIFF" -ge "$POOL_MIN_DIFF" ] || { echo "FAIL: SV2 channel at difficulty $VDIFF, below the pool minimum $POOL_MIN_DIFF"; exit 1; }
+	echo "datum pooled end-to-end: the pool minimum $POOL_MIN_DIFF reached the SV2 channel (difficulty $VDIFF)"
+	exit 0
+fi
+
+until_pool() { # python condition on the pool state s, what it waits for
+	i=0; while [ "$(pool_state "1 if ($1) else 0" 2>/dev/null || echo 0)" != 1 ]; do
+		kill -0 $MINER_PID 2>/dev/null || { echo "FAIL: the miner exited while waiting for $2"; tail -20 "$W/miner.log"; exit 1; }
+		i=$((i+1)); [ $i -lt 9000 ] || { echo "FAIL: timed out waiting for $2"; tail -20 "$W/pool.log"; exit 1; }
+		sleep 0.2
+	done
+}
+ACCEPTED='[x for x in s["shares"] if x["verdict"] == "accepted"]'
+BLOCKED='[x for x in s["shares"] if x["verdict"] == "accepted" and x["block"]]'
+
+# pool shares on the hard target first
+until_pool "s['shares_accepted'] >= $SHARES" "$SHARES pool shares"
+echo "pool accepted $SHARES shares; lowering the target so the next shares are blocks"
+curl -s -o /dev/null --data-binary "{\"method\":\"setnbits\",\"params\":[\"$EASY_NBITS\"],\"id\":1}" "http://127.0.0.1:$RPC/"
+curl -s -o /dev/null "http://127.0.0.1:$API/NOTIFY"
+
+# then BLOCKS blocks, and a share on a tip the miner only reached through a
+# block it found itself
+until_pool "len($BLOCKED) >= $BLOCKS and max(x['height'] for x in $ACCEPTED) > min(x['height'] for x in $BLOCKED)" "$BLOCKS blocks and a share on the new tip"
+kill $MINER_PID
+wait $MINER_PID 2>/dev/null || true
+MINER_PID=""
+sleep 3
+
+echo "--- miner"
+grep -E "certificate verified|Mining channel opened|found share|accepted share|Share accepted|SetTarget|diff=|done:|rejected" "$W/miner.log" | tail -20 | sed 's/^/  /'
+echo "--- pool"
+grep -E "handshake|configuration|coinbaser|validated|ACCEPTED|REJECTED|does NOT" "$W/pool.log" | tail -30 | sed 's/^/  /'
+echo "--- gateway"
+grep -E "DATUM Server MOTD|DATUM Pool|BLOCK FOUND|submitted to upstream|Share accepted|rejected our share" "$W/datum.log" | tail -20 | sed 's/^/  /'
+echo "---"
+
+fail() { echo "FAIL: $*"; KEEP_WORKDIR=1; exit 1; }
+ACC=$(pool_state 's["shares_accepted"]')
+REJ=$(pool_state 's["shares_rejected"]')
+PBLK=$(pool_state 's["blocks"]')
+NBLK=$(python3 -c "import json; print(len(json.load(open('$W/node.json'))['blocks']))")
+[ "$REJ" -eq 0 ] || fail "pool rejected $REJ shares: $(pool_state 's["reject_reasons"]')"
+[ "$ACC" -ge $((SHARES + BLOCKS + 1)) ] || fail "pool accepted only $ACC shares"
+! grep -qiE "share rejected|rejected share|SubmitSharesError" "$W/miner.log" || fail "the gateway rejected shares from the miner"
+[ "$PBLK" -ge "$BLOCKS" ] || fail "pool saw $PBLK blocks, expected at least $BLOCKS"
+[ "$NBLK" -eq "$PBLK" ] || fail "node accepted $NBLK blocks but the pool was told of $PBLK"
+[ "$(pool_state 's["users"].get("'$USER'", 0)')" -eq "$ACC" ] || fail "pool did not credit every share to $USER: $(pool_state 's["users"]')"
+[ "$(pool_state 'sum(1 for x in s["shares"] if x["verdict"] == "accepted" and x["payouts"] > 0)')" -ge 1 ] || fail "no share carried the pool's coinbaser payouts"
+[ "$(pool_state 's["jobs_validated"]')" -ge 1 ] || fail "the pool validated no template"
+[ "$(pool_state 's["validation_failures"]')" -eq 0 ] || fail "a template did not match its job"
+GW_ACC=$(curl -s "http://127.0.0.1:$API/v1/decentralized_client_stats" | python3 -c 'import json,sys; print(json.load(sys.stdin)["acceptedShares"])')
+[ "$GW_ACC" -eq "$ACC" ] || fail "gateway counts $GW_ACC pool-accepted shares, the pool accepted $ACC"
+echo "datum pooled end-to-end: $ACC SV2 shares accepted by the DATUM pool ($PBLK blocks, coinbase types $(pool_state 's["coinbase_ids"]')), $(pool_state 's["jobs_validated"]') templates validated"

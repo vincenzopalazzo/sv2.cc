@@ -63,13 +63,13 @@ jobs:
 
   datum:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libsodium-dev libcurl4-openssl-dev libjansson-dev libmicrohttpd-dev
+        run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libsodium-dev libcurl4-openssl-dev libjansson-dev libmicrohttpd-dev python3-nacl
       - name: Build libsecp256k1 with ellswift
         run: |
           git clone --depth 1 -b v0.7.1 https://github.com/bitcoin-core/secp256k1 /tmp/secp256k1
@@ -90,3 +90,7 @@ jobs:
         run: build/datum/build/datum_gateway --test
       - name: Mine a block through DATUM over SV2
         run: tests/datum_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim 1
+      - name: Pool minimum difficulty reaches the SV2 channel
+        run: POOL_MIN_DIFF=131072 tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim
+      - name: Mine pool shares and blocks over SV2 through a DATUM pool
+        run: tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim 2 1

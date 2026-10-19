@@ -3,3 +3,4 @@ interop/target/
 interop/.cargo/
 interop/Cargo.lock
 build-clang/
+__pycache__/
