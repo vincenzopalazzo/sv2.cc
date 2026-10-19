@@ -28,6 +28,7 @@ through pointing a Bitaxe at it over SV2.
 | `datum/` | The DATUM Gateway integration: `datum_sv2.c` plus the patch DATUM needs, see `datum/README.md` |
 | `third_party/datum_gateway` | Pinned DATUM Gateway submodule that `datum/build.sh` patches and builds |
 | `tests/fake_bitcoind.py` | JSON-RPC stand-in for bitcoind with regtest difficulty, for the DATUM end-to-end test |
+| `tests/bitaxe/` | ESP-Miner's own SV2 client code run on Linux against the gateway and a real regtest node, see `tests/bitaxe/README.md` |
 
 Design rules, inherited from DATUM Gateway:
 

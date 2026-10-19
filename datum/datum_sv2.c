@@ -398,6 +398,16 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, bool activate_prev_hash, bool qu
 		activate_prev_hash = true;
 	}
 	
+	// V1 repeats the prev hash in every mining.notify, and the template
+	// thread waits only for the V1 threads to send the empty new-block job.
+	// An SV2 thread can therefore go straight from the old block's job to
+	// the new block's full job; without a SetNewPrevHash the miner would keep
+	// hashing on the old prev hash and every share would be rejected.
+	if (!cl->has_active_prevhash || memcmp(cl->active_prevhash, j->prevhash_bin, 32) != 0) {
+		quickdiff = false;
+		activate_prev_hash = true;
+	}
+	
 	if (!quickdiff) {
 		sv2_update_vardiff(c, true);
 	}
@@ -481,6 +491,8 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, bool activate_prev_hash, bool qu
 		p.min_ntime = (uint32_t)j->block_template->curtime;
 		p.nbits = j->nbits_uint;
 		if (sv2_queue_frame(c, sv2_msg_set_new_prev_hash_encode(td->frame, sizeof(td->frame), &p)) < 0) return -1;
+		memcpy(cl->active_prevhash, j->prevhash_bin, 32);
+		cl->has_active_prevhash = true;
 	}
 	
 	m->last_sent_stratum_job_index = j->global_index;

@@ -64,6 +64,10 @@ pull request; nothing in them was derived from code under another license.
 - Blocks mined through the patched gateway over SV2 against a regtest
   stand-in, including the new-block transition, on normal and sanitizer
   builds.
+- ESP-Miner's own SV2 client code (`tests/bitaxe/`) against the gateway and
+  a real Bitcoin Core regtest node: certificate check with the pinned key,
+  extended channel, version rolling, blocks with and without mempool
+  transactions accepted by the node across several block changes.
 - An independent line-by-line review of the server against the V1 code.
 
 Not yet done: a real Bitaxe on the bench.

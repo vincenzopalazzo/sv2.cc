@@ -93,5 +93,8 @@ the form value. The JSON API gets three endpoints that mirror the V1 ones:
 
 - Group channels and `SetExtranoncePrefix` rotation.
 - Pre-staging the next height's empty job before the block arrives.
-- A real Bitaxe on the bench. The Bitaxe firmware reads SV2 frames into
-  an 8 KB buffer, so its channels get the 2.25 KB coinbase.
+- A real Bitaxe on the bench. The firmware's SV2 code itself has been run
+  against the gateway and a real regtest node (`tests/bitaxe/`); what is
+  left is the hardware, the network and the device's real hashrate. The
+  Bitaxe firmware reads SV2 frames into an 8 KB buffer, so its channels get
+  the 2.25 KB coinbase.

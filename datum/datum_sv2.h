@@ -99,6 +99,12 @@ typedef struct {
 	// recycled index is rejected instead of validated against the wrong job
 	uint64_t job_tsms_sent[MAX_STRATUM_JOBS];
 	
+	// previous block hash the channel last received in SetNewPrevHash.  SV2
+	// carries it only there, so a job on any other prev hash must activate
+	// it, even when this thread never saw the empty new-block job.
+	unsigned char active_prevhash[32];
+	bool has_active_prevhash;
+	
 	unsigned char rx_frame[DATUM_SV2_MAX_RX_FRAME];
 } T_DATUM_SV2_CLIENT;
 
