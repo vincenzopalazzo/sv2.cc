@@ -17,6 +17,8 @@
 # KEEP=1 keeps the work directory and its logs.
 set -eu
 GW="$1"; BX="$2"; N="${3:-2}"
+# the gateway runs from its work directory, so a relative path must be resolved first
+case "$GW" in /*) ;; *) GW="$PWD/$GW" ;; esac
 W=$(mktemp -d); NODE_UP=0; GW_PID=""; BX_PID=""
 # below Linux's ephemeral range (32768 and up), so no outgoing connection holds one
 BASE=$((28000 + ($$ % 200) * 10)); RPC=$BASE; P2P=$((BASE+1)); V1=$((BASE+2)); V2=$((BASE+3)); API=$((BASE+4))

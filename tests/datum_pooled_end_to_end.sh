@@ -33,6 +33,8 @@
 # this mode stops once the channel is open and checked.
 set -eu
 DATUM="$1"
+# the gateway runs from its work directory, so a relative path must be resolved first
+case "$DATUM" in /*) ;; *) DATUM="$PWD/$DATUM" ;; esac
 MINER="$2"
 SHARES="${3:-2}"
 BLOCKS="${4:-1}"

@@ -11,6 +11,8 @@
 #   tests/datum_end_to_end.sh <datum_gateway> <sv2_miner_sim> [blocks]
 set -eu
 DATUM="$1"
+# the gateway runs from its work directory, so a relative path must be resolved first
+case "$DATUM" in /*) ;; *) DATUM="$PWD/$DATUM" ;; esac
 MINER="$2"
 BLOCKS="${3:-1}"
 HERE=$(cd "$(dirname "$0")" && pwd)
