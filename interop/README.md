@@ -16,6 +16,11 @@ are checked against an independent implementation, not against itself.
    expect `SubmitShares.Success`.
 2. SRI responder against `sv2_miner_sim` (a Bitaxe stand-in): the reverse.
 
+The SRI crates are pinned to a fixed revision in `interop/Cargo.toml`
+(`rev = "31f8074"`), because their message structs change between
+commits; the field names in `src/main.rs` track that revision. Bump the
+rev and the field names together when refreshing against newer SRI.
+
 By default cargo fetches the SRI crates from GitHub. To build against a
 local checkout instead, write `interop/.cargo/config.toml` with a
 `[patch."https://github.com/stratum-mining/stratum"]` section pointing each

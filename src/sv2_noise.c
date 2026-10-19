@@ -77,13 +77,15 @@ static void mix_key(T_SV2_NOISE *n, const unsigned char ikm[32]) {
 // EncryptAndHash: with a key, ciphertext is pt_len + MAC; without, the
 // plaintext is passed through.  Either way the bytes on the wire are mixed
 // into h.
-static int encrypt_and_hash(T_SV2_NOISE *n, const unsigned char *pt, size_t pt_len, unsigned char *out, size_t *out_len) {
+static int encrypt_and_hash(T_SV2_NOISE *n, const unsigned char *pt, size_t pt_len, unsigned char *out, size_t out_cap, size_t *out_len) {
 	if (n->hs.has_k) {
+		if (pt_len + SV2_AEAD_MAC_SIZE > out_cap) return SV2_ERR_OVERFLOW;
 		if (n->hs.n == UINT64_MAX) return SV2_ERR_NONCE;
 		if (sv2_crypto_aead_encrypt(n->hs.k, n->hs.n, n->h, SV2_HASH_SIZE, pt, pt_len, out) != SV2_OK) return SV2_ERR_CRYPTO;
 		n->hs.n++;
 		*out_len = pt_len + SV2_AEAD_MAC_SIZE;
 	} else {
+		if (pt_len > out_cap) return SV2_ERR_OVERFLOW;
 		if (pt_len) memcpy(out, pt, pt_len);
 		*out_len = pt_len;
 	}
@@ -91,14 +93,16 @@ static int encrypt_and_hash(T_SV2_NOISE *n, const unsigned char *pt, size_t pt_l
 	return SV2_OK;
 }
 
-static int decrypt_and_hash(T_SV2_NOISE *n, const unsigned char *ct, size_t ct_len, unsigned char *out, size_t *out_len) {
+static int decrypt_and_hash(T_SV2_NOISE *n, const unsigned char *ct, size_t ct_len, unsigned char *out, size_t out_cap, size_t *out_len) {
 	if (n->hs.has_k) {
 		if (ct_len < SV2_AEAD_MAC_SIZE) return SV2_ERR_INVALID;
+		if (ct_len - SV2_AEAD_MAC_SIZE > out_cap) return SV2_ERR_OVERFLOW;
 		if (n->hs.n == UINT64_MAX) return SV2_ERR_NONCE;
 		if (sv2_crypto_aead_decrypt(n->hs.k, n->hs.n, n->h, SV2_HASH_SIZE, ct, ct_len, out) != SV2_OK) return SV2_ERR_CRYPTO;
 		n->hs.n++;
 		*out_len = ct_len - SV2_AEAD_MAC_SIZE;
 	} else {
+		if (ct_len > out_cap) return SV2_ERR_OVERFLOW;
 		if (ct_len) memcpy(out, ct, ct_len);
 		*out_len = ct_len;
 	}
@@ -422,7 +426,7 @@ int sv2_noise_initiator_act1(T_SV2_NOISE *n, unsigned char out[SV2_NOISE_ACT1_SI
 	
 	// The pattern's first message carries an empty payload, which is still
 	// run through EncryptAndHash (a bare MixHash while there is no key).
-	r = encrypt_and_hash(n, NULL, 0, out + SV2_NOISE_ELLSWIFT_SIZE, &empty_len);
+	r = encrypt_and_hash(n, NULL, 0, out + SV2_NOISE_ELLSWIFT_SIZE, SV2_NOISE_ACT1_SIZE - SV2_NOISE_ELLSWIFT_SIZE, &empty_len);
 	if (r != SV2_OK || empty_len != 0) goto fail;
 	
 	n->state = SV2_NOISE_STATE_ACT1_SENT;
@@ -448,7 +452,7 @@ int sv2_noise_responder_act2(T_SV2_NOISE *n, const unsigned char in[SV2_NOISE_AC
 	
 	// <- e (theirs), then the empty payload
 	mix_hash(n, in, SV2_NOISE_ELLSWIFT_SIZE);
-	r = decrypt_and_hash(n, NULL, 0, empty, &written);
+	r = decrypt_and_hash(n, NULL, 0, empty, sizeof(empty), &written);
 	if (r != SV2_OK) goto fail;
 	
 	// -> e (ours)
@@ -465,7 +469,7 @@ int sv2_noise_responder_act2(T_SV2_NOISE *n, const unsigned char in[SV2_NOISE_AC
 	mix_key(n, shared);
 	
 	// s (encrypted)
-	r = encrypt_and_hash(n, n->keys->static_ellswift, SV2_NOISE_ELLSWIFT_SIZE, out + SV2_NOISE_ELLSWIFT_SIZE, &written);
+	r = encrypt_and_hash(n, n->keys->static_ellswift, SV2_NOISE_ELLSWIFT_SIZE, out + SV2_NOISE_ELLSWIFT_SIZE, SV2_NOISE_ACT2_SIZE - SV2_NOISE_ELLSWIFT_SIZE, &written);
 	if (r != SV2_OK) goto fail;
 	
 	// es
@@ -474,7 +478,7 @@ int sv2_noise_responder_act2(T_SV2_NOISE *n, const unsigned char in[SV2_NOISE_AC
 	mix_key(n, shared);
 	
 	// SIGNATURE_NOISE_MESSAGE (encrypted)
-	r = encrypt_and_hash(n, n->keys->cert, SV2_NOISE_CERT_SIZE, out + SV2_NOISE_ELLSWIFT_SIZE + SV2_NOISE_ELLSWIFT_SIZE + SV2_AEAD_MAC_SIZE, &written);
+	r = encrypt_and_hash(n, n->keys->cert, SV2_NOISE_CERT_SIZE, out + SV2_NOISE_ELLSWIFT_SIZE + SV2_NOISE_ELLSWIFT_SIZE + SV2_AEAD_MAC_SIZE, SV2_NOISE_ACT2_SIZE - (SV2_NOISE_ELLSWIFT_SIZE + SV2_NOISE_ELLSWIFT_SIZE + SV2_AEAD_MAC_SIZE), &written);
 	if (r != SV2_OK) goto fail;
 	
 	sv2_crypto_memzero(shared, sizeof(shared));
@@ -538,7 +542,7 @@ int sv2_noise_initiator_act2(T_SV2_NOISE *n, const unsigned char in[SV2_NOISE_AC
 	mix_key(n, shared);
 	
 	// s
-	r = decrypt_and_hash(n, enc_s, SV2_NOISE_ELLSWIFT_SIZE + SV2_AEAD_MAC_SIZE, rs, &written);
+	r = decrypt_and_hash(n, enc_s, SV2_NOISE_ELLSWIFT_SIZE + SV2_AEAD_MAC_SIZE, rs, sizeof(rs), &written);
 	if (r != SV2_OK) goto fail;
 	
 	// es
@@ -547,7 +551,7 @@ int sv2_noise_initiator_act2(T_SV2_NOISE *n, const unsigned char in[SV2_NOISE_AC
 	mix_key(n, shared);
 	
 	// SIGNATURE_NOISE_MESSAGE
-	r = decrypt_and_hash(n, enc_cert, SV2_NOISE_CERT_SIZE + SV2_AEAD_MAC_SIZE, cert, &written);
+	r = decrypt_and_hash(n, enc_cert, SV2_NOISE_CERT_SIZE + SV2_AEAD_MAC_SIZE, cert, sizeof(cert), &written);
 	if (r != SV2_OK) goto fail;
 	
 	if (!verify_certificate(n, cert, rs, now)) {

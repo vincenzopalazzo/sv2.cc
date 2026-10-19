@@ -59,8 +59,8 @@ pull request; nothing in them was derived from code under another license.
 
 - Unit tests and simulator end-to-end tests, under ASan and UBSan, with
   gcc and clang.
-- Interoperability with the SRI reference crates in both roles and both
-  channel types.
+- Interoperability with the SRI reference crates (pinned at `31f8074`) in
+  both roles and both channel types.
 - Blocks mined through the patched gateway over SV2 against a regtest
   stand-in, including the new-block transition, on normal and sanitizer
   builds.

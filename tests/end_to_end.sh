@@ -14,7 +14,7 @@ for i in $(seq 1 50); do
 	if grep -q "listening" "$LOG" 2>/dev/null; then break; fi
 	sleep 0.1
 done
-AUTH=$(sed -n 's/^authority: //p' "$LOG")
+AUTH=$(sed -n 's/.*authority: //p' "$LOG")
 "$MINER" --host 127.0.0.1 --port "$PORT" --authority "$AUTH" --shares 3
 wait $PID
 grep -q "accepted share 3" "$LOG"

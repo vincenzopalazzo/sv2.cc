@@ -21,7 +21,7 @@ wait_for() {
 echo "== SRI initiator -> C pool (extended)"
 "$POOL" --port $BASE --once > "$S/pool1.log" 2>&1 &
 wait_for "$S/pool1.log" listening
-AUTH=$(sed -n 's/^authority_hex: //p' "$S/pool1.log")
+AUTH=$(sed -n 's/.*authority_hex: //p' "$S/pool1.log")
 "$SRI" initiator 127.0.0.1:$BASE "$AUTH" | tail -2
 wait
 grep -q "accepted share 1" "$S/pool1.log"
@@ -30,7 +30,7 @@ echo "== SRI initiator -> C pool (standard)"
 P=$((BASE + 1))
 "$POOL" --port $P --once > "$S/pool2.log" 2>&1 &
 wait_for "$S/pool2.log" listening
-AUTH2=$(sed -n 's/^authority_hex: //p' "$S/pool2.log")
+AUTH2=$(sed -n 's/.*authority_hex: //p' "$S/pool2.log")
 "$SRI" initiator 127.0.0.1:$P "$AUTH2" standard | tail -2
 wait
 grep -q "accepted share 1" "$S/pool2.log"
@@ -49,7 +49,7 @@ echo "== C miner -> SRI responder (extended)"
 P=$((BASE + 3))
 "$SRI" responder $P > "$S/resp1.log" 2>&1 &
 wait_for "$S/resp1.log" listening
-AUTH=$(sed -n 's/^authority_hex: //p' "$S/resp1.log")
+AUTH=$(sed -n 's/.*authority_hex: //p' "$S/resp1.log")
 "$MINER" --port $P --authority-hex "$AUTH" --shares 1 | tail -2
 wait
 grep -q "INTEROP OK" "$S/resp1.log"
@@ -58,7 +58,7 @@ echo "== C miner -> SRI responder (standard)"
 P=$((BASE + 4))
 "$SRI" responder $P > "$S/resp2.log" 2>&1 &
 wait_for "$S/resp2.log" listening
-AUTH=$(sed -n 's/^authority_hex: //p' "$S/resp2.log")
+AUTH=$(sed -n 's/.*authority_hex: //p' "$S/resp2.log")
 "$MINER" --port $P --authority-hex "$AUTH" --shares 1 --standard | tail -2
 wait
 grep -q "INTEROP OK" "$S/resp2.log"

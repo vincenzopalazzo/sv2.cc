@@ -549,7 +549,14 @@ static int sv2_handle_share(T_DATUM_CLIENT_DATA *c, uint32_t seq, uint32_t job_i
 	}
 	
 	cb = empty_work ? &job->subsidy_only_coinbase : &job->coinbase[coinbase_index];
-	
+
+	// Mirrors client_mining_submit(): never-generated coinbase slots have
+	// coinb1_len == 0, and quickdiff patches at coinb1_len - 2, so a share
+	// against an empty slot would read before the buffer.
+	if (cb->coinb1_len < 2) {
+		return sv2_reject_share(c, seq, job_diff, SV2_ERROR_INVALID_JOB_ID);
+	}
+
 	pk_u32le(block_header, 0, bver);
 	memcpy(&block_header[4], job->prevhash_bin, 32);
 	

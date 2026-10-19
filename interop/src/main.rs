@@ -244,7 +244,7 @@ fn run_initiator(addr: &str, authority: &str, standard: bool) {
                 println!(
                     "NewExtendedMiningJob id={} future={} path={} prefix={} suffix={}",
                     j.job_id,
-                    j.min_ntime.as_ref().is_none(),
+                    j.ntime_start.as_ref().is_none(),
                     j.merkle_path.clone().into_inner().len(),
                     j.coinbase_tx_prefix.len(),
                     j.coinbase_tx_suffix.len()
@@ -265,7 +265,7 @@ fn run_initiator(addr: &str, authority: &str, standard: bool) {
                 let j: NewMiningJob = from_bytes(f.payload()).expect("NewMiningJob");
                 assert_eq!(j.channel_id, channel_id);
                 assert!(standard);
-                println!("NewMiningJob id={} future={}", j.job_id, j.min_ntime.as_ref().is_none());
+                println!("NewMiningJob id={} future={}", j.job_id, j.ntime_start.as_ref().is_none());
                 job_id = Some(j.job_id);
                 version = j.version;
                 merkle_root_std = j.merkle_root.as_bytes().try_into().unwrap();
@@ -276,13 +276,13 @@ fn run_initiator(addr: &str, authority: &str, standard: bool) {
                 assert_eq!(Some(p.job_id), job_id, "SetNewPrevHash must reference the future job");
                 let ph: [u8; 32] = p.prev_hash.as_bytes().try_into().unwrap();
                 prev = Some(ph);
-                min_ntime = p.min_ntime;
+                min_ntime = p.ntime_start;
                 nbits = p.nbits;
                 println!("SetNewPrevHash job={} nbits={:#x}", p.job_id, p.nbits);
             }
             MSG_SET_TARGET => {
                 let t: SetTarget = from_bytes(f.payload()).expect("SetTarget");
-                target = t.maximum_target.as_bytes().try_into().unwrap();
+                target = t.target.as_bytes().try_into().unwrap();
             }
             other => panic!("unexpected message {other:#x}"),
         }
@@ -459,7 +459,7 @@ fn run_responder(port: u16) {
         let j = NewMiningJob {
             channel_id,
             job_id,
-            min_ntime: Sv2Option::new(None),
+            ntime_start: Sv2Option::new(None),
             version,
             merkle_root: U256::new(&std_root).unwrap(),
         };
@@ -469,7 +469,7 @@ fn run_responder(port: u16) {
         let j = NewExtendedMiningJob {
             channel_id,
             job_id,
-            min_ntime: Sv2Option::new(None),
+            ntime_start: Sv2Option::new(None),
             version,
             version_rolling_allowed: true,
             merkle_path: Seq0255::new(path_items).unwrap(),
@@ -482,7 +482,7 @@ fn run_responder(port: u16) {
         channel_id,
         job_id,
         prev_hash: U256::new(&prev).unwrap(),
-        min_ntime,
+        ntime_start: min_ntime,
         nbits,
     };
     link.send(p, MSG_SET_NEW_PREV_HASH, true);
