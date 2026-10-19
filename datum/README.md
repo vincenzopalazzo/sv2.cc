@@ -34,7 +34,10 @@ submodule.
 - **Jobs.** The V1 thread loop is mirrored: on a new block every channel
   receives the subsidy-only job as a future job followed by
   `SetNewPrevHash`; the full job follows when the coinbaser is ready;
-  routine updates are paced over the work update interval. The SV2 job id
+  routine updates are paced over the work update interval. A job whose
+  previous block hash or nbits differs from the channel's goes out with
+  `SetNewPrevHash`, since SV2 carries both only there; nbits alone changes
+  on testnet when the minimum-difficulty rule kicks in. The SV2 job id
   packs the DATUM job index, the coinbase index and the quick-diff/empty
   flags, mirroring the V1 job id string.
 - **Shares.** `SubmitShares{Extended,Standard}` go through the same checks
@@ -76,6 +79,17 @@ The miner opens an extended channel, receives the gateway's job, finds a
 difficulty-1 share (2^32 hashes, a few minutes on four cores with the SHA
 extensions), the gateway recognises it as a block, submits it, the fake node
 accepts it and the chain advances.
+
+`tests/datum_pooled_end_to_end.sh` runs the gateway pooled-only against
+`tests/fake_datum_pool.py`, a stand-in for OCEAN's side of the DATUM
+protocol: handshake, encrypted channel, client configuration, coinbasers
+with payout outputs, template validation and share responses. The pool
+rebuilds each share from the job data the gateway sends and checks the
+hash against the claimed difficulty and the coinbase against the payouts it
+handed out. The miner mines pool shares on a hard target, then blocks once
+the test lowers it, and must reach the tip its own block created. With
+`POOL_MIN_DIFF=131072` the test instead checks that the pool's minimum
+difficulty reaches the SV2 channel.
 
 ## Dashboard and API
 

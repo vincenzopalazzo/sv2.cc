@@ -68,6 +68,17 @@ pull request; nothing in them was derived from code under another license.
   a real Bitcoin Core regtest node: certificate check with the pinned key,
   extended channel, version rolling, blocks with and without mempool
   transactions accepted by the node across several block changes.
+- Pooled mining over the DATUM protocol: `tests/datum_pooled_end_to_end.sh`
+  against a stand-in DATUM pool that rebuilds and checks every share, with
+  `sv2_miner_sim` and with ESP-Miner's SV2 client code. Pool shares, blocks
+  reported to both the node and the pool, coinbases carrying the pool's
+  payouts, templates validated against each job's merkle path, and the
+  pool's minimum difficulty applied to SV2 channels.
+- A live DATUM handshake with OCEAN (`datum-beta1.mine.ocean.xyz`, DATUM
+  Prime v0.3.2) from the patched gateway: the gateway took OCEAN's signed
+  configuration (payout script, coinbase tag, prime id, minimum difficulty
+  131072) with its SV2 server running. No work was submitted.
 - An independent line-by-line review of the server against the V1 code.
 
-Not yet done: a real Bitaxe on the bench.
+Not yet done: a real Bitaxe on the bench, and shares submitted to OCEAN
+itself, which needs a synced mainnet node and real hashrate.

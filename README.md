@@ -4,7 +4,9 @@ Stratum V2 in C, written to drop into [DATUM Gateway](https://github.com/OCEAN-x
 and to be portable enough for the [Bitaxe](https://github.com/bitaxeorg/ESP-Miner).
 
 The goal is an SV2 mining-protocol server inside DATUM Gateway, so a Bitaxe on
-SV2 mines against templates built by the operator's own Bitcoin Core node.
+SV2 mines against templates built by the operator's own Bitcoin Core node,
+solo or pooled on OCEAN, with the gateway speaking the DATUM protocol to the
+pool.
 `doc/BRAINSTORM.md` has the reasoning, the DATUM job-model mapping and the
 phasing. Phase 1 is the protocol core; phase 2, in `datum/`, is the server
 inside the gateway. `doc/RUNNING.md` is the operator's walkthrough, from a
@@ -27,7 +29,8 @@ through pointing a Bitaxe at it over SV2.
 | `interop/` | Rust harness on the SRI reference crates, run against both simulators |
 | `datum/` | The DATUM Gateway integration: `datum_sv2.c` plus the patch DATUM needs, see `datum/README.md` |
 | `third_party/datum_gateway` | Pinned DATUM Gateway submodule that `datum/build.sh` patches and builds |
-| `tests/fake_bitcoind.py` | JSON-RPC stand-in for bitcoind with regtest difficulty, for the DATUM end-to-end test |
+| `tests/fake_bitcoind.py` | JSON-RPC stand-in for bitcoind with regtest difficulty, for the DATUM end-to-end tests |
+| `tests/fake_datum_pool.py` | Stand-in for OCEAN's side of the DATUM protocol, checking every share the gateway forwards |
 | `tests/bitaxe/` | ESP-Miner's own SV2 client code run on Linux against the gateway and a real regtest node, see `tests/bitaxe/README.md` |
 
 Design rules, inherited from DATUM Gateway:
@@ -94,7 +97,16 @@ checks that a block mined over SV2 is submitted and accepted:
     tests/datum_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim
 
 Build `sv2_miner_sim` in Release mode for this: the difficulty-1 search is
-2^32 hashes, and a sanitizer build is several times slower.
+2^32 hashes, and a sanitizer build is several times slower. The simulators
+hash with the SHA extensions on x86-64 and the SHA-2 instructions on ARMv8
+(Apple Silicon, Graviton, Raspberry Pi 5) when the CPU has them.
+
+`tests/datum_pooled_end_to_end.sh` is the same chain in pooled mode, the
+way a Bitaxe mines on OCEAN: the gateway speaks the DATUM protocol to
+`tests/fake_datum_pool.py`, which rebuilds and checks every share. It
+mines pool shares, then blocks, and needs PyNaCl:
+
+    tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim
 
 ## Running it
 
