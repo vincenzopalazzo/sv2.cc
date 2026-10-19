@@ -18,7 +18,8 @@
 set -eu
 GW="$1"; BX="$2"; N="${3:-2}"
 W=$(mktemp -d); NODE_UP=0; GW_PID=""; BX_PID=""
-BASE=$((32000 + ($$ % 2000) * 10)); RPC=$BASE; P2P=$((BASE+1)); V1=$((BASE+2)); V2=$((BASE+3)); API=$((BASE+4))
+# below Linux's ephemeral range (32768 and up), so no outgoing connection holds one
+BASE=$((28000 + ($$ % 200) * 10)); RPC=$BASE; P2P=$((BASE+1)); V1=$((BASE+2)); V2=$((BASE+3)); API=$((BASE+4))
 CLI() { "$BITCOIN_BIN/bitcoin-cli" -regtest -datadir="$W/node" -rpcport=$RPC -rpcuser=x -rpcpassword=y "$@"; }
 cleanup() {
 	[ -n "$BX_PID" ] && kill $BX_PID 2>/dev/null
@@ -75,7 +76,8 @@ cat > "$W/datum.json" <<JSON
 }
 JSON
 (cd "$W" && exec "$GW" -c "$W/datum.json" > "$W/gw.log" 2>&1) & GW_PID=$!
-i=0; until grep -q "Stratum V2 Server Init complete" "$W/gw.log" 2>/dev/null; do
+# "Init complete" is logged before the listener thread binds; this line is not
+i=0; until grep -q "DATUM Socket listener thread active for 'Stratum V2 Server'" "$W/gw.log" 2>/dev/null; do
 	i=$((i+1)); [ $i -lt 1200 ] || { tail -30 "$W/gw.log"; exit 1; }; sleep 0.1
 done
 AUTH=$(sed -n 's/.*authority public key: //p' "$W/gw.log" | head -1)
