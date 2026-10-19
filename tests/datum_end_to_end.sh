@@ -19,8 +19,9 @@ NODE_PID=""
 DATUM_PID=""
 # KEEP_WORKDIR=1 leaves the logs behind for inspection
 trap 'kill $NODE_PID $DATUM_PID 2>/dev/null; [ -n "${KEEP_WORKDIR:-}" ] && echo "logs kept in $W" || rm -rf "$W"' EXIT
-# ten ports per instance so concurrent runs never overlap
-BASE=$((30000 + ($$ % 3000) * 10))
+# ten ports per instance so concurrent runs never overlap, below Linux's
+# ephemeral range (32768 and up) so no outgoing connection holds one
+BASE=$((24000 + ($$ % 200) * 10))
 RPC=$BASE
 V1=$((BASE + 1))
 V2=$((BASE + 2))
@@ -28,7 +29,7 @@ API=$((BASE + 3))
 
 python3 "$HERE/fake_bitcoind.py" --port $RPC --state "$W/state.json" > "$W/node.log" 2>&1 &
 NODE_PID=$!
-i=0; while ! grep -q listening "$W/node.log" 2>/dev/null; do i=$((i+1)); [ $i -lt 50 ] || { cat "$W/node.log"; exit 1; }; sleep 0.1; done
+i=0; while ! grep -q listening "$W/node.log" 2>/dev/null; do i=$((i+1)); [ $i -lt 300 ] || { cat "$W/node.log"; exit 1; }; sleep 0.1; done
 
 cat > "$W/datum.json" <<JSON
 {
@@ -44,7 +45,8 @@ JSON
 
 (cd "$W" && exec "$DATUM" -c "$W/datum.json" > "$W/datum.log" 2>&1) &
 DATUM_PID=$!
-i=0; while ! grep -q "Stratum V2 Server Init complete" "$W/datum.log" 2>/dev/null; do i=$((i+1)); [ $i -lt 300 ] || { cat "$W/datum.log"; exit 1; }; sleep 0.1; done
+# "Init complete" is logged before the listener thread binds; this line is not
+i=0; while ! grep -q "DATUM Socket listener thread active for 'Stratum V2 Server'" "$W/datum.log" 2>/dev/null; do i=$((i+1)); [ $i -lt 600 ] || { cat "$W/datum.log"; exit 1; }; sleep 0.1; done
 AUTH=$(sed -n 's/.*authority public key: //p' "$W/datum.log" | head -1)
 echo "datum up, authority $AUTH"
 
