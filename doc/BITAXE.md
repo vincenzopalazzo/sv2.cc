@@ -166,6 +166,33 @@ A block found by the Bitaxe goes the same way as a Stratum V1 block: the
 gateway assembles and submits it to Bitcoin Core (and to the pool when in
 pooled mode) and logs `BLOCK FOUND`.
 
+## Mining on OCEAN
+
+With the gateway in pooled mode (`doc/RUNNING.md`, "Pooled on OCEAN"), the
+chain is:
+
+    Bitaxe --Stratum V2--> DATUM Gateway --DATUM protocol--> OCEAN
+                                 |
+                                 +--RPC--> your Bitcoin Core node
+
+Nothing on the Bitaxe changes: it still connects to the gateway over SV2
+with the gateway's authority key. The gateway builds the template from your
+node, takes the coinbase payouts from OCEAN, checks each share the Bitaxe
+submits and forwards it to OCEAN over the DATUM protocol. Set **Stratum
+User** to the Bitcoin address OCEAN should credit, optionally with a
+`.worker` suffix; the gateway passes it to OCEAN as is.
+
+Expect a higher difficulty than in solo mode. OCEAN sends the gateway a
+minimum share difficulty (131072 in October 2026), and the gateway raises
+the Bitaxe's channel to it before the first job. At about 1 TH/s that is one
+accepted share every nine to ten minutes. The Bitaxe's own accepted share
+count and the dashboard's DATUM accepted share count should rise together;
+the DATUM count is the number of shares OCEAN accepted.
+
+`tests/datum_pooled_end_to_end.sh` runs this whole chain on one machine, with
+ESP-Miner's SV2 client code in place of the Bitaxe and a stand-in pool in
+place of OCEAN; see `tests/bitaxe/README.md`.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
@@ -178,6 +205,8 @@ pooled mode) and logs `BLOCK FOUND`.
 | Connection refused or timeout | `listen_port` is 0, `listen_addr` binds an interface the Bitaxe cannot reach, or a firewall blocks the port. Verify with `nc -vz GATEWAY 23335` from a machine on the Bitaxe's network. |
 | Shares rejected as stale after every block | Normal for one or two shares at each block change. If it persists, the network path between the Bitaxe and the gateway is slow; the gateway sends the new block's job before the full template like Stratum V1 does. |
 | Gateway logs `Kicking SV2 client ... for being idle` | The connection completed the handshake but never opened a channel within `stratum.idle_timeout_no_subscribe` seconds. Usually the Bitaxe was mid-restart; if it repeats, capture the Bitaxe log around the `SetupConnection.Success`. |
+| Difficulty stuck at 131072 and shares come minutes apart on OCEAN | Normal: that is OCEAN's minimum share difficulty, which the gateway applies to every channel in pooled mode. See "Mining on OCEAN". |
+| Bitaxe disconnected while the gateway logs DATUM connection errors | With `datum.pooled_mining_only` on, the gateway drops its miners while OCEAN is unreachable so they fail over to their fallback pool. They reconnect once the gateway is back on OCEAN. |
 | Gateway printed `Generated a new Stratum V2 authority key` after an upgrade | The key file was not found at `authority_key_file`, relative to the gateway's working directory. Restore the old file or update every Bitaxe with the newly printed key. |
 
 Two limits of the Bitaxe firmware are handled on the gateway side and need

@@ -127,8 +127,57 @@ Points worth getting right:
   happy around a few thousand, a big farm wants it high.
 - **`stratum_v2.listen_port: 0`** disables Stratum V2 entirely, leaving a
   stock V1 gateway.
+- **Signet, including Mutinynet, does not work with stock DATUM.** The
+  gateway calls `getblocktemplate` with only the `segwit` rule, and Bitcoin
+  Core refuses signet templates without the `signet` rule. Adding that rule
+  to the call in `datum_blocktemplates.c` is enough to test the SV2 and
+  DATUM share flow on signet templates, but the gateway still cannot sign
+  signet blocks, so every block it submits there is rejected. Mainnet and
+  regtest need no change.
 
 `datum/README.md` lists every `stratum_v2` key with its default.
+
+### Pooled on OCEAN
+
+To mine on OCEAN, drop `pool_host` and `pooled_mining_only` from the
+`datum` section; the defaults are OCEAN's DATUM server and its public key:
+
+```json
+"datum": {
+	"pooled_mining_only": true
+}
+```
+
+which is the same as writing out `"pool_host": "datum-beta1.mine.ocean.xyz"`,
+`"pool_port": 28915` and OCEAN's `pool_pubkey`. Nothing else changes for
+Stratum V2: the gateway still builds every template from your node, the
+miners still connect to the gateway over SV2, and the gateway speaks the
+DATUM protocol to OCEAN on their behalf. Each SV2 share takes the same path
+as a V1 share: it is checked locally, then sent to OCEAN with the job's
+coinbase and merkle branches, and OCEAN credits it to the miner's username.
+With the default `pool_pass_full_users: true` that is the address the
+miner connected with; a username starting with `.` is appended to
+`mining.pool_address` as a worker name.
+
+OCEAN configures the gateway when it connects. At debug level the log
+shows it (values as of October 2026; OCEAN can change them):
+
+```
+DATUM Server MOTD: DATUM Prime - v0.3.2 - "Prepare for ludicrous speed!"
+DATUM Pool Payout Scriptsig: (len 23) a914413b5901fe4e591c95405fd446b5b002da575bf087
+DATUM Pool Coinbase Tag:     "< OCEAN.XYZ >"
+DATUM Pool Min Diff:         131072
+```
+
+The minimum difficulty applies to Stratum V2 channels exactly as to V1
+connections: the gateway raises every channel to it with `SetTarget` before
+the first job. A Bitaxe at about 1 TH/s therefore finds an accepted share
+every nine to ten minutes on OCEAN. That is expected, not a fault; shares
+are credited by difficulty, so fewer, harder shares earn the same.
+
+With `pooled_mining_only: true`, the gateway drops its V1 and V2 miners
+while it cannot reach OCEAN, so they fail over to their backup pool instead
+of mining blocks that would pay only `mining.pool_address`.
 
 ## 4. Start it
 
@@ -196,6 +245,10 @@ including splitting shares between addresses.
   (vendor and firmware) and the channel it opens with the assigned
   difficulty. A found block prints `BLOCK FOUND` and the submission result,
   exactly as on V1.
+- **The pool**, in pooled mode: the dashboard's DATUM section and
+  `/v1/decentralized_client_stats` count the shares the pool accepted and
+  rejected. A rising accepted count means SV2 work is reaching the pool and
+  passing its checks.
 - **The node**: `bitcoin-cli getblockcount` after a found block, and
   `getblocktemplate` traffic in the gateway log, confirm the template path
   is live.
@@ -237,6 +290,26 @@ tests/datum_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim
 Use a release build of the miner simulator: the difficulty-1 search is 2^32
 hashes, a few minutes on four cores with the SHA extensions, and several
 times that under a sanitizer.
+
+**The pooled end-to-end test**, for the chain a Bitaxe on OCEAN uses.
+`tests/datum_pooled_end_to_end.sh` puts `tests/fake_datum_pool.py`, a
+stand-in for OCEAN's side of the DATUM protocol, behind the gateway. The
+pool configures the gateway, hands out coinbasers with payout outputs,
+validates templates and rebuilds every share it receives from the job data
+the gateway sends, so a share only counts if the SV2 path produced exactly
+the work DATUM expects. The test mines pool shares, then blocks, and checks
+that the miner moves to the new tip:
+
+```sh
+tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim
+# or with ESP-Miner's own SV2 client code, see tests/bitaxe/README.md
+tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/bitaxe/bitaxe_host
+# OCEAN's minimum difficulty reaches the SV2 channel
+POOL_MIN_DIFF=131072 tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim
+```
+
+It needs PyNaCl (`python3-nacl` on Debian and Ubuntu, `pip install pynacl`
+elsewhere).
 
 ## Checklist
 

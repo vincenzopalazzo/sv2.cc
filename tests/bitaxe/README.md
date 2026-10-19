@@ -59,6 +59,18 @@ accepted:
     PAYOUT_ADDRESS=bc1q... \
     tests/bitaxe/run.sh build/datum/build/datum_gateway build/bitaxe/bitaxe_host 1
 
+## Run pooled, through a DATUM pool
+
+The way a Bitaxe mines on OCEAN: the gateway in pooled mode, talking the
+DATUM protocol to `tests/fake_datum_pool.py`, which stands in for OCEAN and
+checks every share it is sent. No `bitcoind` is needed; the test uses
+`tests/fake_bitcoind.py`:
+
+    MINER_ARGS="--threads 8" \
+    tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/bitaxe/bitaxe_host
+
+`datum_pooled_end_to_end.sh` describes what it checks.
+
 ## What it has found
 
 - A new block could leave the device on the old previous-block hash. The
