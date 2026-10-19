@@ -30,8 +30,9 @@
 // SHA-256 compression with a midstate interface, for the simulators' nonce
 // loop.  A block header is 80 bytes: the first 64 are constant while the
 // nonce rolls, so hashing one candidate costs two compressions instead of
-// three when the midstate is kept.  Uses the SHA extensions on x86-64 when
-// the CPU has them, a portable implementation otherwise.
+// three when the midstate is kept.  Uses the SHA extensions on x86-64 and
+// the SHA-2 instructions on ARMv8 when the CPU has them, a portable
+// implementation otherwise.
 
 void sv2_sha256_init(uint32_t state[8]);
 void sv2_sha256_transform(uint32_t state[8], const unsigned char block[64]);

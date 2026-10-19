@@ -32,6 +32,17 @@
 #include <immintrin.h>
 #endif
 
+#if defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__)) && (defined(__linux__) || defined(__APPLE__))
+#define SV2_HAVE_ARMSHA 1
+#include <arm_neon.h>
+#ifdef __linux__
+#include <sys/auxv.h>
+#ifndef HWCAP_SHA2
+#define HWCAP_SHA2 (1 << 6)
+#endif
+#endif
+#endif
+
 static const uint32_t K[64] = {
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
 	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -144,6 +155,40 @@ static void transform_shani(uint32_t state[8], const unsigned char block[64]) {
 }
 #endif
 
+/////////////////////////////////
+// ARMv8 SHA-2 instructions
+/////////////////////////////////
+
+#ifdef SV2_HAVE_ARMSHA
+__attribute__((target("+crypto")))
+static void transform_armsha(uint32_t state[8], const unsigned char block[64]) {
+	uint32x4_t abcd, efgh, abcd_save, efgh_save, wk, prev, w[4];
+	int j;
+	
+	abcd = abcd_save = vld1q_u32(&state[0]);
+	efgh = efgh_save = vld1q_u32(&state[4]);
+	for (j = 0; j < 4; j++) {
+		w[j] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + j * 16)));
+	}
+	
+	// Sixteen groups of four rounds.  Group j consumes W[4j..4j+3] from
+	// w[j % 4] and then, for the first twelve groups, overwrites it with
+	// W[4j+16..4j+19], which group j + 4 consumes.
+	for (j = 0; j < 16; j++) {
+		wk = vaddq_u32(w[j & 3], vld1q_u32(&K[j * 4]));
+		prev = abcd;
+		abcd = vsha256hq_u32(abcd, efgh, wk);
+		efgh = vsha256h2q_u32(efgh, prev, wk);
+		if (j < 12) {
+			w[j & 3] = vsha256su1q_u32(vsha256su0q_u32(w[j & 3], w[(j + 1) & 3]), w[(j + 2) & 3], w[(j + 3) & 3]);
+		}
+	}
+	
+	vst1q_u32(&state[0], vaddq_u32(abcd, abcd_save));
+	vst1q_u32(&state[4], vaddq_u32(efgh, efgh_save));
+}
+#endif
+
 static void (*transform_impl)(uint32_t *, const unsigned char *) = NULL;
 static const char *backend_name = "portable";
 
@@ -163,6 +208,20 @@ static void resolve(void) {
 		if (ok) {
 			transform_impl = transform_shani;
 			backend_name = "x86-64 SHA extensions";
+		}
+	}
+#endif
+#ifdef SV2_HAVE_ARMSHA
+	{
+#ifdef __linux__
+		bool ok = (getauxval(AT_HWCAP) & HWCAP_SHA2) != 0;
+#else
+		// every Apple arm64 CPU has the SHA-2 instructions
+		bool ok = true;
+#endif
+		if (ok) {
+			transform_impl = transform_armsha;
+			backend_name = "ARMv8 SHA-2 instructions";
 		}
 	}
 #endif
