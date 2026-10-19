@@ -116,9 +116,10 @@ Points worth getting right:
   gateway rejects the combination of no pool and pooled-only, because that
   configuration can never mine. For pooled mining, drop both keys to take
   the OCEAN defaults, or set `pool_host` to your DATUM server.
-- **`api.admin_password`** doubles as the CSRF secret for the dashboard.
-  Set it to something real or turn the API off; do not leave it empty on a
-  reachable interface.
+- **`api.admin_password`** protects the dashboard's admin pages and
+  commands and the client lists in the JSON API. Without it those are
+  unavailable. Set it to something real or turn the API off; do not run
+  the API on a reachable interface without it.
 - **Difficulty, vardiff, idle timeouts and fingerprinting live in the
   `stratum` section and apply to both protocols.** `stratum_v2` only adds
   the listener, its thread limits, the authority key file and the
@@ -187,6 +188,10 @@ including splitting shares between addresses.
   channels and a hashrate estimate. The clients page lists SV2 miners with a
   `v2` prefix next to the V1 ones, with their difficulty, share counts and
   hashrate. Kicking a client and emptying a thread work for both protocols.
+- **JSON API**, for scripts and monitoring: `/v1/stratum_v2_server_info`
+  needs no login, `/v1/stratum_v2_client_list` needs the admin password
+  over HTTP Digest, for example
+  `curl --digest --user admin http://gateway:7152/v1/stratum_v2_client_list`.
 - **Log**: at debug level each connection prints its `SetupConnection`
   (vendor and firmware) and the channel it opens with the assigned
   difficulty. A found block prints `BLOCK FOUND` and the submission result,

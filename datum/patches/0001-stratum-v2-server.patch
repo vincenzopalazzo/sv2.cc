@@ -1,10 +1,10 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 0e4df76..29d43a8 100644
+index 5634b69..78df40c 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -32,10 +32,18 @@ add_executable(datum_gateway
- 	src/datum_stratum_dupes.c
+@@ -33,10 +33,18 @@ add_executable(datum_gateway
  	src/datum_stratum_tests.c
+ 	src/datum_stratum_dupes_tests.c
  	src/datum_submitblock.c
 +	src/datum_sv2.c
 +	src/datum_sv2_tests.c
@@ -21,7 +21,7 @@ index 0e4df76..29d43a8 100644
  	${CMAKE_CURRENT_BINARY_DIR}/web_resources.h
  )
  install(TARGETS datum_gateway DESTINATION bin)
-@@ -64,6 +72,8 @@ if(ENABLE_API)
+@@ -65,6 +73,8 @@ if(ENABLE_API)
  pkg_check_modules(MICROHTTPD REQUIRED libmicrohttpd)
  endif()
  pkg_check_modules(SODIUM REQUIRED libsodium)
@@ -30,7 +30,7 @@ index 0e4df76..29d43a8 100644
  find_package(Threads REQUIRED)
  
  include(CheckFunctionExists)
-@@ -125,12 +135,14 @@ target_include_directories(datum_gateway
+@@ -126,12 +136,14 @@ target_include_directories(datum_gateway
  	${CURL_INCLUDE_DIRS}
  	${JANSSON_INCLUDE_DIRS}
  	${SODIUM_INCLUDE_DIRS}
@@ -45,7 +45,7 @@ index 0e4df76..29d43a8 100644
  )
  target_link_libraries(datum_gateway
  	PUBLIC
-@@ -141,12 +153,14 @@ target_link_libraries(datum_gateway
+@@ -142,12 +154,14 @@ target_link_libraries(datum_gateway
  	${CURL_LIBRARIES} ${CURL_LDFLAGS} ${CURL_LDFLAGS_OTHER}
  	${JANSSON_LIBRARIES} ${JANSSON_LDFLAGS} ${JANSSON_LDFLAGS_OTHER}
  	${SODIUM_LIBRARIES} ${SODIUM_LDFLAGS} ${SODIUM_LDFLAGS_OTHER}
@@ -75,11 +75,66 @@ index e46d983..5e52e6f 100644
  	"mining": {
  		"pool_address": "put your own Bitcoin invoice address here",
  		"coinbase_tag_primary": "DATUM Gateway",
+diff --git a/doc/json_api.md b/doc/json_api.md
+index 580bfd0..ae11bb2 100644
+--- a/doc/json_api.md
++++ b/doc/json_api.md
+@@ -4,7 +4,7 @@
+ 
+ The JSON API uses the dashboard's `api.listen_addr` and `api.listen_port`. It requires a build with API support, a nonzero listen port, and `api.json_api: true`. Examples below use port `7152`; replace the address and port to match your Gateway.
+ 
+-The statistics endpoints are readable without authentication, except `/v1/stratum_client_list`. That endpoint and `/v1/configuration` require a configured `api.admin_password` and HTTP Digest authentication. Use username `admin` and the configured password:
++The statistics endpoints are readable without authentication, except `/v1/stratum_client_list` and `/v1/stratum_v2_client_list`. Those endpoints and `/v1/configuration` require a configured `api.admin_password` and HTTP Digest authentication. Use username `admin` and the configured password:
+ 
+ ```bash
+ curl --fail --silent --show-error --digest --user admin \
+@@ -219,6 +219,41 @@ The outer object is keyed by thread ID, then client slot. Slots may be reused af
+ }
+ ```
+ 
++## Stratum V2 server
++
++The Stratum V2 server has its own three endpoints. They mirror the Stratum V1 ones above and use the same units.
++
++### Stratum V2 server info:
++
++Endpoint: `/v1/stratum_v2_server_info`
++
++`enabled` is false when `stratum_v2.listen_port` is `0`. `listening` is true once the server is accepting connections. `authorityPubKey` is the base58 key miners pin, or `null` before the server has loaded it. `totalChannels` counts open mining channels, the Stratum V2 counterpart of work subscriptions.
++
++```json
++{
++  "enabled": true,
++  "listening": true,
++  "listenPort": 23335,
++  "authorityPubKey": "9bDx7oC6aY3kZDkMHqA4dGgu3Yhw2G1QJtTXt1XBZYKm4MNFyZ",
++  "activeThread": 1,
++  "totalConnections": 1,
++  "totalChannels": 1,
++  "estimatedHashrate": 1.21
++}
++```
++
++### Stratum V2 thread stats:
++
++Endpoint: `/v1/stratum_v2_thread_stats`
++
++Same layout as `/v1/thread_stats`, for the Stratum V2 server's threads. `subscription_count` counts clients with an open mining channel.
++
++### Stratum V2 client list:
++
++Endpoint: `/v1/stratum_v2_client_list`
++
++HTTP Digest authentication is required, as for `/v1/stratum_client_list`. The layout and fields are the same. For a Stratum V2 client, `subscribed` means a mining channel is open, `sid` is the channel's extranonce prefix, `auth_username` is the channel's user identity, and `useragent` is the vendor and firmware the device sent in `SetupConnection`.
++
+ ## Configuration
+ 
+ Endpoint: `/v1/configuration`
 diff --git a/src/datum_api.c b/src/datum_api.c
-index eb1fbf6..d6c476c 100644
+index 719532d..be6d9b2 100644
 --- a/src/datum_api.c
 +++ b/src/datum_api.c
-@@ -57,6 +57,7 @@
+@@ -59,6 +59,7 @@
  #include "datum_stratum.h"
  #include "datum_sockets.h"
  #include "datum_protocol.h"
@@ -87,7 +142,7 @@ index eb1fbf6..d6c476c 100644
  
  #include "web_resources.h"
  
-@@ -158,6 +159,31 @@ void datum_api_var_STRATUM_TOTAL_SUBSCRIPTIONS(char *buffer, size_t buffer_size,
+@@ -159,6 +160,31 @@ void datum_api_var_STRATUM_TOTAL_SUBSCRIPTIONS(char *buffer, size_t buffer_size,
  void datum_api_var_STRATUM_HASHRATE_ESTIMATE(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata) {
  	snprintf(buffer, buffer_size, "%.2f Th/sec", vardata->STRATUM_HASHRATE_ESTIMATE);
  }
@@ -119,7 +174,7 @@ index eb1fbf6..d6c476c 100644
  void datum_api_var_DATUM_PROCESS_UPTIME(char *buffer, size_t buffer_size, const T_DATUM_API_DASH_VARS *vardata) {
  	uint64_t uptime_seconds = get_process_uptime_seconds();
  	uint64_t days = uptime_seconds / (24 * 3600);
-@@ -242,6 +268,13 @@ DATUM_API_VarEntry var_entries[] = {
+@@ -246,6 +272,13 @@ DATUM_API_VarEntry var_entries[] = {
  	{"STRATUM_TOTAL_SUBSCRIPTIONS", datum_api_var_STRATUM_TOTAL_SUBSCRIPTIONS},
  	{"STRATUM_HASHRATE_ESTIMATE", datum_api_var_STRATUM_HASHRATE_ESTIMATE},
  	
@@ -133,7 +188,7 @@ index eb1fbf6..d6c476c 100644
  	{"STRATUM_JOB_INFO", datum_api_var_STRATUM_JOB_INFO},
  	{"STRATUM_JOB_BLOCK_HEIGHT", datum_api_var_STRATUM_JOB_BLOCK_HEIGHT},
  	{"STRATUM_JOB_BLOCK_VALUE", datum_api_var_STRATUM_JOB_BLOCK_VALUE},
-@@ -574,24 +607,41 @@ static int datum_api_asset(struct MHD_Connection * const connection, const char
+@@ -611,24 +644,41 @@ static int datum_api_asset(struct MHD_Connection * const connection, const char
  	return ret;
  }
  
@@ -186,7 +241,7 @@ index eb1fbf6..d6c476c 100644
  	const char * const end = &data[size];
  	const char *underscore_pos = memchr(data, '_', size);
  	if (!underscore_pos) return;
-@@ -605,7 +655,7 @@ void datum_api_cmd_kill_client2(const char * const data, const size_t size, cons
+@@ -642,7 +692,7 @@ void datum_api_cmd_kill_client2(const char * const data, const size_t size, cons
  	// Valid input; unconditionally redirect back to clients dashboard
  	*redirect_p = "/clients";
  	
@@ -195,7 +250,7 @@ index eb1fbf6..d6c476c 100644
  		return;
  	}
  	
-@@ -615,7 +665,7 @@ void datum_api_cmd_kill_client2(const char * const data, const size_t size, cons
+@@ -652,7 +702,7 @@ void datum_api_cmd_kill_client2(const char * const data, const size_t size, cons
  		underscore_pos = memchr(p, '_', end - p);
  		if (!underscore_pos) underscore_pos = end;
  		const uint64_t connect_tsms = datum_atoi_strict_u64(p, underscore_pos - p);
@@ -204,7 +259,7 @@ index eb1fbf6..d6c476c 100644
  		if (connect_tsms != m->connect_tsms) {
  			DLOG_WARN("API Request to disconnect FORMER stratum client %d/%d (ignored; connect tsms req=%lu vs cur=%lu)", tid, cid, (unsigned long)connect_tsms, (unsigned long)m->connect_tsms);
  			return;
-@@ -627,7 +677,7 @@ void datum_api_cmd_kill_client2(const char * const data, const size_t size, cons
+@@ -664,7 +714,7 @@ void datum_api_cmd_kill_client2(const char * const data, const size_t size, cons
  			return;
  		}
  	}
@@ -213,7 +268,7 @@ index eb1fbf6..d6c476c 100644
  }
  
  int datum_api_cmd(struct MHD_Connection *connection, char *post, int len) {
-@@ -658,9 +708,10 @@ int datum_api_cmd(struct MHD_Connection *connection, char *post, int len) {
+@@ -695,9 +745,10 @@ int datum_api_cmd(struct MHD_Connection *connection, char *post, int len) {
  						switch(cstr[0]) {
  							case 'e': {
  								if (!strcmp(cstr,"empty_thread")) {
@@ -225,7 +280,7 @@ index eb1fbf6..d6c476c 100644
  									}
  									break;
  								}
-@@ -668,13 +719,14 @@ int datum_api_cmd(struct MHD_Connection *connection, char *post, int len) {
+@@ -705,13 +756,14 @@ int datum_api_cmd(struct MHD_Connection *connection, char *post, int len) {
  							}
  							case 'k': {
  								if (!strcmp(cstr,"kill_client")) {
@@ -241,7 +296,7 @@ index eb1fbf6..d6c476c 100644
  										}
  									}
  									break;
-@@ -704,9 +756,17 @@ int datum_api_cmd(struct MHD_Connection *connection, char *post, int len) {
+@@ -741,9 +793,17 @@ int datum_api_cmd(struct MHD_Connection *connection, char *post, int len) {
  			
  			// param set for "empty_thread" above
  			if (param) {
@@ -261,7 +316,7 @@ index eb1fbf6..d6c476c 100644
  					redirect = "/threads";
  				}
  			}
-@@ -785,7 +845,9 @@ struct MHD_Response *datum_api_thread_dashboard_inner(const bool have_admin) {
+@@ -822,7 +882,9 @@ struct MHD_Response *datum_api_thread_dashboard_inner(const bool have_admin) {
  	double thr = 0.0;
  	int subs,conns;
  	
@@ -272,7 +327,7 @@ index eb1fbf6..d6c476c 100644
  	
  	max_sz = www_threads_top_html_sz + www_foot_html_sz + (max_threads * 512) + 2048; // approximate max size of each row
  	output = calloc(max_sz+16,1);
-@@ -800,15 +862,19 @@ struct MHD_Response *datum_api_thread_dashboard_inner(const bool have_admin) {
+@@ -837,15 +899,19 @@ struct MHD_Response *datum_api_thread_dashboard_inner(const bool have_admin) {
  		sz += snprintf(&output[sz], max_sz-1-sz, "<form action='/cmd' method='post'><input type='hidden' name='csrf' value='%s' />", datum_config.api_csrf_token);
  	}
  	sz += snprintf(&output[sz], max_sz-1-sz, "<TABLE><TR><TD><U>TID</U></TD>  <TD><U>Connection Count</U></TD>  <TD><U>Sub Count</U></TD> <TD><U>Approx. Hashrate</U></TD> <TD><U>Command</U></TD></TR>");
@@ -296,7 +351,7 @@ index eb1fbf6..d6c476c 100644
  				if (m->subscribed) {
  					subs++;
  					astat = m->stats.active_index?0:1; // inverted
-@@ -823,15 +889,16 @@ struct MHD_Response *datum_api_thread_dashboard_inner(const bool have_admin) {
+@@ -860,15 +926,16 @@ struct MHD_Response *datum_api_thread_dashboard_inner(const bool have_admin) {
  			}
  		}
  		if (conns) {
@@ -315,9 +370,9 @@ index eb1fbf6..d6c476c 100644
  	sz += snprintf(&output[sz], max_sz-1-sz, "</TABLE>");
  	if (have_admin) {
  		sz += snprintf(&output[sz], max_sz-1-sz, "</form><script>");
-@@ -870,10 +937,15 @@ int datum_api_client_dashboard(struct MHD_Connection *connection) {
- 	unsigned char astat;
- 	double thr = 0.0;
+@@ -914,10 +981,15 @@ int datum_api_client_dashboard(struct MHD_Connection *connection) {
+ 		return MHD_YES;
+ 	}
  	
 -	const int max_threads = global_stratum_app ? global_stratum_app->max_threads : 0;
 +	T_DATUM_SOCKET_APP *app;
@@ -333,16 +388,16 @@ index eb1fbf6..d6c476c 100644
 +		}
  	}
  	
- 	max_sz = www_clients_top_html_sz + www_foot_html_sz + (connected_clients * 1024) + 2048; // approximate max size of each row
-@@ -892,13 +964,17 @@ int datum_api_client_dashboard(struct MHD_Connection *connection) {
- 	
- 	sz += snprintf(&output[sz], max_sz-1-sz, "<form action='/cmd' method='post'><input type='hidden' name='csrf' value='%s' /><TABLE><TR><TD><U>TID/CID</U></TD>  <TD><U>RemHost</U></TD>  <TD><U>Auth Username</U></TD> <TD><U>Subbed</U></TD> <TD><U>Last Accepted</U></TD> <TD><U>VDiff</U></TD> <TD><U>DiffA (A)</U></TD> <TD><U>DiffR (R)</U></TD> <TD><U>Hashrate (age)</U></TD> <TD><U>Coinbase</U></TD> <TD><U>UserAgent</U> </TD><TD><U>Command</U></TD></TR>", datum_config.api_csrf_token);
+ 	// Worst-case escaped row ~1146 (user) + ~508 (ua) + cells; 3072 B/row + slack.
+@@ -932,13 +1004,17 @@ int datum_api_client_dashboard(struct MHD_Connection *connection) {
+ 	sz = datum_buf_append_snprintf(output, max_sz, 0, "%s", www_clients_top_html);
+ 	sz = datum_buf_append_snprintf(output, max_sz, sz, "<form action='/cmd' method='post'><input type='hidden' name='csrf' value='%s' /><TABLE><TR><TD><U>TID/CID</U></TD>  <TD><U>RemHost</U></TD>  <TD><U>Auth Username</U></TD> <TD><U>Subbed</U></TD> <TD><U>Last Accepted</U></TD> <TD><U>VDiff</U></TD> <TD><U>DiffA (A)</U></TD> <TD><U>DiffR (R)</U></TD> <TD><U>Hashrate (age)</U></TD> <TD><U>Coinbase</U></TD> <TD><U>UserAgent</U> </TD><TD><U>Command</U></TD></TR>", datum_config.api_csrf_token);
  	
 -	for (j = 0; j < max_threads; ++j) {
 -		for(ii=0;ii<global_stratum_app->max_clients_thread;ii++) {
 -			if (global_stratum_app->datum_threads[j].client_data[ii].fd > 0) {
 -				m = (T_DATUM_MINER_DATA *)global_stratum_app->datum_threads[j].client_data[ii].app_client_data;
--				sz += snprintf(&output[sz], max_sz-1-sz, "<TR><TD>%d/%d</TD>", j,ii);
+-				sz = datum_buf_append_snprintf(output, max_sz, sz, "<TR><TD>%d/%d</TD>", j,ii);
 +	// the V1 server's clients first, then the SV2 server's, labelled "v2"
 +	for (a = 0; a < 2; ++a) {
 +	app = a ? global_sv2_app : global_stratum_app;
@@ -351,27 +406,27 @@ index eb1fbf6..d6c476c 100644
 +		for(ii=0;ii<app->max_clients_thread;ii++) {
 +			if (app->datum_threads[j].client_data[ii].fd > 0) {
 +				m = (T_DATUM_MINER_DATA *)app->datum_threads[j].client_data[ii].app_client_data;
-+				sz += snprintf(&output[sz], max_sz-1-sz, "<TR><TD>%s%d/%d</TD>", a ? "v2 " : "", j,ii);
++				sz = datum_buf_append_snprintf(output, max_sz, sz, "<TR><TD>%s%d/%d</TD>", a ? "v2 " : "", j,ii);
  				
--				sz += snprintf(&output[sz], max_sz-1-sz, "<TD>%s</TD>", global_stratum_app->datum_threads[j].client_data[ii].rem_host);
-+				sz += snprintf(&output[sz], max_sz-1-sz, "<TD>%s</TD>", app->datum_threads[j].client_data[ii].rem_host);
+-				sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%s</TD>", global_stratum_app->datum_threads[j].client_data[ii].rem_host);
++				sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>%s</TD>", app->datum_threads[j].client_data[ii].rem_host);
  				
- 				sz += snprintf(&output[sz], max_sz-1-sz, "<TD>");
- 				sz += strncpy_html_escape(&output[sz], m->last_auth_username, max_sz-1-sz);
-@@ -949,10 +1025,11 @@ int datum_api_client_dashboard(struct MHD_Connection *connection) {
- 					sz += snprintf(&output[sz], max_sz-1-sz, "<TD COLSPAN=\"8\">Not Subscribed</TD>");
+ 				sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD>");
+ 				sz = datum_buf_append_html_escape(output, max_sz, sz, m->last_auth_username);
+@@ -989,10 +1065,11 @@ int datum_api_client_dashboard(struct MHD_Connection *connection) {
+ 					sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD COLSPAN=\"8\">Not Subscribed</TD>");
  				}
  				
--				sz += snprintf(&output[sz], max_sz-1-sz, "<TD><button name='kill_client' value='%d_%d_%lu_%lu' onclick=\"sendPostRequest('/cmd', {cmd:'kill_client',tid:%d,cid:%d,t:%lu,id:%lu}); return false;\">Kick</button></TD></TR>", j, ii, (unsigned long)m->connect_tsms, (unsigned long)m->unique_id, j, ii, (unsigned long)m->connect_tsms, (unsigned long)m->unique_id);
-+				sz += snprintf(&output[sz], max_sz-1-sz, "<TD><button name='kill_client' value='%s%d_%d_%lu_%lu' onclick=\"sendPostRequest('/cmd', {cmd:'kill_client',tid:%d,cid:%d,t:%lu,id:%lu,v2:%s}); return false;\">Kick</button></TD></TR>", a ? "v" : "", j, ii, (unsigned long)m->connect_tsms, (unsigned long)m->unique_id, j, ii, (unsigned long)m->connect_tsms, (unsigned long)m->unique_id, a ? "true" : "false");
+-				sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD><button name='kill_client' value='%d_%d_%lu_%lu' onclick=\"sendPostRequest('/cmd', {cmd:'kill_client',tid:%d,cid:%d,t:%lu,id:%lu}); return false;\">Kick</button></TD></TR>", j, ii, (unsigned long)m->connect_tsms, (unsigned long)m->unique_id, j, ii, (unsigned long)m->connect_tsms, (unsigned long)m->unique_id);
++				sz = datum_buf_append_snprintf(output, max_sz, sz, "<TD><button name='kill_client' value='%s%d_%d_%lu_%lu' onclick=\"sendPostRequest('/cmd', {cmd:'kill_client',tid:%d,cid:%d,t:%lu,id:%lu,v2:%s}); return false;\">Kick</button></TD></TR>", a ? "v" : "", j, ii, (unsigned long)m->connect_tsms, (unsigned long)m->unique_id, j, ii, (unsigned long)m->connect_tsms, (unsigned long)m->unique_id, a ? "true" : "false");
  			}
  		}
  	}
 +	}
  	
- 	sz += snprintf(&output[sz], max_sz-1-sz, "</TABLE></form><p class=\"table-footer\">Total active hashrate estimate: %.2f Th/s</p><script>", thr);
- 	sz += snprintf(&output[sz], max_sz-1-sz, www_assets_post_js, datum_config.api_csrf_token);
-@@ -1569,7 +1646,36 @@ void datum_api_dash_stats(T_DATUM_API_DASH_VARS *dashdata) {
+ 	sz = datum_buf_append_snprintf(output, max_sz, sz, "</TABLE></form><p class=\"table-footer\">Total active hashrate estimate: %.2f Th/s</p><script>", thr);
+ 	sz = datum_buf_append_snprintf(output, max_sz, sz, www_assets_post_js, datum_config.api_csrf_token);
+@@ -1614,7 +1691,36 @@ void datum_api_dash_stats(T_DATUM_API_DASH_VARS *dashdata) {
  		dashdata->STRATUM_TOTAL_SUBSCRIPTIONS = 0;
  		dashdata->STRATUM_HASHRATE_ESTIMATE = 0.0;
  	}
@@ -409,11 +464,24 @@ index eb1fbf6..d6c476c 100644
  }
  
  int datum_api_homepage(struct MHD_Connection *connection) {
+@@ -1858,6 +1964,12 @@ enum MHD_Result datum_api_answer(void *cls, struct MHD_Connection *connection, c
+ 					return datum_api_json_thread_stats(connection);
+ 				} else if (!strcmp(url, "/v1/stratum_client_list")) {
+ 					return datum_api_json_stratum_client_list(connection);
++				} else if (!strcmp(url, "/v1/stratum_v2_server_info")) {
++					return datum_api_json_stratum_v2_server_info(connection);
++				} else if (!strcmp(url, "/v1/stratum_v2_thread_stats")) {
++					return datum_api_json_stratum_v2_thread_stats(connection);
++				} else if (!strcmp(url, "/v1/stratum_v2_client_list")) {
++					return datum_api_json_stratum_v2_client_list(connection);
+ 				} else if (!strcmp(url, "/v1/configuration")) {
+ 					if (int_method == 2 && con_info) {
+ 						return datum_api_json_set_configuration(connection, con_info->data, con_info->data_size);
 diff --git a/src/datum_api.h b/src/datum_api.h
-index 70486a4..0102da2 100644
+index bbb0f28..2fd8f97 100644
 --- a/src/datum_api.h
 +++ b/src/datum_api.h
-@@ -44,6 +44,11 @@ typedef struct {
+@@ -48,6 +48,11 @@ typedef struct {
  	int STRATUM_TOTAL_SUBSCRIPTIONS;
  	double STRATUM_HASHRATE_ESTIMATE;
  	
@@ -426,10 +494,10 @@ index 70486a4..0102da2 100644
  } T_DATUM_API_DASH_VARS;
  
 diff --git a/src/datum_conf.c b/src/datum_conf.c
-index 3be2cf3..6c6dbab 100644
+index 142f8f2..c9530c5 100644
 --- a/src/datum_conf.c
 +++ b/src/datum_conf.c
-@@ -113,6 +113,24 @@ const T_DATUM_CONFIG_ITEM datum_config_options[] = {
+@@ -114,6 +114,24 @@ const T_DATUM_CONFIG_ITEM datum_config_options[] = {
  		.required = false, .ptr = &datum_config.stratum_v1_idle_timeout_max_last_work, 	.default_int = 0 },
  	{ .var_type = DATUM_CONF_USERNAME_MODS, .category = "stratum", .name = "username_modifiers", .description = "Modifiers to redirect some portion of shares to alternate usernames", .required = false, .ptr = &datum_config.stratum_username_mod, },
  	
@@ -487,7 +555,7 @@ index 3be2cf3..6c6dbab 100644
  		DLOG_FATAL("Maximum threads must be less than %d.", MAX_THREADS);
  		return 0;
 diff --git a/src/datum_conf.h b/src/datum_conf.h
-index 40efe84..bf01f74 100644
+index 22ae715..e98c07d 100644
 --- a/src/datum_conf.h
 +++ b/src/datum_conf.h
 @@ -124,6 +124,14 @@ typedef struct {
@@ -506,7 +574,7 @@ index 40efe84..bf01f74 100644
  	char mining_coinbase_tag_primary[64];
  	char mining_coinbase_tag_secondary[64];
 diff --git a/src/datum_gateway.c b/src/datum_gateway.c
-index 3a32d0f..cd9d4fa 100644
+index 06d1b9e..387743d 100644
 --- a/src/datum_gateway.c
 +++ b/src/datum_gateway.c
 @@ -60,6 +60,7 @@
@@ -523,17 +591,17 @@ index 3a32d0f..cd9d4fa 100644
  void datum_stratum_tests(void);
 +void datum_sv2_tests(void);
  void datum_conf_tests(void);
+ void datum_stratum_dupes_tests(void);
  void datum_utils_tests(void);
- 
-@@ -106,6 +108,7 @@ static error_t parse_opt(int key, char *arg, struct argp_state *state) {
- 			datum_utils_tests();
+@@ -108,6 +110,7 @@ static error_t parse_opt(int key, char *arg, struct argp_state *state) {
  			datum_conf_tests();
  			datum_stratum_tests();
+ 			datum_stratum_dupes_tests();
 +			datum_sv2_tests();
  			exit(datum_test_failed);
  		default:
  			return ARGP_ERR_UNKNOWN;
-@@ -138,6 +141,7 @@ int main(const int argc, const char * const * const argv) {
+@@ -140,6 +143,7 @@ int main(const int argc, const char * const * const argv) {
  	
  	struct arguments arguments;
  	pthread_t pthread_datum_stratum_v1;
@@ -541,7 +609,7 @@ index 3a32d0f..cd9d4fa 100644
  	pthread_t pthread_datum_gateway_template;
  	int i;
  	int fail_retries=0;
-@@ -192,6 +196,14 @@ int main(const int argc, const char * const * const argv) {
+@@ -194,6 +198,14 @@ int main(const int argc, const char * const * const argv) {
  	}
  	last_datum_protocol_connect_tsms = current_time_millis();
  	
@@ -556,7 +624,7 @@ index 3a32d0f..cd9d4fa 100644
  #ifdef ENABLE_API
  	if (datum_api_init()) {
  		DLOG_FATAL("Error initializing API interface");
-@@ -230,6 +242,11 @@ int main(const int argc, const char * const * const argv) {
+@@ -232,6 +244,11 @@ int main(const int argc, const char * const * const argv) {
  	DLOG_DEBUG("Starting Stratum v1 server");
  	pthread_create(&pthread_datum_stratum_v1, NULL, datum_stratum_v1_socket_server, NULL);
  	
@@ -568,7 +636,7 @@ index 3a32d0f..cd9d4fa 100644
  	// Randomize the reconnect delay from 5 to 20 seconds to prevent hammering the server
  	next_reconnect_attempt_ms = ( 5000 + (rand() % 15001) );
  
-@@ -248,6 +265,10 @@ int main(const int argc, const char * const * const argv) {
+@@ -250,6 +267,10 @@ int main(const int argc, const char * const * const argv) {
  		if (i>=600) { // Roughly every 5 minutes spit out some stats to the log
  			i = datum_stratum_v1_global_subscriber_count();
  			DLOG_INFO("Server stats: %d client%s / %.2f Th/s", i, (i!=1)?"s":"", datum_stratum_v1_est_total_th_sec());
@@ -579,7 +647,7 @@ index 3a32d0f..cd9d4fa 100644
  			i=0;
  		}
  		
-@@ -262,6 +283,7 @@ int main(const int argc, const char * const * const argv) {
+@@ -264,6 +285,7 @@ int main(const int argc, const char * const * const argv) {
  				DLOG_WARN("Configured for pooled mining only, and connection lost to DATUM server!  Shutting down Stratum v1 server until DATUM connection reestablished.");
  				rejecting_stratum = true;
  				datum_stratum_v1_shutdown_all();
@@ -587,6 +655,165 @@ index 3a32d0f..cd9d4fa 100644
  			}
  		} else {
  			rejecting_stratum = false;
+diff --git a/src/datum_json_api.c b/src/datum_json_api.c
+index a12f8b0..8fee6b7 100644
+--- a/src/datum_json_api.c
++++ b/src/datum_json_api.c
+@@ -44,6 +44,8 @@
+ #include "datum_jsonrpc.h"
+ #include "datum_protocol.h"
+ #include "datum_utils.h"
++#include "datum_sockets.h"
++#include "datum_sv2.h"
+ 
+ static int datum_api_json_error_response(struct MHD_Connection * const connection, const unsigned int status_code, const char * const message) {
+ 	json_t * const json_response = json_object();
+@@ -185,6 +187,31 @@ int datum_api_json_stratum_server_info(struct MHD_Connection * const connection)
+ 	return datum_api_submit_uncached_response(connection, MHD_HTTP_OK, response);
+ }
+ 
++int datum_api_json_stratum_v2_server_info(struct MHD_Connection * const connection) {
++	json_t *sst = json_object();
++	T_DATUM_API_DASH_VARS vardata;
++	const char *key = datum_sv2_authority_pubkey_base58();
++	
++	datum_api_dash_stats(&vardata);
++	
++	json_object_set_new(sst, "enabled", json_boolean(datum_config.stratum_v2_listen_port != 0));
++	json_object_set_new(sst, "listening", json_boolean(datum_config.stratum_v2_listen_port != 0 && global_sv2_app != NULL));
++	json_object_set_new(sst, "listenPort", json_integer(datum_config.stratum_v2_listen_port));
++	json_object_set_new(sst, "authorityPubKey", key[0] ? json_string(key) : json_null());
++	json_object_set_new(sst, "activeThread", json_integer(vardata.STRATUM_V2_ACTIVE_THREADS));
++	json_object_set_new(sst, "totalConnections", json_integer(vardata.STRATUM_V2_TOTAL_CONNECTIONS));
++	json_object_set_new(sst, "totalChannels", json_integer(vardata.STRATUM_V2_TOTAL_CHANNELS));
++	json_object_set_new(sst, "estimatedHashrate", json_real(vardata.STRATUM_V2_HASHRATE_ESTIMATE));
++	
++	char *json_string = json_dumps(sst, JSON_INDENT(0));
++	json_decref(sst);
++	
++	struct MHD_Response *response = MHD_create_response_from_buffer(strlen(json_string), (void *)json_string, MHD_RESPMEM_MUST_COPY);
++	MHD_add_response_header(response, "Content-Type", "application/json");
++	free(json_string);
++	return datum_api_submit_uncached_response(connection, MHD_HTTP_OK, response);
++}
++
+ int datum_api_json_current_stratum_job(struct MHD_Connection * const connection) {
+ 	json_t *csj = json_object();
+ 	T_DATUM_API_DASH_VARS vardata;
+@@ -277,7 +304,8 @@ int datum_api_json_coinbaser(struct MHD_Connection * const connection) {
+ 	return datum_api_submit_uncached_response(connection, MHD_HTTP_OK, response);
+ }
+ 
+-int datum_api_json_thread_stats(struct MHD_Connection * const connection) {
++// Per-thread statistics for one Stratum server (V1 or V2).
++static int datum_api_json_thread_stats_for(struct MHD_Connection * const connection, T_DATUM_SOCKET_APP * const app) {
+ 	json_t *thread = json_object();
+ 	int j, ii;
+ 	int subs,conns;
+@@ -287,7 +315,7 @@ int datum_api_json_thread_stats(struct MHD_Connection * const connection) {
+ 	uint64_t tsms;
+ 	T_DATUM_MINER_DATA *m = NULL;
+ 	
+-	const int max_threads = global_stratum_app ? global_stratum_app->max_threads : 0;
++	const int max_threads = app ? app->max_threads : 0;
+ 	tsms = current_time_millis();
+ 	
+ 	for (j = 0; j < max_threads; ++j) {
+@@ -295,10 +323,10 @@ int datum_api_json_thread_stats(struct MHD_Connection * const connection) {
+ 		subs = 0;
+ 		conns = 0;
+ 		
+-		for(ii=0;ii<global_stratum_app->max_clients_thread;ii++) {
+-			if (global_stratum_app->datum_threads[j].client_data[ii].fd > 0) {
++		for(ii=0;ii<app->max_clients_thread;ii++) {
++			if (app->datum_threads[j].client_data[ii].fd > 0) {
+ 				conns++;
+-				m = (T_DATUM_MINER_DATA *)global_stratum_app->datum_threads[j].client_data[ii].app_client_data;
++				m = (T_DATUM_MINER_DATA *)app->datum_threads[j].client_data[ii].app_client_data;
+ 				if (m->subscribed) {
+ 					subs++;
+ 					astat = m->stats.active_index?0:1; // inverted
+@@ -331,7 +359,17 @@ int datum_api_json_thread_stats(struct MHD_Connection * const connection) {
+ 	return datum_api_submit_uncached_response(connection, MHD_HTTP_OK, response);
+ }
+ 
+-int datum_api_json_stratum_client_list(struct MHD_Connection * const connection) {
++int datum_api_json_thread_stats(struct MHD_Connection * const connection) {
++	return datum_api_json_thread_stats_for(connection, global_stratum_app);
++}
++
++int datum_api_json_stratum_v2_thread_stats(struct MHD_Connection * const connection) {
++	return datum_api_json_thread_stats_for(connection, global_sv2_app);
++}
++
++// Client list for one Stratum server (V1 or V2).  For SV2 clients
++// "subscribed" means a mining channel is open.
++static int datum_api_json_client_list_for(struct MHD_Connection * const connection, T_DATUM_SOCKET_APP * const app) {
+ 	json_t *client = json_object();
+ 	int j, ii;
+ 	T_DATUM_MINER_DATA *m = NULL;
+@@ -355,19 +393,19 @@ int datum_api_json_stratum_client_list(struct MHD_Connection * const connection)
+ 		return MHD_YES;
+ 	}
+ 	
+-	const int max_threads = global_stratum_app ? global_stratum_app->max_threads : 0;
++	const int max_threads = app ? app->max_threads : 0;
+ 	tsms = current_time_millis();
+ 	
+ 	for (j = 0; j < max_threads; ++j) {
+-		for(ii=0;ii<global_stratum_app->max_clients_thread;ii++) {
+-			if (global_stratum_app->datum_threads[j].client_data[ii].fd > 0) {
++		for(ii=0;ii<app->max_clients_thread;ii++) {
++			if (app->datum_threads[j].client_data[ii].fd > 0) {
+ 				char TID[256];
+ 				char CID[256];
+ 				json_t *current_client;
+ 				snprintf(TID, sizeof(TID), "%d", j);
+ 				snprintf(CID, sizeof(CID), "%d", ii);
+ 				
+-				m = (T_DATUM_MINER_DATA *)global_stratum_app->datum_threads[j].client_data[ii].app_client_data;
++				m = (T_DATUM_MINER_DATA *)app->datum_threads[j].client_data[ii].app_client_data;
+ 				
+ 				if (!json_is_object(json_object_get(client, TID))) {
+ 					json_object_set_new(client, TID, json_object());
+@@ -375,7 +413,7 @@ int datum_api_json_stratum_client_list(struct MHD_Connection * const connection)
+ 				json_object_set_new(json_object_get(client, TID), CID, json_object());
+ 				current_client = json_object_get(json_object_get(client, TID), CID);
+ 				
+-				json_object_set_new(current_client, "remote_host", json_string(global_stratum_app->datum_threads[j].client_data[ii].rem_host));
++				json_object_set_new(current_client, "remote_host", json_string(app->datum_threads[j].client_data[ii].rem_host));
+ 				json_object_set_new(current_client, "auth_username", json_string(m->last_auth_username));
+ 				
+ 				if (m->subscribed) {
+@@ -444,6 +482,14 @@ int datum_api_json_stratum_client_list(struct MHD_Connection * const connection)
+ 	return datum_api_submit_uncached_response(connection, MHD_HTTP_OK, response);
+ }
+ 
++int datum_api_json_stratum_client_list(struct MHD_Connection * const connection) {
++	return datum_api_json_client_list_for(connection, global_stratum_app);
++}
++
++int datum_api_json_stratum_v2_client_list(struct MHD_Connection * const connection) {
++	return datum_api_json_client_list_for(connection, global_sv2_app);
++}
++
+ int datum_api_json_configuration(struct MHD_Connection * const connection) {
+ 	json_t *config = json_object();
+ 	
+diff --git a/src/datum_json_api.h b/src/datum_json_api.h
+index 20dda31..2596ca8 100644
+--- a/src/datum_json_api.h
++++ b/src/datum_json_api.h
+@@ -44,6 +44,9 @@ int datum_api_json_current_stratum_job(struct MHD_Connection * const connection)
+ int datum_api_json_coinbaser(struct MHD_Connection * const connection);
+ int datum_api_json_thread_stats(struct MHD_Connection * const connection);
+ int datum_api_json_stratum_client_list(struct MHD_Connection * const connection);
++int datum_api_json_stratum_v2_server_info(struct MHD_Connection * const connection);
++int datum_api_json_stratum_v2_thread_stats(struct MHD_Connection * const connection);
++int datum_api_json_stratum_v2_client_list(struct MHD_Connection * const connection);
+ int datum_api_json_configuration(struct MHD_Connection * const connection);
+ int datum_api_json_set_configuration(struct MHD_Connection * const connection, const char *post, size_t len);
+ 
 diff --git a/src/datum_sockets.c b/src/datum_sockets.c
 index b70ca39..0cececc 100644
 --- a/src/datum_sockets.c
@@ -691,7 +918,7 @@ index 115a8c8..3587105 100644
  	
  	// Maximum clients each thread can handle
 diff --git a/src/datum_stratum.c b/src/datum_stratum.c
-index 6ad2361..c2accab 100644
+index 60ea29b..221d698 100644
 --- a/src/datum_stratum.c
 +++ b/src/datum_stratum.c
 @@ -158,7 +158,8 @@ void *datum_stratum_v1_socket_server(void *arg) {
@@ -705,10 +932,10 @@ index 6ad2361..c2accab 100644
  	
  	// setup limits
 diff --git a/src/datum_stratum.h b/src/datum_stratum.h
-index f63d70d..78f645b 100644
+index 067579c..5bb6e2f 100644
 --- a/src/datum_stratum.h
 +++ b/src/datum_stratum.h
-@@ -272,6 +272,9 @@ void stratum_job_merkle_root_calc(T_DATUM_STRATUM_JOB *s, unsigned char *coinbas
+@@ -273,6 +273,9 @@ void stratum_job_merkle_root_calc(T_DATUM_STRATUM_JOB *s, unsigned char *coinbas
  int assembleBlockAndSubmit(uint8_t *block_header, uint8_t *coinbase_txn, size_t coinbase_txn_size, T_DATUM_STRATUM_JOB *job, T_DATUM_STRATUM_THREADPOOL_DATA *sdata, const char *block_hash_hex, bool empty_work);
  void generate_coinbase_txns_for_stratum_job(T_DATUM_STRATUM_JOB *s, bool empty_only);
  int send_mining_set_difficulty(T_DATUM_CLIENT_DATA *c);
@@ -790,7 +1017,7 @@ index 0000000..cb5bd0b
 +	datum_test(datum_sv2_diff_from_max_target(target) == 0);
 +}
 diff --git a/www/home.html b/www/home.html
-index 2c73f0f..8006d92 100644
+index 0a333d0..d572418 100644
 --- a/www/home.html
 +++ b/www/home.html
 @@ -107,6 +107,36 @@

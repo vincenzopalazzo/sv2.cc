@@ -84,7 +84,10 @@ status, the authority key miners must pin, thread and connection counts
 and the hashrate estimate. The clients and threads pages list SV2
 clients and threads with a `v2` prefix; kick and disconnect-all work for
 them through the same commands with a `v2` flag (JSON) or a `v` prefix on
-the form value. `datum_gateway --test` runs the SV2 self-tests.
+the form value. The JSON API gets three endpoints that mirror the V1 ones:
+`/v1/stratum_v2_server_info`, `/v1/stratum_v2_thread_stats` and
+`/v1/stratum_v2_client_list`, documented in the patched `doc/json_api.md`.
+`datum_gateway --test` runs the SV2 self-tests alongside upstream's.
 
 ## Not yet done
 

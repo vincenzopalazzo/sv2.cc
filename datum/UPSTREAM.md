@@ -14,7 +14,8 @@ New, dropped into `src/`:
   `sv2_msg_mining.[ch]`, `sv2_noise.[ch]`, `sv2_crypto.h`,
   `sv2_crypto_sodium.c`: the protocol core (from `src/`).
 
-Changed (all in `datum/patches/0001-stratum-v2-server.patch`):
+Changed (all in `datum/patches/0001-stratum-v2-server.patch`, made against
+upstream `master` at `9e80dac`, the submodule pin in `third_party/`):
 
 | File | Change |
 |------|--------|
@@ -23,6 +24,7 @@ Changed (all in `datum/patches/0001-stratum-v2-server.patch`):
 | `src/datum_conf.[ch]` | `stratum_v2` config section and validation |
 | `src/datum_gateway.c` | key setup, server thread, stats line, pooled-only shutdown, `--test` hook |
 | `src/datum_api.[ch]`, `www/home.html` | SV2 status and authority key on the dashboard, SV2 rows on the clients and threads pages, kick/empty commands with a `v2` flag |
+| `src/datum_json_api.[ch]`, `doc/json_api.md` | `/v1/stratum_v2_server_info`, `/v1/stratum_v2_thread_stats`, `/v1/stratum_v2_client_list`; the V1 thread and client endpoints become thin wrappers over a per-server helper |
 | `CMakeLists.txt` | sources and `libsecp256k1 >= 0.4.0` |
 | `doc/example_datum_gateway_config.json` | regenerated |
 
