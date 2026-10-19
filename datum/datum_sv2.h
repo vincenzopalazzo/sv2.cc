@@ -99,10 +99,13 @@ typedef struct {
 	// recycled index is rejected instead of validated against the wrong job
 	uint64_t job_tsms_sent[MAX_STRATUM_JOBS];
 	
-	// previous block hash the channel last received in SetNewPrevHash.  SV2
-	// carries it only there, so a job on any other prev hash must activate
-	// it, even when this thread never saw the empty new-block job.
+	// previous block hash and nbits the channel last received in
+	// SetNewPrevHash.  SV2 carries both only there, so a job on any other
+	// prev hash or nbits must activate them, even when this thread never saw
+	// the empty new-block job.  nbits can change on the same prev hash: the
+	// testnet minimum-difficulty rule does exactly that after 20 minutes.
 	unsigned char active_prevhash[32];
+	uint32_t active_nbits;
 	bool has_active_prevhash;
 	
 	unsigned char rx_frame[DATUM_SV2_MAX_RX_FRAME];
