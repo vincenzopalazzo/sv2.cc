@@ -222,6 +222,31 @@ root itself for those.
 normal and the two share difficulty policy, statistics and the block
 submission path, so a mixed farm behaves as one pool.
 
+**Stratum V1 miners through the SRI Translator Proxy** (`translator_sv2`
+from [sv2-apps](https://github.com/stratum-mining/sv2-apps)) reach the SV2
+port instead, with the proxy's V1 port facing the miners. Two settings
+must be as below, or the gateway refuses the channel and the proxy exits:
+
+```toml
+# 2 to 6: the proxy asks for 2 bytes more than this, and the gateway rolls 8
+downstream_extranonce2_size = 4
+# the gateway serves one channel per connection
+aggregate_channels = true
+
+[[upstreams]]
+address = "gateway.lan"
+port = 23335
+authority_pubkey = "<the base58 key from step 4>"
+# the proxy sends "<address>.translator-proxy" for all its miners
+user_identity = "bc1qexample..."
+```
+
+The rest of the proxy's configuration (its V1 listen port, difficulty
+settings, monitoring) is as in its own examples. If miners behind it cannot
+connect, look for an `asked for` warning from `sv2_open_channel` in the
+gateway log: it names the setting to change. `datum/README.md` has the
+message exchange for each case.
+
 **Usernames** follow DATUM's existing rules: a Bitcoin address, optionally
 followed by `.` and a worker name, for example
 `bc1qexample....rack1`. A username starting with `.` is treated as a worker
@@ -310,6 +335,13 @@ POOL_MIN_DIFF=131072 tests/datum_pooled_end_to_end.sh build/datum/build/datum_ga
 
 It needs PyNaCl (`python3-nacl` on Debian and Ubuntu, `pip install pynacl`
 elsewhere).
+
+**The SRI tests**, for the reference implementation in front of the
+gateway. `tests/datum_sri_interop.sh` mines over SRI's own protocol crates
+on both channel types; `tests/datum_tproxy_interop.sh` puts the SRI
+Translator Proxy and several V1 CPU miners in front of it, with the
+settings above. `datum/README.md` lists what each checks and what they
+found.
 
 ## Checklist
 

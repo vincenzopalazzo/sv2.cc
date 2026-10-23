@@ -26,7 +26,7 @@ through pointing a Bitaxe at it over SV2.
 | `src/sv2_tests.c` | Unit tests |
 | `tools/sv2_pool_sim.c` | Minimal pool-side role: handshake, channels, synthetic jobs, share validation |
 | `tools/sv2_miner_sim.c` | Minimal mining device: handshake with a pinned authority key, CPU mines real shares |
-| `interop/` | Rust harness on the SRI reference crates, run against both simulators |
+| `interop/` | Rust harness on the SRI reference crates, run against both simulators and the gateway |
 | `datum/` | The DATUM Gateway integration: `datum_sv2.c` plus the patch DATUM needs, see `datum/README.md` |
 | `third_party/datum_gateway` | Pinned DATUM Gateway submodule that `datum/build.sh` patches and builds |
 | `tests/fake_bitcoind.py` | JSON-RPC stand-in for bitcoind with regtest difficulty, for the DATUM end-to-end tests |
@@ -107,6 +107,14 @@ way a Bitaxe mines on OCEAN: the gateway speaks the DATUM protocol to
 mines pool shares, then blocks, and needs PyNaCl:
 
     tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim
+
+`tests/datum_sri_interop.sh` runs `sri_peer` against the gateway on both
+channel types, and `tests/datum_tproxy_interop.sh` puts the SRI Translator
+Proxy and several Stratum V1 CPU miners in front of it.
+`datum/README.md` has what they check and what they found:
+
+    tests/datum_sri_interop.sh build/datum/build/datum_gateway interop/target/release/sri_peer
+    tests/datum_tproxy_interop.sh build/datum/build/datum_gateway path/to/translator_sv2 path/to/cpuminer
 
 ## Running it
 
