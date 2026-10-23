@@ -15,8 +15,9 @@ test can then make the next block easy again with the non-bitcoind RPC
 method "setnbits" (one hex string parameter); templates use the new target
 from the next getblocktemplate on.
 
-The state file records the height and every accepted block hash so a test
-can assert on it after the run.
+The state file records the height, every accepted block hash and each
+block's coinbase scriptSig, so a test can assert on them after the run (the
+scriptSig carries the miner's extranonce, which says who found the block).
 """
 import argparse
 import hashlib
@@ -38,6 +39,26 @@ def nbits_to_target(nbits):
 
 def sha256d(b):
     return hashlib.sha256(hashlib.sha256(b).digest()).digest()
+
+
+def read_varint(b, pos):
+    n = b[pos]
+    if n < 0xFD:
+        return n, pos + 1
+    size = {0xFD: 2, 0xFE: 4, 0xFF: 8}[n]
+    return int.from_bytes(b[pos + 1:pos + 1 + size], "little"), pos + 1 + size
+
+
+def coinbase_script_sig(raw):
+    """The first input's scriptSig of the first transaction of a block."""
+    _, pos = read_varint(raw, 80)
+    pos += 4  # version
+    if raw[pos] == 0 and raw[pos + 1] == 1:  # segwit marker and flag
+        pos += 2
+    _, pos = read_varint(raw, pos)  # input count
+    pos += 36  # null prevout
+    n, pos = read_varint(raw, pos)
+    return raw[pos:pos + n]
 
 
 def fake_tx(seed):
@@ -62,6 +83,7 @@ class Chain:
         self.height = 100
         self.tip = sha256d(b"genesis-of-the-fake-chain")
         self.blocks = []
+        self.coinbase_scripts = []
         self.template_serial = 0
         self.save()
 
@@ -70,7 +92,7 @@ class Chain:
             return
         tmp = self.state_path + ".tmp"
         with open(tmp, "w") as f:
-            json.dump({"height": self.height, "tip": self.tip[::-1].hex(), "blocks": self.blocks}, f)
+            json.dump({"height": self.height, "tip": self.tip[::-1].hex(), "blocks": self.blocks, "coinbase_scripts": self.coinbase_scripts}, f)
         os.replace(tmp, self.state_path)
 
     def template(self):
@@ -121,9 +143,14 @@ class Chain:
             return "high-hash"
         if raw[80] == 0:
             return "bad-txns"
+        try:
+            script = coinbase_script_sig(raw)
+        except (IndexError, KeyError):
+            return "bad-cb-length"
         self.tip = h
         self.height += 1
         self.blocks.append(h[::-1].hex())
+        self.coinbase_scripts.append(script.hex())
         self.save()
         print("fake_bitcoind: accepted block %d %s" % (self.height, h[::-1].hex()), flush=True)
         return None
