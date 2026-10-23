@@ -11,6 +11,10 @@ set(CMAKE_C_EXTENSIONS OFF)
 option(SV2_BUILD_TOOLS "Build the pool and miner simulators" ON)
 option(SV2_BUILD_TESTS "Build the unit tests" ON)
 option(SV2_BUILD_BENCH "Build the protocol micro-benchmark" ON)
+# The same protocol interface on top of the SRI Rust crates (sri-capi/):
+# builds a second library and the tools, benchmark and tests against it.
+# Needs sv2_sri from sri-capi/build.sh on PKG_CONFIG_PATH.
+option(SV2_SRI "Also build the SRI-backed protocol layer from sri-capi/" OFF)
 option(SV2_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(SV2_WERROR "Treat warnings as errors" ON)
 
@@ -90,4 +94,56 @@ if(SV2_BUILD_BENCH)
 	add_executable(sv2_bench tools/sv2_bench.c)
 	target_link_libraries(sv2_bench PRIVATE sv2 m)
 	target_compile_options(sv2_bench PRIVATE ${SV2_WARNINGS})
+endif()
+
+# sri-capi/shim/sv2_backend_sri.c implements sv2.cc's interface on top of
+# libsv2_sri and replaces every src/sv2_*.c; its sv2_noise.h replaces
+# src/sv2_noise.h and its secp256k1.h stands in for libsecp256k1's, so the
+# shim directory must come first.  See doc/SRI_BACKEND.md.
+if(SV2_SRI)
+	pkg_check_modules(SRICAPI REQUIRED sv2_sri)
+	add_library(sv2sri STATIC sri-capi/shim/sv2_backend_sri.c)
+	target_include_directories(sv2sri PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/sri-capi/shim ${CMAKE_CURRENT_SOURCE_DIR}/src ${SRICAPI_INCLUDE_DIRS})
+	target_link_directories(sv2sri PUBLIC ${SRICAPI_LIBRARY_DIRS})
+	target_link_libraries(sv2sri PUBLIC ${SRICAPI_LIBRARIES} ${SRICAPI_LDFLAGS_OTHER})
+	target_compile_options(sv2sri PRIVATE ${SV2_WARNINGS})
+	if(SV2_SANITIZE)
+		target_compile_options(sv2sri PUBLIC ${SV2_SAN_FLAGS})
+		target_link_options(sv2sri PUBLIC ${SV2_SAN_FLAGS})
+	endif()
+
+	if(SV2_BUILD_BENCH)
+		add_executable(sv2_bench_sri tools/sv2_bench.c)
+		target_link_libraries(sv2_bench_sri PRIVATE sv2sri m)
+		target_compile_options(sv2_bench_sri PRIVATE ${SV2_WARNINGS})
+		target_compile_definitions(sv2_bench_sri PRIVATE SV2_BENCH_BACKEND="SRI")
+	endif()
+
+	if(SV2_BUILD_TOOLS)
+		add_executable(sv2_pool_sim_sri tools/sv2_pool_sim.c tools/sv2_tool_net.c tools/sv2_share.c tools/sv2_sha256.c)
+		target_link_libraries(sv2_pool_sim_sri PRIVATE sv2sri)
+		target_compile_options(sv2_pool_sim_sri PRIVATE ${SV2_WARNINGS})
+
+		add_executable(sv2_miner_sim_sri tools/sv2_miner_sim.c tools/sv2_tool_net.c tools/sv2_share.c tools/sv2_sha256.c)
+		target_link_libraries(sv2_miner_sim_sri PRIVATE sv2sri Threads::Threads)
+		target_compile_options(sv2_miner_sim_sri PRIVATE ${SV2_WARNINGS})
+
+		if(SV2_BUILD_TESTS)
+			# every pairing of the two backends over a real socket
+			add_test(NAME end_to_end_sri COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/end_to_end.sh $<TARGET_FILE:sv2_pool_sim_sri> $<TARGET_FILE:sv2_miner_sim_sri>)
+			add_test(NAME end_to_end_sri_pool_c_miner COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/end_to_end.sh $<TARGET_FILE:sv2_pool_sim_sri> $<TARGET_FILE:sv2_miner_sim>)
+			add_test(NAME end_to_end_c_pool_sri_miner COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/end_to_end.sh $<TARGET_FILE:sv2_pool_sim> $<TARGET_FILE:sv2_miner_sim_sri>)
+		endif()
+	endif()
+
+	if(SV2_BUILD_TESTS)
+		# sv2.cc and libsv2_sri side by side in one binary: identical
+		# encodings for every message, and handshakes and transport across
+		add_executable(sri_backend_check tests/sri_backend_check.c)
+		target_include_directories(sri_backend_check PRIVATE ${SRICAPI_INCLUDE_DIRS})
+		target_link_directories(sri_backend_check PRIVATE ${SRICAPI_LIBRARY_DIRS})
+		target_link_libraries(sri_backend_check PRIVATE sv2 ${SRICAPI_LIBRARIES} ${SRICAPI_LDFLAGS_OTHER})
+		target_compile_options(sri_backend_check PRIVATE ${SV2_WARNINGS})
+		add_test(NAME sri_backend_check COMMAND sri_backend_check)
+	endif()
 endif()
