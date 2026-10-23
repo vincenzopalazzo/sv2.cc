@@ -1,0 +1,36 @@
+[package]
+name = "sv2_sri"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+description = "Prototype C API over the SRI Stratum V2 crates, shaped for DATUM Gateway"
+
+[lib]
+name = "sv2_sri"
+# staticlib is what C links; rlib only serves `cargo test`
+crate-type = ["staticlib", "rlib"]
+
+# Stratum V2 Reference Implementation crates, pinned to stratum-mining/stratum
+# main as of 2026-10-20.  Their message structs change between commits, so
+# bump the rev and src/msg.rs together.
+[dependencies]
+noise_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534" }
+framing_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534" }
+binary_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534" }
+common_messages_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534" }
+mining_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534" }
+# SRI's own key encoding (base58check with a version prefix), the format SRI
+# pools print and the Bitaxe UI accepts
+key-utils = "1.2.0"
+# the versions noise_sv2 itself uses, so nothing is compiled twice
+secp256k1 = { version = "0.28.2", default-features = false, features = ["std", "rand-std", "hashes"] }
+rand = { version = "0.8.5", default-features = false, features = ["std", "std_rng"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# Unwinding across the C boundary is undefined; nothing here should panic,
+# and if something does the process stops rather than corrupting state.
+panic = "abort"
