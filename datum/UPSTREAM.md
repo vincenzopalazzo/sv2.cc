@@ -39,13 +39,21 @@ already a dependency and provides the AEAD, hashing and randomness.
 
 - Nothing changes for V1 miners. The only V1-visible edits are the listen
   address moving from a global to the socket app and the relaxed "no
-  callback" fatal check in the thread pool.
+  callback" fatal check in the thread pool. The V1 JSON client list's
+  per-miner fields moved into a helper shared with the SV2 list; its output
+  is unchanged.
 - SV2 shares take the same path as `mining.submit`: same checks in the
   same order, same coinbase assembly, same `datum_protocol_pow_submit`
   call. `datum/README.md` lists the mapping.
 - The extranonce layout is unchanged (session id prefix plus eight
   rollable bytes), so the DATUM server sees SV2 shares exactly as V1
   shares.
+- A connection may open up to `stratum_v2.max_channels_per_connection`
+  channels. Each is a miner of its own with its own session id: V1's
+  construction with the channel's slot in bits 12 to 21, which V1 never
+  sets, so no session id can repeat across channels, connections or the
+  two servers (`datum_sv2_tests.c` checks it). Every channel counts against
+  `stratum_v2.max_clients`. `datum/README.md` has the design.
 - The authority key file is created with mode 0600 next to the config on
   first start; its public key is logged and shown on the dashboard.
 

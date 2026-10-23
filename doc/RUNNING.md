@@ -224,20 +224,26 @@ submission path, so a mixed farm behaves as one pool.
 
 **Stratum V1 miners through the SRI Translator Proxy** (`translator_sv2`
 from [sv2-apps](https://github.com/stratum-mining/sv2-apps)) reach the SV2
-port instead, with the proxy's V1 port facing the miners. Two settings
-must be as below, or the gateway refuses the channel and the proxy exits:
+port instead, with the proxy's V1 port facing the miners. It works with
+channel aggregation on (all miners behind one channel) or off (one channel
+per miner on the proxy's single connection, so each miner is its own
+worker). Keep `downstream_extranonce2_size` as below, or the gateway
+refuses the channel and the proxy exits:
 
 ```toml
-# 2 to 6: the proxy asks for 2 bytes more than this, and the gateway rolls 8
+# aggregated: 2 to 6, the proxy asks for 2 bytes more than this, and the
+# gateway rolls 8; not aggregated: up to 8
 downstream_extranonce2_size = 4
-# the gateway serves one channel per connection
+# false: one channel per miner, up to stratum_v2.max_channels_per_connection
+# (64) on the connection, each counted in stratum_v2.max_clients
 aggregate_channels = true
 
 [[upstreams]]
 address = "gateway.lan"
 port = 23335
 authority_pubkey = "<the base58 key from step 4>"
-# the proxy sends "<address>.translator-proxy" for all its miners
+# aggregated, the proxy sends "<address>.translator-proxy" for all its
+# miners; not aggregated, "<address>.<the miner's V1 username>" for each
 user_identity = "bc1qexample..."
 ```
 
