@@ -777,8 +777,16 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 	int len;
 	
 	if (cl->state != DATUM_SV2_STATE_READY) return -1;
-	if (cl->channel_open) return sv2_send_open_channel_error(c, request_id, "channel-limit-reached");
-	if (extended && min_extranonce_size > 8) return sv2_send_open_channel_error(c, request_id, "extranonce-size-unsupported");
+	// Both refusals are what a misconfigured SRI Translator Proxy runs
+	// into, and it exits on them, so say why here.
+	if (cl->channel_open) {
+		DLOG_WARN("SV2 client %s asked for a second channel; one channel per connection is supported (SRI Translator Proxy: aggregate_channels = true)", c->rem_host);
+		return sv2_send_open_channel_error(c, request_id, "channel-limit-reached");
+	}
+	if (extended && min_extranonce_size > 8) {
+		DLOG_WARN("SV2 client %s asked for %u rollable extranonce bytes; DATUM rolls 8 (SRI Translator Proxy: downstream_extranonce2_size at most 6)", c->rem_host, (unsigned int)min_extranonce_size);
+		return sv2_send_open_channel_error(c, request_id, "extranonce-size-unsupported");
+	}
 	
 	if (!sv2_str_copy(m->last_auth_username, sizeof(m->last_auth_username), user_identity) || !m->last_auth_username[0]) {
 		return sv2_send_open_channel_error(c, request_id, SV2_ERROR_UNKNOWN_USER);
