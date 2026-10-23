@@ -4,3 +4,4 @@ interop/.cargo/
 interop/Cargo.lock
 build-clang/
 __pycache__/
+sri-capi/target/
