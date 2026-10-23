@@ -20,7 +20,7 @@ upstream `master` at `9e80dac`, the submodule pin in `third_party/`):
 | File | Change |
 |------|--------|
 | `src/datum_sockets.[ch]` | `client_data_func` callback for binary protocols; `listen_addr` per socket app |
-| `src/datum_stratum.[ch]` | V1 server fills its `listen_addr`; three existing functions get prototypes |
+| `src/datum_stratum.[ch]` | V1 server fills its `listen_addr`; three existing functions get prototypes; `stratum_update_miner_stats_accepted()` takes the miner data rather than the client, so an SV2 channel can use it |
 | `src/datum_conf.[ch]` | `stratum_v2` config section and validation |
 | `src/datum_gateway.c` | key setup, server thread, stats line, pooled-only shutdown, `--test` hook |
 | `src/datum_api.[ch]`, `www/home.html` | SV2 status and authority key on the dashboard, SV2 rows on the clients and threads pages, kick/empty commands with a `v2` flag |
