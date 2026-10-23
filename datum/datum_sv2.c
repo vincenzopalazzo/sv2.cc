@@ -241,12 +241,13 @@ static void sv2_kill(T_DATUM_CLIENT_DATA *c) {
 
 // Queue SetupConnection.Error and let the thread loop drop the client once
 // the reply has left the write buffer; returning an error from the receive
-// callback would close the socket before the reply is flushed.
-static int sv2_send_setup_error(T_DATUM_CLIENT_DATA *c, const char *code) {
+// callback would close the socket before the reply is flushed.  flags are
+// the requested features we do not support (§3.6.3), 0 for other reasons.
+static int sv2_send_setup_error(T_DATUM_CLIENT_DATA *c, const char *code, uint32_t flags) {
 	T_DATUM_SV2_THREAD_DATA *td = (T_DATUM_SV2_THREAD_DATA *)c->datum_thread->app_thread_data;
 	T_DATUM_SV2_CLIENT *cl = c->app_client_data;
 	T_SV2_MSG_SETUP_CONNECTION_ERROR e;
-	e.flags = 0;
+	e.flags = flags;
 	e.error_code = sv2_str(code);
 	if (sv2_queue_frame(c, sv2_msg_setup_connection_error_encode(td->frame, sizeof(td->frame), &e)) < 0) return -1;
 	cl->state = DATUM_SV2_STATE_CLOSING;
@@ -725,9 +726,9 @@ static int sv2_handle_setup_connection(T_DATUM_CLIENT_DATA *c, const unsigned ch
 	if (cl->state != DATUM_SV2_STATE_SETUP) return -1;
 	if (sv2_msg_setup_connection_decode(payload, len, &m) != SV2_OK) return -1;
 	
-	if (m.protocol != SV2_PROTOCOL_MINING) return sv2_send_setup_error(c, SV2_ERROR_UNSUPPORTED_PROTOCOL);
-	if (m.min_version > SV2_PROTOCOL_VERSION || m.max_version < SV2_PROTOCOL_VERSION) return sv2_send_setup_error(c, SV2_ERROR_PROTOCOL_VERSION_MISMATCH);
-	if (m.flags & SV2_SETUP_FLAG_REQUIRES_WORK_SELECTION) return sv2_send_setup_error(c, SV2_ERROR_UNSUPPORTED_FEATURE_FLAGS);
+	if (m.protocol != SV2_PROTOCOL_MINING) return sv2_send_setup_error(c, SV2_ERROR_UNSUPPORTED_PROTOCOL, 0);
+	if (m.min_version > SV2_PROTOCOL_VERSION || m.max_version < SV2_PROTOCOL_VERSION) return sv2_send_setup_error(c, SV2_ERROR_PROTOCOL_VERSION_MISMATCH, 0);
+	if (m.flags & SV2_SETUP_FLAG_REQUIRES_WORK_SELECTION) return sv2_send_setup_error(c, SV2_ERROR_UNSUPPORTED_FEATURE_FLAGS, SV2_SETUP_FLAG_REQUIRES_WORK_SELECTION);
 	
 	// Strings from the wire are only used after the same character filter
 	// V1 applies to user agents, so they cannot forge log lines.
