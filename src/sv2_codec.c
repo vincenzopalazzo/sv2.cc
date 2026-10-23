@@ -160,12 +160,11 @@ bool sv2_read_f32(T_SV2_READER *r, float *v) {
 bool sv2_read_bool(T_SV2_READER *r, bool *v) {
 	uint8_t b;
 	if (!sv2_read_u8(r, &b)) return false;
-	// The spec defines BOOL as a single byte 0 or 1; anything else is malformed.
-	if (b > 1) {
-		r->fail = true;
-		return false;
-	}
-	*v = (b == 1);
+	// Spec §3.1: BOOL is "an unsigned 1-bit integer, True = 1, False = 0 with
+	// 7 additional padding bits in the high positions. Recipients MUST NOT
+	// interpret bits outside of the least significant bit." Every byte is
+	// valid; only bit 0 carries the value (SRI's binary_sv2 does the same).
+	*v = (b & 1) != 0;
 	return true;
 }
 
