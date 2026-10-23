@@ -38,6 +38,10 @@ typedef struct {
 	uint32_t rx_len;
 	unsigned char tx[SV2_TOOL_MAX_FRAME + 4096];
 	unsigned char frame[SV2_TOOL_MAX_FRAME];
+	// frames queued by sv2_tool_cork(), written together by sv2_tool_uncork()
+	unsigned char batch[65536];
+	uint32_t batch_len;
+	bool corked;
 } T_SV2_TOOL_CONN;
 
 int sv2_tool_listen(const char *addr, uint16_t port);
@@ -53,10 +57,22 @@ int sv2_tool_handshake_initiator(T_SV2_TOOL_CONN *c, uint32_t now);
 
 // Encrypt and send one plaintext frame
 int sv2_tool_send_frame(T_SV2_TOOL_CONN *c, const unsigned char *frame, uint32_t len);
+// Between these, sv2_tool_send_frame() queues frames and sv2_tool_uncork()
+// writes them in one write(): what a proxy's burst of channel opens looks
+// like to the server, one read with all of them in it.  A frame that does
+// not fit the queue flushes it first.
+void sv2_tool_cork(T_SV2_TOOL_CONN *c);
+int sv2_tool_uncork(T_SV2_TOOL_CONN *c);
 
 // Block until one plaintext frame is available in c->frame; returns its
 // length or a negative error (SV2_ERR_TRUNCATED on EOF).
 int sv2_tool_recv_frame(T_SV2_TOOL_CONN *c);
+
+// The next frame if one is already buffered, without reading the socket:
+// its length, SV2_NEED_MORE if none is complete, or a negative error.  A
+// caller that polls the socket must drain these first, since poll() does
+// not see bytes that were read with an earlier frame.
+int sv2_tool_buffered_frame(T_SV2_TOOL_CONN *c);
 
 uint32_t sv2_tool_now(void);
 void sv2_tool_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

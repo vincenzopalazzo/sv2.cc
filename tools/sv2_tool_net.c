@@ -159,7 +159,41 @@ int sv2_tool_handshake_initiator(T_SV2_TOOL_CONN *c, uint32_t now) {
 int sv2_tool_send_frame(T_SV2_TOOL_CONN *c, const unsigned char *frame, uint32_t len) {
 	int n = sv2_noise_encrypt_frame(&c->noise, frame, len, c->tx, sizeof(c->tx));
 	if (n < 0) return n;
+	if (c->corked) {
+		if (c->batch_len + (uint32_t)n > sizeof(c->batch)) {
+			int r = sv2_tool_uncork(c);
+			if (r != SV2_OK) return r;
+			c->corked = true;
+		}
+		if ((uint32_t)n <= sizeof(c->batch)) {
+			memcpy(c->batch + c->batch_len, c->tx, (size_t)n);
+			c->batch_len += (uint32_t)n;
+			return SV2_OK;
+		}
+	}
 	return sv2_tool_write_all(c->fd, c->tx, (size_t)n);
+}
+
+void sv2_tool_cork(T_SV2_TOOL_CONN *c) {
+	c->corked = true;
+}
+
+int sv2_tool_uncork(T_SV2_TOOL_CONN *c) {
+	int r = SV2_OK;
+	c->corked = false;
+	if (c->batch_len) r = sv2_tool_write_all(c->fd, c->batch, c->batch_len);
+	c->batch_len = 0;
+	return r;
+}
+
+int sv2_tool_buffered_frame(T_SV2_TOOL_CONN *c) {
+	uint32_t out_len, consumed;
+	int r = sv2_noise_read_frame(&c->noise, c->rx, c->rx_len, c->frame, sizeof(c->frame), &out_len, &consumed);
+	if (consumed) {
+		memmove(c->rx, c->rx + consumed, c->rx_len - consumed);
+		c->rx_len -= consumed;
+	}
+	return r == SV2_OK ? (int)out_len : r;
 }
 
 int sv2_tool_recv_frame(T_SV2_TOOL_CONN *c) {

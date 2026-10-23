@@ -24,7 +24,9 @@
 // sv2_miner_sim: a mining device that talks SV2 the way a Bitaxe does.
 // Noise initiator with a pinned authority key, SetupConnection requiring
 // version rolling, one extended (or standard) channel, and a CPU nonce loop
-// that submits real shares against the job it was given.
+// that submits real shares against the job it was given.  With --channels
+// it is a proxy's upstream connection instead: several channels on one
+// connection, mined in turn, every message routed by its channel id.
 
 #define _POSIX_C_SOURCE 200809L
 
@@ -61,6 +63,8 @@ typedef struct {
 } T_MINER_JOB;
 
 typedef struct {
+	bool open;
+	uint32_t request_id;
 	bool extended;
 	uint32_t channel_id;
 	unsigned char extranonce_prefix[32];
@@ -207,7 +211,7 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 			T_SV2_MSG_SUBMIT_SHARES_SUCCESS s;
 			if (sv2_msg_submit_shares_success_decode(payload, plen, &s) != SV2_OK) return SV2_ERR_INVALID;
 			m->accepted += s.new_submits_accepted_count;
-			sv2_tool_log("SubmitSharesSuccess last_seq=%u accepted=%u sum=%llu", s.last_sequence_number, s.new_submits_accepted_count, (unsigned long long)s.new_shares_sum);
+			sv2_tool_log("SubmitSharesSuccess last_seq=%u accepted=%u sum=%llu channel=%08x", s.last_sequence_number, s.new_submits_accepted_count, (unsigned long long)s.new_shares_sum, s.channel_id);
 			return 2;
 		}
 		case SV2_MSG_SUBMIT_SHARES_ERROR: {
@@ -216,7 +220,7 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 			if (sv2_msg_submit_shares_error_decode(payload, plen, &e) != SV2_OK) return SV2_ERR_INVALID;
 			sv2_str_copy(code, sizeof(code), e.error_code);
 			m->rejected++;
-			sv2_tool_log("SubmitSharesError seq=%u: %s", e.sequence_number, code);
+			sv2_tool_log("SubmitSharesError seq=%u: %s channel=%08x", e.sequence_number, code, e.channel_id);
 			return 2;
 		}
 		case SV2_MSG_SET_EXTRANONCE_PREFIX: {
@@ -241,6 +245,55 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 			return SV2_OK;
 		}
 	}
+}
+
+
+// The connection's channels.  With one, messages for any other channel id
+// are ignored as before; with several, a message for a channel that was
+// never opened is a protocol error, and one for a channel we closed is
+// dropped (it may have been sent before the server saw the close).
+static T_MINER *miners;
+static int nminers;
+static uint32_t closed_ids[64];
+static int nclosed;
+
+static T_MINER *miner_by_channel(uint32_t channel_id) {
+	int i;
+	for (i = 0; i < nminers; i++) {
+		if (miners[i].open && miners[i].channel_id == channel_id) return &miners[i];
+	}
+	return NULL;
+}
+
+static bool was_closed(uint32_t channel_id) {
+	int i;
+	for (i = 0; i < nclosed; i++) {
+		if (closed_ids[i] == channel_id) return true;
+	}
+	return false;
+}
+
+// handle_frame() for the channel the message names
+static int dispatch_frame(const unsigned char *frame, uint32_t len) {
+	T_SV2_FRAME_HEADER h;
+	T_MINER *m;
+	uint32_t channel_id;
+	
+	if (sv2_frame_header_parse(frame, len, &h) != SV2_OK) return SV2_ERR_INVALID;
+	if (!sv2_frame_is_channel_msg(&h) || h.msg_length < 4) return handle_frame(&miners[0], frame, len);
+	channel_id = (uint32_t)frame[6] | ((uint32_t)frame[7] << 8) | ((uint32_t)frame[8] << 16) | ((uint32_t)frame[9] << 24);
+	m = miner_by_channel(channel_id);
+	if (m) return handle_frame(m, frame, len);
+	if (nminers == 1 || was_closed(channel_id)) return SV2_OK;
+	sv2_tool_log("message 0x%02x for channel %08x, which was never opened", h.msg_type, channel_id);
+	return SV2_ERR_INVALID;
+}
+
+// the next frame, from what is buffered first
+static int next_frame(T_SV2_TOOL_CONN *c) {
+	int r = sv2_tool_buffered_frame(c);
+	if (r != SV2_NEED_MORE) return r;
+	return sv2_tool_recv_frame(c);
 }
 
 static int mine_threads = 0;
@@ -271,24 +324,26 @@ static void *scan_thread(void *arg) {
 
 // While the scan threads run, watch the socket: a SetNewPrevHash or a job
 // that replaces the active one makes the current scan pointless, so it is
-// abandoned the way a real miner drops stale work.  Returns 1 when the
-// scan finished on its own, 0 when it was abandoned, negative on a
-// connection problem.
+// abandoned the way a real miner drops stale work.  Messages for the other
+// channels are handled on the way.  Returns 1 when the scan finished on its
+// own, 0 when it was abandoned, negative on a connection problem.
 static int watch_socket_while_scanning(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job, volatile int *stop, volatile int *done, int nthreads) {
 	struct pollfd pfd;
 	uint32_t activations = m->activations;
 	for (;;) {
 		int r;
 		if (*done >= nthreads) return 1;
-		pfd.fd = c->fd;
-		pfd.events = POLLIN;
-		pfd.revents = 0;
-		r = poll(&pfd, 1, 100);
-		if (r < 0) continue;
-		if (r == 0) continue;
-		r = sv2_tool_recv_frame(c);
+		r = sv2_tool_buffered_frame(c);
+		if (r == SV2_NEED_MORE) {
+			pfd.fd = c->fd;
+			pfd.events = POLLIN;
+			pfd.revents = 0;
+			r = poll(&pfd, 1, 100);
+			if (r <= 0) continue;
+			r = sv2_tool_recv_frame(c);
+		}
 		if (r < 0) return r;
-		if (handle_frame(m, c->frame, (uint32_t)r) < 0) return -1;
+		if (dispatch_frame(c->frame, (uint32_t)r) < 0) return -1;
 		if (m->activations != activations || !job->active) {
 			sv2_tool_log("work changed, abandoning the current scan");
 			*stop = 1;
@@ -371,7 +426,7 @@ static int mine_and_submit(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job) {
 	{
 		char hex[65];
 		sv2_share_hex(hash, 32, hex);
-		sv2_tool_log("found share nonce %08x after %llu s on %d threads: %s", nonce, (unsigned long long)(t1 - t0), nthreads, hex);
+		sv2_tool_log("found share nonce %08x after %llu s on %d threads, channel %08x: %s", nonce, (unsigned long long)(t1 - t0), nthreads, m->channel_id, hex);
 	}
 	
 	if (m->extended) {
@@ -396,6 +451,189 @@ static int mine_and_submit(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job) {
 	}
 }
 
+static const char *open_user;
+
+// Ask for channel m; the answer comes back through open_channels()
+static int request_channel(T_SV2_TOOL_CONN *c, T_MINER *m, uint32_t request_id) {
+	m->request_id = request_id;
+	if (m->extended) {
+		T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL o;
+		o.request_id = request_id;
+		o.user_identity = sv2_str(open_user);
+		o.nominal_hash_rate = 1.0e6f;
+		memset(o.max_target, 0xFF, 32);
+		o.min_extranonce_size = 8;
+		return sv2_tool_send_frame(c, ENC_BUF(c), (uint32_t)sv2_msg_open_extended_mining_channel_encode(ENC_BUF(c), ENC_CAP(c), &o));
+	} else {
+		T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL o;
+		o.request_id = request_id;
+		o.user_identity = sv2_str(open_user);
+		o.nominal_hash_rate = 1.0e6f;
+		memset(o.max_target, 0xFF, 32);
+		return sv2_tool_send_frame(c, ENC_BUF(c), (uint32_t)sv2_msg_open_standard_mining_channel_encode(ENC_BUF(c), ENC_CAP(c), &o));
+	}
+}
+
+static T_MINER *miner_by_request(uint32_t request_id) {
+	int i;
+	for (i = 0; i < nminers; i++) {
+		if (!miners[i].open && miners[i].request_id == request_id) return &miners[i];
+	}
+	return NULL;
+}
+
+// Read until every requested channel is open; the jobs of the channels that
+// open first arrive in between and are handled as they come.
+static int open_channels(T_SV2_TOOL_CONN *c) {
+	int pending = 0, i, r;
+	for (i = 0; i < nminers; i++) {
+		if (!miners[i].open && miners[i].request_id) pending++;
+	}
+	while (pending > 0) {
+		T_SV2_FRAME_HEADER h;
+		T_MINER *m;
+		r = next_frame(c);
+		if (r < 0 || sv2_frame_header_parse(c->frame, (uint32_t)r, &h) != SV2_OK) return 1;
+		if (h.msg_type == SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS) {
+			T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS ok;
+			if (sv2_msg_open_extended_mining_channel_success_decode(c->frame + 6, h.msg_length, &ok) != SV2_OK) return 1;
+			m = miner_by_request(ok.request_id);
+			if (!m || !m->extended) {
+				sv2_tool_log("OpenExtendedMiningChannelSuccess for request %u, which did not ask for one", ok.request_id);
+				return 1;
+			}
+			if (ok.extranonce_size < 8 || ok.extranonce_size + ok.extranonce_prefix.len > 32) {
+				sv2_tool_log("unacceptable extranonce layout");
+				return 1;
+			}
+			m->channel_id = ok.channel_id;
+			memcpy(m->target, ok.target, 32);
+			m->extranonce_size = ok.extranonce_size;
+			m->extranonce_prefix_len = (uint8_t)ok.extranonce_prefix.len;
+			memcpy(m->extranonce_prefix, ok.extranonce_prefix.data, ok.extranonce_prefix.len);
+			sv2_tool_log("OpenExtendedMiningChannelSuccess channel=%u extranonce_size=%u prefix_len=%u diff=%g", ok.channel_id, ok.extranonce_size, (unsigned)ok.extranonce_prefix.len, target_to_diff(m->target));
+		} else if (h.msg_type == SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS) {
+			T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS ok;
+			if (sv2_msg_open_standard_mining_channel_success_decode(c->frame + 6, h.msg_length, &ok) != SV2_OK) return 1;
+			m = miner_by_request(ok.request_id);
+			if (!m || m->extended) {
+				sv2_tool_log("OpenStandardMiningChannelSuccess for request %u, which did not ask for one", ok.request_id);
+				return 1;
+			}
+			m->channel_id = ok.channel_id;
+			memcpy(m->target, ok.target, 32);
+			m->extranonce_prefix_len = (uint8_t)ok.extranonce_prefix.len;
+			memcpy(m->extranonce_prefix, ok.extranonce_prefix.data, ok.extranonce_prefix.len);
+			sv2_tool_log("OpenStandardMiningChannelSuccess channel=%u diff=%g", ok.channel_id, target_to_diff(m->target));
+		} else if (h.msg_type == SV2_MSG_OPEN_MINING_CHANNEL_ERROR) {
+			T_SV2_MSG_OPEN_MINING_CHANNEL_ERROR e;
+			char code[256] = "";
+			if (sv2_msg_open_mining_channel_error_decode(c->frame + 6, h.msg_length, &e) == SV2_OK) sv2_str_copy(code, sizeof(code), e.error_code);
+			sv2_tool_log("channel open rejected: %s", code);
+			return 1;
+		} else {
+			if (dispatch_frame(c->frame, (uint32_t)r) < 0) return 1;
+			continue;
+		}
+		// every channel the connection ever had is a different miner: its
+		// own channel id and its own extranonce prefix
+		if (was_closed(m->channel_id)) {
+			sv2_tool_log("channel id %08x reused after its channel closed", m->channel_id);
+			return 1;
+		}
+		for (i = 0; i < nminers; i++) {
+			if (!miners[i].open) continue;
+			if (miners[i].channel_id == m->channel_id) {
+				sv2_tool_log("channel id %08x handed out twice on one connection", m->channel_id);
+				return 1;
+			}
+			if (miners[i].extranonce_prefix_len >= 4 && m->extranonce_prefix_len >= 4 && memcmp(miners[i].extranonce_prefix, m->extranonce_prefix, 4) == 0) {
+				sv2_tool_log("channels %08x and %08x share the extranonce prefix", miners[i].channel_id, m->channel_id);
+				return 1;
+			}
+		}
+		m->open = true;
+		pending--;
+	}
+	return 0;
+}
+
+// Close the last channel, check that a share on it is refused as for an
+// unknown channel while the connection stays up, then open a replacement
+// on the same connection, which must get a channel id never used on it.
+static int churn_last_channel(T_SV2_TOOL_CONN *c, uint32_t request_id) {
+	T_MINER *m = &miners[nminers - 1];
+	uint32_t closed = m->channel_id;
+	int r;
+	
+	{
+		T_SV2_MSG_CLOSE_CHANNEL cc;
+		cc.channel_id = closed;
+		cc.reason_code = sv2_str("sim-churn");
+		if (sv2_tool_send_frame(c, ENC_BUF(c), (uint32_t)sv2_msg_close_channel_encode(ENC_BUF(c), ENC_CAP(c), &cc)) != SV2_OK) return 1;
+	}
+	m->open = false;
+	if (nclosed < (int)(sizeof(closed_ids) / sizeof(closed_ids[0]))) closed_ids[nclosed++] = closed;
+	sv2_tool_log("CloseChannel sent for channel %08x", closed);
+	
+	if (m->extended) {
+		T_SV2_MSG_SUBMIT_SHARES_EXTENDED s;
+		unsigned char en[8] = { 0 };
+		memset(&s, 0, sizeof(s));
+		s.channel_id = closed;
+		s.sequence_number = 0xC1053D;
+		s.extranonce = sv2_bytes(en, 8);
+		r = sv2_tool_send_frame(c, ENC_BUF(c), (uint32_t)sv2_msg_submit_shares_extended_encode(ENC_BUF(c), ENC_CAP(c), &s));
+	} else {
+		T_SV2_MSG_SUBMIT_SHARES_STANDARD s;
+		memset(&s, 0, sizeof(s));
+		s.channel_id = closed;
+		s.sequence_number = 0xC1053D;
+		r = sv2_tool_send_frame(c, ENC_BUF(c), (uint32_t)sv2_msg_submit_shares_standard_encode(ENC_BUF(c), ENC_CAP(c), &s));
+	}
+	if (r != SV2_OK) return 1;
+	for (;;) {
+		T_SV2_FRAME_HEADER h;
+		r = next_frame(c);
+		if (r < 0 || sv2_frame_header_parse(c->frame, (uint32_t)r, &h) != SV2_OK) {
+			sv2_tool_log("connection lost after closing a channel: %d", r);
+			return 1;
+		}
+		if (h.msg_type == SV2_MSG_SUBMIT_SHARES_ERROR) {
+			T_SV2_MSG_SUBMIT_SHARES_ERROR e;
+			char code[256] = "";
+			if (sv2_msg_submit_shares_error_decode(c->frame + 6, h.msg_length, &e) != SV2_OK) return 1;
+			if (e.channel_id == closed && e.sequence_number == 0xC1053D) {
+				sv2_str_copy(code, sizeof(code), e.error_code);
+				if (strcmp(code, "invalid-channel-id") != 0) {
+					sv2_tool_log("share on closed channel %08x answered with %s", closed, code);
+					return 1;
+				}
+				sv2_tool_log("share on closed channel %08x refused: %s", closed, code);
+				break;
+			}
+		} else if (h.msg_type == SV2_MSG_SUBMIT_SHARES_SUCCESS) {
+			T_SV2_MSG_SUBMIT_SHARES_SUCCESS ok;
+			if (sv2_msg_submit_shares_success_decode(c->frame + 6, h.msg_length, &ok) != SV2_OK) return 1;
+			if (ok.channel_id == closed) {
+				sv2_tool_log("share on closed channel %08x accepted", closed);
+				return 1;
+			}
+		}
+		if (dispatch_frame(c->frame, (uint32_t)r) < 0) return 1;
+	}
+	
+	{
+		bool extended = m->extended;
+		memset(m, 0, sizeof(*m));
+		m->extended = extended;
+	}
+	if (request_channel(c, m, request_id) != SV2_OK) return 1;
+	if (open_channels(c)) return 1;
+	sv2_tool_log("replacement channel %08x for closed %08x", m->channel_id, closed);
+	return 0;
+}
+
 static void usage(void) {
 	fprintf(stderr,
 		"usage: sv2_miner_sim [--host H] [--port P] [--authority B58] [--user U] [--shares N] [--standard]\n"
@@ -403,16 +641,21 @@ static void usage(void) {
 		"  --port       pool port (default 34254)\n"
 		"  --authority  pool authority public key, base58 (default: unauthenticated)\n"
 		"  --authority-hex  the same key as 64 hex characters\n"
-		"  --user       user identity (default bc1qexample.sim)\n"
-		"  --shares     stop after N accepted shares (default 1)\n"
+		"  --user       user identity (default bc1qexample.sim); with several channels\n"
+		"               each gets it with .<n> appended\n"
+		"  --shares     stop after N accepted shares on every channel (default 1)\n"
 		"  --jobs       do not mine; exit 0 after N job activations (SetNewPrevHash)\n"
+		"               on every channel\n"
 		"  --threads    CPU threads for the nonce search (default: all)\n"
-		"  --standard   open a standard channel instead of an extended one\n");
+		"  --standard   open standard channels instead of extended ones\n"
+		"  --channels   open N channels on the one connection (default 1)\n"
+		"  --mixed      with --channels, every other channel is a standard one\n"
+		"  --churn      with --channels, once every channel has a share: close the\n"
+		"               last one, check a share on it is refused, open a replacement\n");
 }
 
 int main(int argc, char **argv) {
 	static T_SV2_TOOL_CONN conn;
-	static T_MINER miner;
 	static const struct option opts[] = {
 		{ "host", required_argument, NULL, 'H' },
 		{ "port", required_argument, NULL, 'p' },
@@ -423,21 +666,26 @@ int main(int argc, char **argv) {
 		{ "jobs", required_argument, NULL, 'j' },
 		{ "threads", required_argument, NULL, 't' },
 		{ "standard", no_argument, NULL, 'S' },
+		{ "channels", required_argument, NULL, 'n' },
+		{ "mixed", no_argument, NULL, 'M' },
+		{ "churn", no_argument, NULL, 'C' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0, 0, 0, 0 }
 	};
 	const char *host = "127.0.0.1";
 	const char *user = "bc1qexample.sim";
+	char **users;
 	uint16_t port = 34254;
 	uint32_t want_shares = 1;
 	uint32_t want_jobs = 0;
-	bool standard = false;
+	bool standard = false, mixed = false, churn = false, churned = false;
 	unsigned char authority_pk[32];
 	bool have_authority = false;
 	secp256k1_context *secp;
-	int ch, r;
+	int ch, r, i;
 	
-	while ((ch = getopt_long(argc, argv, "H:p:a:x:u:s:j:t:Sh", opts, NULL)) != -1) {
+	nminers = 1;
+	while ((ch = getopt_long(argc, argv, "H:p:a:x:u:s:j:t:Sn:MCh", opts, NULL)) != -1) {
 		switch (ch) {
 			case 'H': host = optarg; break;
 			case 'p': port = (uint16_t)atoi(optarg); break;
@@ -449,12 +697,12 @@ int main(int argc, char **argv) {
 				have_authority = true;
 				break;
 			case 'x': {
-				size_t i;
+				size_t k;
 				if (strlen(optarg) != 64) { sv2_tool_log("bad authority hex"); return 2; }
-				for (i = 0; i < 32; i++) {
+				for (k = 0; k < 32; k++) {
 					unsigned int v;
-					if (sscanf(optarg + i * 2, "%2x", &v) != 1) { sv2_tool_log("bad authority hex"); return 2; }
-					authority_pk[i] = (unsigned char)v;
+					if (sscanf(optarg + k * 2, "%2x", &v) != 1) { sv2_tool_log("bad authority hex"); return 2; }
+					authority_pk[k] = (unsigned char)v;
 				}
 				have_authority = true;
 				break;
@@ -464,8 +712,15 @@ int main(int argc, char **argv) {
 			case 'j': want_jobs = (uint32_t)atoi(optarg); break;
 			case 't': mine_threads = atoi(optarg); break;
 			case 'S': standard = true; break;
+			case 'n': nminers = atoi(optarg); break;
+			case 'M': mixed = true; break;
+			case 'C': churn = true; break;
 			default: usage(); return 2;
 		}
+	}
+	if (nminers < 1 || nminers > 1024 || (churn && nminers < 2)) {
+		usage();
+		return 2;
 	}
 	
 	signal(SIGPIPE, SIG_IGN);
@@ -485,8 +740,20 @@ int main(int argc, char **argv) {
 		}
 	}
 	
-	memset(&miner, 0, sizeof(miner));
-	miner.extended = !standard;
+	miners = calloc((size_t)nminers, sizeof(*miners));
+	users = calloc((size_t)nminers, sizeof(*users));
+	if (!miners || !users) return 1;
+	for (i = 0; i < nminers; i++) {
+		miners[i].extended = !standard && !(mixed && (i & 1));
+		// one worker per channel, the way a proxy passes on its miners
+		users[i] = malloc(strlen(user) + 16);
+		if (!users[i]) return 1;
+		if (nminers == 1) {
+			strcpy(users[i], user);
+		} else {
+			snprintf(users[i], strlen(user) + 16, "%s.%d", user, i + 1);
+		}
+	}
 	
 	conn.fd = sv2_tool_connect(host, port);
 	if (conn.fd < 0) {
@@ -531,105 +798,96 @@ int main(int argc, char **argv) {
 			sv2_tool_log("pool requires a fixed version, giving up");
 			return 1;
 		}
-		if (standard && (ok.flags & SV2_SETUP_SUCCESS_FLAG_REQUIRES_EXTENDED_CHANNELS)) {
+		if ((standard || mixed) && (ok.flags & SV2_SETUP_SUCCESS_FLAG_REQUIRES_EXTENDED_CHANNELS)) {
 			sv2_tool_log("pool requires extended channels, giving up");
 			return 1;
 		}
 		sv2_tool_log("SetupConnectionSuccess version=%u flags=0x%x", ok.used_version, ok.flags);
 	}
 	
-	if (miner.extended) {
-		T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL o;
-		o.request_id = 1;
-		o.user_identity = sv2_str(user);
-		o.nominal_hash_rate = 1.0e6f;
-		memset(o.max_target, 0xFF, 32);
-		o.min_extranonce_size = 8;
-		r = sv2_tool_send_frame(&conn, ENC_BUF(&conn), (uint32_t)sv2_msg_open_extended_mining_channel_encode(ENC_BUF(&conn), ENC_CAP(&conn), &o));
-	} else {
-		T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL o;
-		o.request_id = 1;
-		o.user_identity = sv2_str(user);
-		o.nominal_hash_rate = 1.0e6f;
-		memset(o.max_target, 0xFF, 32);
-		r = sv2_tool_send_frame(&conn, ENC_BUF(&conn), (uint32_t)sv2_msg_open_standard_mining_channel_encode(ENC_BUF(&conn), ENC_CAP(&conn), &o));
+	// every open request goes out before the first answer is read, as a
+	// proxy does when its miners connect at once
+	sv2_tool_cork(&conn);
+	for (i = 0; i < nminers; i++) {
+		open_user = users[i];
+		if (request_channel(&conn, &miners[i], (uint32_t)i + 1) != SV2_OK) return 1;
 	}
-	if (r != SV2_OK) return 1;
-	{
-		T_SV2_FRAME_HEADER h;
-		r = sv2_tool_recv_frame(&conn);
-		if (r < 0 || sv2_frame_header_parse(conn.frame, (uint32_t)r, &h) != SV2_OK) return 1;
-		if (h.msg_type == SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS && miner.extended) {
-			T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS ok;
-			if (sv2_msg_open_extended_mining_channel_success_decode(conn.frame + 6, h.msg_length, &ok) != SV2_OK) return 1;
-			if (ok.extranonce_size < 8 || ok.extranonce_size + ok.extranonce_prefix.len > 32) {
-				sv2_tool_log("unacceptable extranonce layout");
-				return 1;
-			}
-			miner.channel_id = ok.channel_id;
-			memcpy(miner.target, ok.target, 32);
-			miner.extranonce_size = ok.extranonce_size;
-			miner.extranonce_prefix_len = (uint8_t)ok.extranonce_prefix.len;
-			memcpy(miner.extranonce_prefix, ok.extranonce_prefix.data, ok.extranonce_prefix.len);
-			sv2_tool_log("OpenExtendedMiningChannelSuccess channel=%u extranonce_size=%u prefix_len=%u diff=%g", ok.channel_id, ok.extranonce_size, (unsigned)ok.extranonce_prefix.len, target_to_diff(miner.target));
-		} else if (h.msg_type == SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS && !miner.extended) {
-			T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS ok;
-			if (sv2_msg_open_standard_mining_channel_success_decode(conn.frame + 6, h.msg_length, &ok) != SV2_OK) return 1;
-			miner.channel_id = ok.channel_id;
-			memcpy(miner.target, ok.target, 32);
-			sv2_tool_log("OpenStandardMiningChannelSuccess channel=%u diff=%g", ok.channel_id, target_to_diff(miner.target));
-		} else {
-			sv2_tool_log("channel open rejected (msg 0x%02x)", h.msg_type);
-			return 1;
-		}
-	}
+	if (sv2_tool_uncork(&conn) != SV2_OK) return 1;
+	if (open_channels(&conn)) return 1;
+	if (nminers > 1) sv2_tool_log("%d channels open on one connection", nminers);
 	
-	while (miner.accepted < want_shares) {
-		T_MINER_JOB *job = active_job(&miner);
-		if (miner.rejected >= want_shares) {
-			sv2_tool_log("giving up: %u rejected", miner.rejected);
-			return 1;
-		}
-		if (want_jobs) {
-			if (miner.activations >= want_jobs) {
-				sv2_tool_log("done: %u job activations observed", miner.activations);
-				return 0;
-			}
-			r = sv2_tool_recv_frame(&conn);
-			if (r < 0) {
-				sv2_tool_log("connection lost: %d", r);
+	for (;;) {
+		T_MINER *m = NULL;
+		T_MINER_JOB *job = NULL;
+		bool all_done = true;
+		
+		// the channel furthest behind that has work
+		for (i = 0; i < nminers; i++) {
+			T_MINER *x = &miners[i];
+			T_MINER_JOB *xj = active_job(x);
+			if (x->rejected >= want_shares) {
+				sv2_tool_log("giving up: %u rejected on channel %08x", x->rejected, x->channel_id);
 				return 1;
 			}
-			if (handle_frame(&miner, conn.frame, (uint32_t)r) < 0) return 1;
-			continue;
+			if (want_jobs ? x->activations < want_jobs : x->accepted < want_shares) all_done = false;
+			if (!want_jobs && x->accepted < want_shares && xj && x->has_prev_hash && (!m || x->accepted < m->accepted)) {
+				m = x;
+				job = xj;
+			}
 		}
-		if (job && miner.has_prev_hash) {
-			r = mine_and_submit(&conn, &miner, job);
+		if (all_done) {
+			if (churn && !churned) {
+				// once every channel has its shares, replace the last one
+				// and mine the replacement's shares too
+				open_user = users[nminers - 1];
+				if (churn_last_channel(&conn, (uint32_t)nminers + 1)) return 1;
+				churned = true;
+				continue;
+			}
+			break;
+		}
+		if (m) {
+			r = mine_and_submit(&conn, m, job);
 			if (r == SV2_NEED_MORE) continue; // new work arrived mid-scan
 			if (r != SV2_OK) return 1;
 			// wait for the verdict before mining the next one
 			for (;;) {
-				r = sv2_tool_recv_frame(&conn);
+				r = next_frame(&conn);
 				if (r < 0) {
 					sv2_tool_log("connection lost: %d", r);
 					return 1;
 				}
-				r = handle_frame(&miner, conn.frame, (uint32_t)r);
+				r = dispatch_frame(conn.frame, (uint32_t)r);
 				if (r < 0) return 1;
 				if (r == 2) break;
 			}
 			continue;
 		}
-		r = sv2_tool_recv_frame(&conn);
+		r = next_frame(&conn);
 		if (r < 0) {
 			sv2_tool_log("connection lost: %d", r);
 			return 1;
 		}
-		if (handle_frame(&miner, conn.frame, (uint32_t)r) < 0) return 1;
+		if (dispatch_frame(conn.frame, (uint32_t)r) < 0) return 1;
 	}
 	
-	sv2_tool_log("done: %u accepted, %u rejected", miner.accepted, miner.rejected);
+	if (want_jobs) {
+		sv2_tool_log("done: %u job activations observed", miners[0].activations);
+	} else {
+		uint32_t acc = 0, rej = 0;
+		for (i = 0; i < nminers; i++) {
+			acc += miners[i].accepted;
+			rej += miners[i].rejected;
+		}
+		if (nminers > 1) {
+			for (i = 0; i < nminers; i++) sv2_tool_log("channel %08x (%s, %s): %u accepted, %u rejected", miners[i].channel_id, miners[i].extended ? "extended" : "standard", users[i], miners[i].accepted, miners[i].rejected);
+		}
+		sv2_tool_log("done: %u accepted, %u rejected", acc, rej);
+	}
 	close(conn.fd);
 	secp256k1_context_destroy(secp);
+	for (i = 0; i < nminers; i++) free(users[i]);
+	free(users);
+	free(miners);
 	return 0;
 }
