@@ -27,15 +27,25 @@ submodule.
   first start, mode 0600). Its public key is printed at startup in the
   base58 form the Bitaxe UI expects. Every thread holds its own static key
   and certificate, renewed at half of `certificate_validity_hours`.
-- **Channels.** One mining channel per connection. Extended channels get a
-  4-byte `extranonce_prefix` (the session id, exactly V1's extranonce1) and
-  8 rollable bytes, so the coinbase parts and the DATUM share submission
+- **Channels.** Up to `stratum_v2.max_channels_per_connection` (64)
+  mining channels per connection, extended or standard in any mix; a
+  proxy without channel aggregation opens one per miner. Each channel is a
+  miner of its own to DATUM: its own session id, which is its channel id
+  and its extranonce prefix, its own target and vardiff, job table, share
+  counts and user identity. Extended channels get a 4-byte
+  `extranonce_prefix` (the session id, exactly V1's extranonce1) and 8
+  rollable bytes, so the coinbase parts and the DATUM share submission
   path are byte-for-byte what V1 produces. Standard channels get the full
   12-byte extranonce fixed and the gateway computes the merkle root.
+  Shares, `UpdateChannel` and `CloseChannel` are routed by channel id;
+  closing a channel leaves the connection and its other channels alone.
+  [Several channels per connection](#several-channels-per-connection) has
+  the extranonce design and the limits.
 - **Jobs.** The V1 thread loop is mirrored: on a new block every channel
   receives the subsidy-only job as a future job followed by
   `SetNewPrevHash`; the full job follows when the coinbaser is ready;
-  routine updates are paced over the work update interval. A job whose
+  routine updates are paced over the work update interval, one channel at a
+  time where V1 paces one connection at a time. A job whose
   previous block hash or nbits differs from the channel's goes out with
   `SetNewPrevHash`, since SV2 carries both only there; nbits alone changes
   on testnet when the minimum-difficulty rule kicks in. The SV2 job id
@@ -49,8 +59,10 @@ submodule.
   submission. Vardiff is the V1 policy; a quick difficulty bump sends
   `SetTarget` plus a new job.
 - **Policy.** Difficulty, idle timeouts and fingerprinting reuse the
-  `stratum` (V1) settings. `stratum_v2` only adds the listener, thread
-  limits, the key file and certificate validity.
+  `stratum` (V1) settings, applied per channel; the fingerprint comes from
+  the connection's `SetupConnection` and holds for all its channels.
+  `stratum_v2` only adds the listener, thread and channel limits, the key
+  file and certificate validity.
 
 ## Configuration
 
@@ -61,16 +73,107 @@ submodule.
 	"max_clients_per_thread": 128,
 	"max_threads": 4,
 	"max_clients": 512,
+	"max_channels_per_connection": 64,
 	"authority_key_file": "datum_sv2_authority.key",
 	"certificate_validity_hours": 24
 }
 ```
 
-`listen_port` 0 disables the server. On a Bitaxe: protocol SV2, URL the
+`listen_port` 0 disables the server. `max_clients` bounds the open
+channels as well as the connections, since every channel is a miner;
+`max_channels_per_connection` can be 1 to 1024. On a Bitaxe: protocol SV2, URL the
 gateway's address, port 23335, channel type extended, authority key as
 printed by the gateway. `doc/BITAXE.md` at the repository root has the
 step-by-step guide, the API equivalent and the troubleshooting table;
 `doc/RUNNING.md` has the whole operator path from the node to the miners.
+
+## Several channels per connection
+
+**What has to hold.** DATUM's extranonce is 12 bytes: a 4-byte
+extranonce1, which V1 sets to the client's session id, and 8 bytes the
+miner rolls. The gateway sends the DATUM pool those 12 bytes with every
+share, and the pool rebuilds the coinbase as coinb1, the 12 bytes, coinb2,
+from the job data the gateway sent; it never sees a session id or a
+channel. The gateway's duplicate check compares all 12 bytes too. So the
+pool accepts any 12 bytes, and what matters is that no two miners on the
+gateway, V1 or SV2, ever get the same 4-byte prefix: two channels sharing
+one would hash the same coinbases, and their shares would be duplicates of
+each other.
+
+**The prefix.** Every channel gets a session id of its own, built the way
+V1's `get_new_session_id()` builds one, XORed with the same constant:
+
+| Bits | V1 | SV2 channel |
+|------|----|-------------|
+| 0 to 11 | client slot (below `MAX_CLIENTS_THREAD`, 4096) | client slot |
+| 12 to 21 | always 0 | the channel's slot on its connection, 0 to 1023 |
+| 22 to 31 | thread id (below `MAX_THREADS`, 64) | thread id + 512 |
+
+The session id is the channel id and, in V1's byte order, the 4-byte
+extranonce prefix, so routing a share is a table lookup by the slot bits
+followed by a full compare. No channel's id can equal a V1 session id (the
+thread bits differ) or another channel's (client, thread or channel slot
+differ). The construction refuses to compile if `MAX_CLIENTS_THREAD` ever
+grows past 12 bits.
+
+Why this and not something else:
+
+- Slot 0 gives exactly the id a connection always had. A one-channel
+  client, a Bitaxe, sees the channel id, prefix, jobs and coinbases it saw
+  before.
+- The miner keeps all 8 rollable bytes. Carving a channel index out of
+  them (a 5-byte prefix and 7 rollable) would make multi-channel
+  connections differ from one-channel ones, take room from tProxy's
+  per-miner index in aggregated mode, and give the rolling space a limit
+  that depends on how many channels a connection has.
+- Nothing changes in the DATUM protocol or for the pool: a different
+  prefix is just a different coinbase.
+
+Slots are handed out round robin, from the one after the last slot used,
+so a closed channel's id and prefix come back only after every other slot
+of the connection has been used, long after its work went stale. A
+standard channel's other 8 bytes are random, as before.
+
+**Limits.** `max_channels_per_connection` is at most 1024, the 10 slot
+bits. Every open channel counts against `stratum_v2.max_clients`, the
+server's miner count, next to the connection count the socket layer keeps
+under the same limit; a channel over it is refused with
+`channel-limit-reached`. `max_clients_per_thread` still counts
+connections, since the listener places connections, not channels, on
+threads, and all of a connection's channels live on its thread.
+
+**What else changed.**
+
+- Jobs for many channels can outgrow a connection's write buffer (about 50
+  KB, flushed between thread loop passes); a full round for 64 channels
+  with the default 755-byte coinbase is roughly 80 to 110 KB, depending on
+  the merkle path. A job that does not fit is not queued and the client is
+  not dropped: the channel is marked and gets whatever job is current on a
+  later pass, once the buffer has drained. Jobs leave 4 KB of the buffer
+  free for share replies, and when even that runs low (a proxy opening
+  dozens of channels in one burst) the gateway stops consuming the
+  connection's requests, which wait in its read buffer, and carries on
+  with them once its answers have been flushed, rather than drop a reply. The end-to-end test opens 200
+  channels in one burst to go through both.
+- `CloseChannel` closes that channel only. A connection that never opens
+  a channel is dropped after `idle_timeout_no_subscribe`, as before; one
+  whose channels have all closed is dropped after `idle_timeout_no_shares`
+  from the last close, like a subscribed V1 miner that sends nothing.
+- The V1 idle rules run per channel: a channel V1 would kick gets a
+  `CloseChannel` from the gateway, and a connection whose every channel
+  would be kicked is dropped, which for one channel is what V1 does.
+- `UpdateChannel` and shares for a channel the connection does not have
+  get `UpdateChannel.Error` / `SubmitShares.Error` with
+  `invalid-channel-id`, naming the channel id they were sent for.
+- Memory: a connection's first channel lives in its client slot as
+  before; further channels (about 13 KB each, mostly DATUM's per-job target
+  table) come from a pool of `max_clients` channels shared by the threads,
+  allocated at startup like the client slots, so nothing is allocated
+  while miners are served (6.6 MB with the defaults). Pool memory is reused
+  but never freed, because the API reads client data from its own threads
+  without locks, as it does for V1. The channel tables take `max_threads *
+  max_clients_per_thread * max_channels_per_connection` pointers, 256 KB
+  with the defaults.
 
 ## Testing
 
@@ -79,7 +182,12 @@ stand-in with regtest difficulty), the patched gateway and `sv2_miner_sim`.
 The miner opens an extended channel, receives the gateway's job, finds a
 difficulty-1 share (2^32 hashes, a few minutes on four cores with the SHA
 extensions), the gateway recognises it as a block, submits it, the fake node
-accepts it and the chain advances.
+accepts it and the chain advances. A second miner then opens three
+channels on one connection, extended and standard in turn, and mines a
+block on each, so every block moves the connection's other channels to the
+new tip; it closes one, checks that a share on it is refused with
+`invalid-channel-id`, and mines a block on a replacement opened on the same
+connection, which must get a channel id the connection has not had.
 
 `tests/datum_pooled_end_to_end.sh` runs the gateway pooled-only against
 `tests/fake_datum_pool.py`, a stand-in for OCEAN's side of the DATUM
@@ -89,8 +197,12 @@ rebuilds each share from the job data the gateway sends and checks the
 hash against the claimed difficulty and the coinbase against the payouts it
 handed out. The miner mines pool shares on a hard target, then blocks once
 the test lowers it, and must reach the tip its own block created. With
-`POOL_MIN_DIFF=131072` the test instead checks that the pool's minimum
-difficulty reaches the SV2 channel.
+`sv2_miner_sim` the miner has three channels on its connection, extended
+and standard, each with its own worker name: the pool must credit shares to
+every one of them, each worker's shares must carry one extranonce prefix
+that no other worker's do, and the JSON API must list the three channels.
+With `POOL_MIN_DIFF=131072` the test instead checks that the pool's minimum
+difficulty reaches every SV2 channel.
 
 `tests/datum_sri_interop.sh` is the SRI interoperability suite: SRI's
 protocol crates (through `interop/`'s `sri_peer`), the Mining Protocol
@@ -112,19 +224,20 @@ What OCEAN's integration plan names, run against this gateway (2026-10-23):
 | SRI piece | Result |
 |-----------|--------|
 | Protocol crates (`noise_sv2`, `codec_sv2`, `mining_sv2`, `common_messages_sv2` at d17d24b9) | Handshake with certificate check, `SetupConnection`, standard and extended channels, jobs, `SubmitShares.Success`, blocks submitted. A wrong authority key fails SRI's `step_2` with `InvalidCertificate`. |
-| interoperability-tests-sv2 scenarios, run by `sri_peer conformance` | 44 checks pass over 46 scenario IDs; 3 cannot be exercised (one channel per connection, and `REQUIRES_STANDARD_JOBS` accepted). C-SCE-1 failed before this branch: `SetupConnection.Error` now carries the unsupported flags. |
+| interoperability-tests-sv2 scenarios, run by `sri_peer conformance` | 46 checks pass over 46 scenario IDs, M-OSMCS-2 and M-OEMCS-2 (a second channel on the connection gets its own id) among them; C-SCE-3 cannot be exercised (`REQUIRES_STANDARD_JOBS` is accepted). C-SCE-1 failed before `SetupConnection.Error` carried the unsupported flags. |
 | Message generator (934ac1fc) | 6 of 6 scripted connections pass. |
 | Mining device (sv2-apps b2100d9a) | Standard channel with `REQUIRES_STANDARD_JOBS`, share accepted, block submitted. It opens no extended channels. |
 | Translator Proxy (sv2-apps b2100d9a), `aggregate_channels = true` (the plan's setup) | Works. V1 shares from several miners accepted through one extended channel; each found block submitted and accepted by the node. |
 | Translator Proxy, `downstream_extranonce2_size` 7 or more | Refused: the channel needs more than the gateway's 8 rollable bytes. |
-| Translator Proxy, `aggregate_channels = false` | One miner works; the second is refused, because the gateway serves one channel per connection. |
+| Translator Proxy, `aggregate_channels = false` | Works. Three V1 miners, three extended channels on tProxy's one upstream connection, each with its own channel id and extranonce prefix; blocks from two of them submitted and accepted by the node, nothing refused. |
 
 **Extranonce.** DATUM's extranonce is 12 bytes: the gateway's 4-byte prefix
 and 8 bytes the miner rolls. In aggregated mode tProxy asks for
 `downstream_extranonce2_size + 2` bytes, the 2 holding its index for each
-V1 miner; without aggregation it asks for `downstream_extranonce2_size`.
-So in aggregated mode `downstream_extranonce2_size` can be 2 to 6, and
-tProxy's default of 4 asks for 6. Each V1 miner then gets an 8-byte
+V1 miner; without aggregation it asks for `downstream_extranonce2_size`
+on each miner's channel. So in aggregated mode `downstream_extranonce2_size`
+can be 2 to 6, and tProxy's default of 4 asks for 6; without aggregation
+the gateway grants anything up to 8 (the suite runs 4). Each V1 miner then gets an 8-byte
 extranonce1 (the gateway's prefix, 2 bytes of zero padding, its 2-byte
 index) and rolls 4 bytes of extranonce2, and its coinbase is the one the
 gateway rebuilds.
@@ -148,22 +261,38 @@ With `downstream_extranonce2_size = 7`:
     tProxy  -> gateway  OpenExtendedMiningChannel(request_id 1, …, min_extranonce_size 9)
     gateway -> tProxy   OpenMiningChannel.Error(request_id 1, "extranonce-size-unsupported")
 
-With `aggregate_channels = false` and two miners, on the same connection:
+With `aggregate_channels = false` and three miners, all on the one
+connection, tProxy sending the three requests before the first answer:
 
     tProxy  -> gateway  OpenExtendedMiningChannel(request_id 1, "<user_identity>.miner1", min_extranonce_size 4)
-    gateway -> tProxy   OpenExtendedMiningChannel.Success(extranonce_size 8, extranonce_prefix 310cf00d)
     tProxy  -> gateway  OpenExtendedMiningChannel(request_id 2, "<user_identity>.miner2", min_extranonce_size 4)
-    gateway -> tProxy   OpenMiningChannel.Error(request_id 2, "channel-limit-reached")
+    tProxy  -> gateway  OpenExtendedMiningChannel(request_id 3, "<user_identity>.miner3", min_extranonce_size 4)
+    gateway -> tProxy   OpenExtendedMiningChannel.Success(request_id 1, channel_id 0x310cf00d,
+                                                          extranonce_size 8, extranonce_prefix 310cf00d)
+    gateway -> tProxy   NewExtendedMiningJob, SetNewPrevHash for channel 0x310cf00d
+    gateway -> tProxy   OpenExtendedMiningChannel.Success(request_id 2, channel_id 0x310ce00d, …, 310ce00d)
+    gateway -> tProxy   …  and request 3: channel 0x310cd00d, prefix 310cd00d
+    tProxy  -> V1 miner mining.notify; extranonce1 310ce00d00000000, extranonce2_size 4 (miner2)
+    tProxy  -> gateway  SubmitSharesExtended(channel_id 0x310ce00d, extranonce = 00000000 + the miner's 4 bytes)
+    gateway -> tProxy   SubmitShares.Success(channel_id 0x310ce00d)
 
-On either error tProxy falls back, finds no other upstream ("All upstreams
-failed after 3 retries each") and exits, disconnecting its V1 miners. The
-gateway logs a warning naming the tProxy setting to change.
+Each miner is a worker of its own, `<user_identity>.<its V1 username>`,
+which the gateway passes to the pool with `pool_pass_workers` or
+`pool_pass_full_users`. Past `stratum_v2.max_channels_per_connection`
+miners, or `stratum_v2.max_clients` channels on the server, the next
+channel is refused with `channel-limit-reached`.
+
+On a refused channel (that, or `extranonce-size-unsupported`) tProxy falls
+back, finds no other upstream ("All upstreams failed after 3 retries each")
+and exits, disconnecting its V1 miners. The gateway logs a warning naming
+the setting to change.
 
 **User identity.** In aggregated mode tProxy sends the part of its
 `user_identity` before the first `.` followed by `.translator-proxy`
 (identities starting with `sri/` pass unchanged). With a Bitcoin address as
 `user_identity`, the address is what the gateway pays or the pool credits,
-and all the V1 miners appear as one worker, `translator-proxy`.
+and all the V1 miners appear as one worker, `translator-proxy`. Without
+aggregation each V1 miner is its own worker, as above.
 
 **Below difficulty 1.** tProxy forwards every share that meets the network
 target as a block candidate, before it looks at the channel target. The
@@ -201,21 +330,25 @@ benchmark results.
 ## Dashboard and API
 
 The status page gets a "Stratum V2 Server Info" table with the listen
-status, the authority key miners must pin, thread and connection counts
-and the hashrate estimate. The clients and threads pages list SV2
-clients and threads with a `v2` prefix; kick and disconnect-all work for
+status, the authority key miners must pin, thread, connection and channel
+counts and the hashrate estimate. The clients page lists SV2 clients with
+a `v2` prefix, one row per open channel (the session id column tells a
+connection's channels apart); the threads page counts each channel as a
+subscription; kick and disconnect-all work for
 them through the same commands with a `v2` flag (JSON) or a `v` prefix on
-the form value. The JSON API gets three endpoints that mirror the V1 ones:
+the form value, and a kick drops the connection with all its channels.
+The JSON API gets three endpoints that mirror the V1 ones:
 `/v1/stratum_v2_server_info`, `/v1/stratum_v2_thread_stats` and
-`/v1/stratum_v2_client_list`, documented in the patched `doc/json_api.md`.
+`/v1/stratum_v2_client_list`, documented in the patched `doc/json_api.md`;
+the client list gives each connection its first channel's fields, as V1
+does, and a `channels` list with every open channel.
 `datum_gateway --test` runs the SV2 self-tests alongside upstream's.
 
 ## Not yet done
 
-- Group channels and `SetExtranoncePrefix` rotation.
-- More than one channel per connection. The SRI Translator Proxy needs it
-  for `aggregate_channels = false`; the gateway refuses the second channel
-  with `channel-limit-reached`.
+- Group channels and `SetExtranoncePrefix` rotation. A connection's
+  channels each get their own jobs; a group channel would let a proxy with
+  many extended channels receive one job for all of them.
 - Pre-staging the next height's empty job before the block arrives.
 - A real Bitaxe on the bench. The firmware's SV2 code itself has been run
   against the gateway and a real regtest node (`tests/bitaxe/`); what is
