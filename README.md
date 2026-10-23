@@ -108,13 +108,15 @@ mines pool shares, then blocks, and needs PyNaCl:
 
     tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim
 
-`tests/datum_sri_interop.sh` runs `sri_peer` against the gateway on both
-channel types, and `tests/datum_tproxy_interop.sh` puts the SRI Translator
-Proxy and several Stratum V1 CPU miners in front of it.
-`datum/README.md` has what they check and what they found:
+`tests/datum_sri_interop.sh` runs the SRI software against the gateway:
+SRI's protocol crates on both channel types, the interoperability-tests-sv2
+scenarios, the message generator, the mining device and the Translator
+Proxy with several Stratum V1 CPU miners. `tests/sri/build.sh` builds the
+SRI side at pinned revisions; `tests/sri/docker.sh` runs it all in Docker.
+`tests/sri/README.md` has what it checks and what it found:
 
-    tests/datum_sri_interop.sh build/datum/build/datum_gateway interop/target/release/sri_peer
-    tests/datum_tproxy_interop.sh build/datum/build/datum_gateway path/to/translator_sv2 path/to/cpuminer
+    tests/sri/build.sh build/sri
+    tests/datum_sri_interop.sh build/datum/build/datum_gateway
 
 ## Running it
 

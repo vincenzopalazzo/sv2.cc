@@ -336,12 +336,19 @@ POOL_MIN_DIFF=131072 tests/datum_pooled_end_to_end.sh build/datum/build/datum_ga
 It needs PyNaCl (`python3-nacl` on Debian and Ubuntu, `pip install pynacl`
 elsewhere).
 
-**The SRI tests**, for the reference implementation in front of the
-gateway. `tests/datum_sri_interop.sh` mines over SRI's own protocol crates
-on both channel types; `tests/datum_tproxy_interop.sh` puts the SRI
-Translator Proxy and several V1 CPU miners in front of it, with the
-settings above. `datum/README.md` lists what each checks and what they
-found.
+**The SRI suite**, for the reference implementation in front of the
+gateway. `tests/datum_sri_interop.sh` runs SRI's protocol crates, its
+conformance scenarios, message generator and mining device, and the SRI
+Translator Proxy with several V1 CPU miners, with the settings above:
+
+```sh
+tests/sri/build.sh build/sri
+tests/datum_sri_interop.sh build/datum/build/datum_gateway
+# or, on a Mac, all of it in Docker
+tests/sri/docker.sh
+```
+
+`tests/sri/README.md` lists what each suite checks and what they found.
 
 ## Checklist
 
