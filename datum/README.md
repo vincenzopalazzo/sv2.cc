@@ -91,6 +91,103 @@ the test lowers it, and must reach the tip its own block created. With
 `POOL_MIN_DIFF=131072` the test instead checks that the pool's minimum
 difficulty reaches the SV2 channel.
 
+`tests/datum_sri_interop.sh` puts the SRI reference crates in front of the
+gateway: `interop/`'s `sri_peer` (SRI at d17d24b9) runs the handshake
+against the gateway's authority key, opens an extended channel, mines a
+share on the gateway's job and expects `SubmitShares.Success`, then does
+the same on a standard channel. Both shares are blocks on the fake node,
+so the second channel also has to follow `SetNewPrevHash` to the tip the
+first one made. A third connection pins the wrong key and must fail the
+handshake.
+
+`tests/datum_tproxy_interop.sh` runs the SRI Translator Proxy (sv2-apps
+`translator_sv2`) between the gateway and several Stratum V1 CPU miners
+(cpuminer-opt or pooler's minerd), in aggregated mode. It checks the
+extranonce size tProxy asks for, that one channel carries every miner,
+that blocks from at least two different miners are accepted (each block is
+matched to a miner by the extranonce1 in its coinbase), that the gateway
+refused nothing tProxy forwarded, and where the extranonce limit lies.
+
+    cargo build --release --manifest-path interop/Cargo.toml
+    tests/datum_sri_interop.sh build/datum/build/datum_gateway interop/target/release/sri_peer
+    # tProxy from github.com/stratum-mining/sv2-apps: cargo build --release -p translator_sv2
+    tests/datum_tproxy_interop.sh build/datum/build/datum_gateway \
+        /path/to/sv2-apps/target/release/translator_sv2 /path/to/cpuminer
+
+Both search for difficulty-1 shares on every core: about half a minute per
+share for `sri_peer` and a few minutes in all for the tProxy test on a
+14-core Apple Silicon machine (in Docker).
+
+## SRI interoperability
+
+What OCEAN's integration plan names, run against this gateway (2026-10-23):
+
+| SRI piece | Result |
+|-----------|--------|
+| Reference crates (`noise_sv2`, `codec_sv2`, `mining_sv2`, `common_messages_sv2` at d17d24b9) | Handshake with certificate check, `SetupConnection`, standard and extended channels, jobs, `SubmitShares.Success`, blocks submitted. A wrong authority key fails SRI's `step_2` with `InvalidCertificate`. |
+| Translator Proxy, `aggregate_channels = true` (the plan's setup) | Works. V1 shares from several miners accepted through one extended channel; each found block submitted and accepted by the node. |
+| Translator Proxy, `downstream_extranonce2_size` 7 or more | Refused: the channel needs more than the gateway's 8 rollable bytes. |
+| Translator Proxy, `aggregate_channels = false` | One miner works; the second is refused, because the gateway serves one channel per connection. |
+
+**Extranonce.** DATUM's extranonce is 12 bytes: the gateway's 4-byte prefix
+and 8 bytes the miner rolls. In aggregated mode tProxy asks for
+`downstream_extranonce2_size + 2` bytes, the 2 holding its index for each
+V1 miner; without aggregation it asks for `downstream_extranonce2_size`.
+So in aggregated mode `downstream_extranonce2_size` can be 2 to 6, and
+tProxy's default of 4 asks for 6. Each V1 miner then gets an 8-byte
+extranonce1 (the gateway's prefix, 2 bytes of zero padding, its 2-byte
+index) and rolls 4 bytes of extranonce2, and its coinbase is the one the
+gateway rebuilds.
+
+The exchange with the default configuration:
+
+    tProxy  -> gateway  SetupConnection(mining, version 2..2, flags 0x4 REQUIRES_VERSION_ROLLING,
+                                        vendor "SRI", hardware "Translator Proxy")
+    gateway -> tProxy   SetupConnection.Success(used_version 2, flags 0)
+    tProxy  -> gateway  OpenExtendedMiningChannel(request_id 1, user_identity "bc1q….translator-proxy",
+                                                  nominal_hash_rate 5e7, min_extranonce_size 6)
+    gateway -> tProxy   OpenExtendedMiningChannel.Success(channel_id 0x310cf00d, target difficulty 1,
+                                                          extranonce_size 8, extranonce_prefix 310cf00d)
+    gateway -> tProxy   NewExtendedMiningJob (future job), SetNewPrevHash
+    tProxy  -> V1 miner mining.notify; extranonce1 310cf00d0000000N, extranonce2_size 4
+    tProxy  -> gateway  SubmitSharesExtended(extranonce = 0000000N + the miner's 4 bytes)
+    gateway -> tProxy   SubmitShares.Success
+
+With `downstream_extranonce2_size = 7`:
+
+    tProxy  -> gateway  OpenExtendedMiningChannel(request_id 1, …, min_extranonce_size 9)
+    gateway -> tProxy   OpenMiningChannel.Error(request_id 1, "extranonce-size-unsupported")
+
+With `aggregate_channels = false` and two miners, on the same connection:
+
+    tProxy  -> gateway  OpenExtendedMiningChannel(request_id 1, "<user_identity>.miner1", min_extranonce_size 4)
+    gateway -> tProxy   OpenExtendedMiningChannel.Success(extranonce_size 8, extranonce_prefix 310cf00d)
+    tProxy  -> gateway  OpenExtendedMiningChannel(request_id 2, "<user_identity>.miner2", min_extranonce_size 4)
+    gateway -> tProxy   OpenMiningChannel.Error(request_id 2, "channel-limit-reached")
+
+On either error tProxy falls back, finds no other upstream ("All upstreams
+failed after 3 retries each") and exits, disconnecting its V1 miners. The
+gateway logs a warning naming the tProxy setting to change.
+
+**User identity.** In aggregated mode tProxy sends the part of its
+`user_identity` before the first `.` followed by `.translator-proxy`
+(identities starting with `sri/` pass unchanged). With a Bitcoin address as
+`user_identity`, the address is what the gateway pays or the pool credits,
+and all the V1 miners appear as one worker, `translator-proxy`.
+
+**Below difficulty 1.** tProxy forwards every share that meets the network
+target as a block candidate, before it looks at the channel target. The
+gateway, like DATUM's V1 server, rejects any share whose hash does not
+start with 32 zero bits before it checks for a block. On a network whose
+target is easier than difficulty 1 (regtest, or a signet at its minimum)
+most of what tProxy forwards therefore comes back
+`SubmitShares.Error(difficulty-too-low)`: 93 of 98 shares in a one-minute
+regtest run with one CPU miner. Nothing is lost that the gateway's own V1
+port would have found, since its minimum share difficulty is 1, and on
+mainnet and testnet4, whose easiest target is difficulty 1, this does not
+happen. The tProxy test runs its fake node at nbits `1d00ffff` for that
+reason.
+
 ## Dashboard and API
 
 The status page gets a "Stratum V2 Server Info" table with the listen
@@ -106,6 +203,9 @@ the form value. The JSON API gets three endpoints that mirror the V1 ones:
 ## Not yet done
 
 - Group channels and `SetExtranoncePrefix` rotation.
+- More than one channel per connection. The SRI Translator Proxy needs it
+  for `aggregate_channels = false`; the gateway refuses the second channel
+  with `channel-limit-reached`.
 - Pre-staging the next height's empty job before the block arrives.
 - A real Bitaxe on the bench. The firmware's SV2 code itself has been run
   against the gateway and a real regtest node (`tests/bitaxe/`); what is
