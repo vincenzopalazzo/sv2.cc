@@ -2,6 +2,7 @@
 //
 //   sri_peer initiator <host:port> <authority|none> [standard]
 //   sri_peer responder <port>
+//   sri_peer conformance <host:port> <authority>
 //
 // The authority key is 64 hex characters or the base58check form that
 // sv2.cc's DATUM Gateway prints and SRI's roles take in their configs.
@@ -25,6 +26,8 @@ use mining_sv2::*;
 use noise_sv2::{Initiator, Responder, ELLSWIFT_ENCODING_SIZE, INITIATOR_EXPECTED_HANDSHAKE_MESSAGE_SIZE};
 use secp256k1::hashes::{sha256d, Hash};
 use sha2::digest::generic_array::GenericArray;
+
+mod conformance;
 
 const MSG_SETUP_CONNECTION: u8 = 0x00;
 const MSG_SETUP_CONNECTION_SUCCESS: u8 = 0x01;
@@ -424,7 +427,8 @@ impl Work {
 // SRI initiator against sv2_pool_sim or the DATUM Gateway
 /////////////////////////////////
 
-fn run_initiator(addr: &str, authority: &str, standard: bool) {
+// Noise NX as initiator, pinning the authority key unless it is "none"
+fn handshake(addr: &str, authority: &str) -> Link {
     let mut stream = TcpStream::connect(addr).expect("connect");
     let initiator = if authority == "none" {
         Initiator::without_pk().expect("initiator")
@@ -438,9 +442,12 @@ fn run_initiator(addr: &str, authority: &str, standard: bool) {
     stream.read_exact(&mut act2).expect("read act2");
     let transport = hs.step_2(act2).expect("step_2: handshake or certificate rejected");
     let (enc, dec) = transport.split();
-    println!("handshake complete (authenticated={})", authority != "none");
+    Link::new(stream, enc, dec)
+}
 
-    let mut link = Link::new(stream, enc, dec);
+fn run_initiator(addr: &str, authority: &str, standard: bool) {
+    let mut link = handshake(addr, authority);
+    println!("handshake complete (authenticated={})", authority != "none");
 
     let setup = SetupConnection {
         protocol: Protocol::MiningProtocol,
@@ -775,8 +782,13 @@ fn main() {
             let port: u16 = args.get(2).expect("port").parse().expect("port");
             run_responder(port);
         }
+        Some("conformance") => {
+            let addr = args.get(2).expect("host:port");
+            let authority = args.get(3).expect("authority");
+            std::process::exit(conformance::run(addr, authority));
+        }
         _ => {
-            eprintln!("usage: sri_peer initiator <host:port> <authority|none> [standard]\n       sri_peer responder <port>");
+            eprintln!("usage: sri_peer initiator <host:port> <authority|none> [standard]\n       sri_peer responder <port>\n       sri_peer conformance <host:port> <authority>");
             std::process::exit(2);
         }
     }
