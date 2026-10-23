@@ -9,7 +9,7 @@ against the SRI (Stratum V2 Reference Implementation) software in one run:
 | `conformance` | `sri_peer conformance` | The Mining Protocol Server scenarios of [interoperability-tests-sv2](https://github.com/stratum-mining/interoperability-tests-sv2), by scenario ID. |
 | `mg` | [stratum-message-generator](https://github.com/stratum-mining/stratum-message-generator) | Scripted connections checked frame by frame (`mg_tests.py`). |
 | `mining_device` | sv2-apps `mining_device`, SRI's CPU miner | A standard channel with `REQUIRES_STANDARD_JOBS` (the only kind it opens), a share, a block. |
-| `tproxy` | sv2-apps `translator_sv2`, the Translator Proxy | Several Stratum V1 CPU miners aggregated into one extended channel; blocks from at least two of them; how far `downstream_extranonce2_size` can go. |
+| `tproxy` | sv2-apps `translator_sv2`, the Translator Proxy | Several Stratum V1 CPU miners aggregated into one extended channel, then without aggregation, one extended channel each on tProxy's single upstream connection; in each mode blocks from at least two of them; how far `downstream_extranonce2_size` can go. |
 
 Each check prints one line, `PASS`, `FAIL`, `NOT EXERCISED` (a client cannot
 provoke what it needs, with the reason) or `INFO` (an outcome that is
@@ -48,8 +48,10 @@ Every share is at least difficulty 1, 2^32 hashes. sri_peer, the mining
 device and cpuminer-opt all hash with the CPU's SHA instructions; on a
 14-core Apple Silicon machine in Docker the whole run takes about 8
 minutes, most of it the Translator Proxy suite waiting for two different
-V1 miners to find a block. `MINERS`, `MINER_THREADS` and `TIMEOUT` tune that
-suite. `KEEP_WORKDIR=1` keeps each suite's logs.
+V1 miners to find a block, once per mode. `MINERS`, `MINER_THREADS`,
+`TIMEOUT` (per mode) and `MODES` (`aggregated non-aggregated`) tune that
+suite. `KEEP_WORKDIR=1` keeps each suite's logs (with `TMPDIR` on a mounted
+directory when it runs in Docker).
 
 ## Revisions
 
@@ -106,21 +108,34 @@ extended channel instead.
 
 ## Results against this repository's gateway
 
-2026-10-23, the patched gateway from `datum/build.sh`, Docker on Apple
-Silicon:
+2026-10-23, the patched gateway from `datum/build.sh` with several
+channels per connection, Docker on Apple Silicon:
 
 | Suite | PASS | FAIL | NOT EXERCISED | INFO |
 |-------|-----:|-----:|-----:|-----:|
 | peer | 4 | 0 | 0 | 0 |
-| conformance | 44 | 0 | 3 | 0 |
+| conformance | 46 | 0 | 1 | 0 |
 | mg | 6 | 0 | 0 | 0 |
 | mining_device | 5 | 0 | 0 | 0 |
-| tproxy | 6 | 0 | 0 | 1 |
+| tproxy | 10 | 0 | 0 | 1 |
 
-- **Not exercised:** M-OSMCS-2 and M-OEMCS-2, channel id uniqueness on one
-  connection: the gateway serves one channel per connection and refuses a
-  second with `channel-limit-reached`. C-SCE-3 needs a server that refuses
+- **Now passing:** M-OSMCS-2 and M-OEMCS-2, channel id uniqueness on one
+  connection: a second standard and a second extended channel each get
+  their own id (and prefix). The gateway used to serve one channel per
+  connection and refused the second with `channel-limit-reached`, which
+  left both not exercised.
+- **tProxy without aggregation:** three V1 miners, three channels on the
+  one connection (ids 0x310cf00d, 0x310ce00d, 0x310cd00d, each its own
+  extranonce prefix), blocks from two of them after 106 s, every forwarded
+  share accepted. Before, the second miner's channel was refused and tProxy
+  exited.
+- **Not exercised:** C-SCE-3 needs a server that refuses
   `REQUIRES_STANDARD_JOBS`, and the gateway accepts it.
+- **Test fix:** `peer/blocks` failed once in three full runs: the standard
+  peer opened its channel 12 ms after the extended peer's block, before the
+  gateway had seen the new tip, found a share in 0.4 s on the old one, and
+  the node refused that block. `peer.sh` now waits for the block and two
+  seconds before opening the second channel.
 - **INFO:** tProxy with `downstream_extranonce2_size 7` asks for 9 rollable
   bytes and the gateway refuses with `extranonce-size-unsupported`: DATUM's
   extranonce leaves 8. `datum/README.md` has the tProxy details.

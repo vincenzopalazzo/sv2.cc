@@ -28,6 +28,12 @@ run_peer() {
 
 echo "== extended channel"
 run_peer extended "$AUTH"
+# That share was a block.  The gateway takes a moment to see the new tip
+# (its template thread), and a standard channel opened before then gets
+# a job on the old one: a lucky quick share is then a block the node
+# refuses as not on its best chain.
+i=0; while [ "$(node_blocks)" -lt 1 ] && [ $i -lt 100 ]; do i=$((i + 1)); sleep 0.1; done
+sleep 2
 echo "== standard channel"
 run_peer standard "$AUTH" standard
 
