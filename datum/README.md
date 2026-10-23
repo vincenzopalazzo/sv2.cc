@@ -13,6 +13,7 @@ Noise to miners such as a Bitaxe.
 | `datum_sv2.c`, `datum_sv2.h` | The SV2 server, written as a DATUM socket app. Goes into `datum_gateway/src/` unchanged. |
 | `patches/0001-stratum-v2-server.patch` | The edits DATUM itself needs: a binary-mode receive callback and a per-app listen address in `datum_sockets`, `stratum_v2` config options, startup wiring in `datum_gateway.c`, the CMake source list, and the regenerated example config. |
 | `build.sh` | Copies the pinned submodule in `third_party/datum_gateway`, applies the patch, drops in the sv2 core from `src/` and builds. |
+| `patches-sri/0001-sri-protocol-backend.patch` | Only for `SV2_BACKEND=sri`: links the SRI protocol layer instead of `src/sv2_*.c` and libsecp256k1. |
 
 The submodule is never modified; `build.sh` works on a copy under
 `build/datum/`. To work on the patch, apply it inside the submodule, edit,
@@ -176,6 +177,24 @@ port would have found, since its minimum share difficulty is 1, and on
 mainnet and testnet4, whose easiest target is difficulty 1, this does not
 happen. The tProxy test runs its fake node at nbits `1d00ffff` for that
 reason.
+
+## The SRI protocol backend
+
+    SV2_BACKEND=sri datum/build.sh build/datum-sri
+
+builds the same gateway with its protocol layer (Noise, framing, message
+encoding) from the Stratum V2 Reference Implementation's Rust crates
+instead of `src/`. `sri-capi/` wraps the crates in a static library with a
+C header, and a shim implements sv2.cc's functions on top of it, so
+`datum_sv2.c` compiles unchanged; only the backend differs. The default
+build is not affected: without `SV2_BACKEND` the script produces the same
+binary as before. The SRI build needs cargo and, the first time, network
+access for the pinned crates; it does not need libsecp256k1. Both pass
+`--test`, `tests/datum_end_to_end.sh`, both modes of
+`tests/datum_pooled_end_to_end.sh` and `tests/bitaxe/run.sh`.
+[`doc/SRI_BACKEND.md`](../doc/SRI_BACKEND.md) has the API, the build on a
+host without root, the behaviour differences between the two gateways and
+benchmark results.
 
 ## Dashboard and API
 
