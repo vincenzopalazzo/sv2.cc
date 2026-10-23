@@ -425,8 +425,8 @@ pub unsafe extern "C" fn sv2_sri_noise_read_frame(
                 let mut piece = SliceBuf::new(&mut out[pos_out..pos_out + ct.len()], ct.len());
                 failed |= engine.decrypt(&mut piece).is_err();
             } else {
-                // the last chunk of a frame that fills `out` exactly has no
-                // room for its tag there
+                // a chunk ending less than a tag's length before the end of
+                // `out` has no room there for its tag
                 let mut piece = ct.to_vec();
                 failed |= engine.decrypt(&mut piece).is_err();
                 if !failed {
