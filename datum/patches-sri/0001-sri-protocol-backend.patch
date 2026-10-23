@@ -1,0 +1,67 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -39,12 +39,7 @@
+ 	src/datum_utils_tests.c
+ 	src/thirdparty_base58.c
+ 	src/thirdparty_segwit_addr.c
+-	src/sv2_codec.c
+-	src/sv2_crypto_sodium.c
+-	src/sv2_frame.c
+-	src/sv2_msg_common.c
+-	src/sv2_msg_mining.c
+-	src/sv2_noise.c
++	src/sv2_backend_sri.c
+ 	${CMAKE_CURRENT_BINARY_DIR}/web_resources.h
+ )
+ install(TARGETS datum_gateway DESTINATION bin)
+@@ -73,8 +68,8 @@
+ pkg_check_modules(MICROHTTPD REQUIRED libmicrohttpd)
+ endif()
+ pkg_check_modules(SODIUM REQUIRED libsodium)
+-# Stratum V2 needs ElligatorSwift, which arrived in libsecp256k1 0.4.0
+-pkg_check_modules(SECP256K1 REQUIRED libsecp256k1>=0.4.0)
++# Stratum V2 protocol layer from the SRI crates, built by sri-capi/build.sh
++pkg_check_modules(SV2_SRI REQUIRED sv2_sri)
+ find_package(Threads REQUIRED)
+ 
+ include(CheckFunctionExists)
+@@ -132,18 +127,20 @@
+ target_include_directories(datum_gateway
+ 	PRIVATE
+ 	$<BUILD_INTERFACE:${PROJECT_BINARY_DIR}>
++	# src/secp256k1.h stands in for libsecp256k1's header, see the file
++	${CMAKE_CURRENT_SOURCE_DIR}/src
+ 	${EPOLL_SHIM_INCLUDE_DIRS}
+ 	${CURL_INCLUDE_DIRS}
+ 	${JANSSON_INCLUDE_DIRS}
+ 	${SODIUM_INCLUDE_DIRS}
+-	${SECP256K1_INCLUDE_DIRS}
++	${SV2_SRI_INCLUDE_DIRS}
+ )
+ target_link_directories(datum_gateway
+ 	PUBLIC
+ 	${CURL_LIBRARY_DIRS}
+ 	${JANSSON_LIBRARY_DIRS}
+ 	${SODIUM_LIBRARY_DIRS}
+-	${SECP256K1_LIBRARY_DIRS}
++	${SV2_SRI_LIBRARY_DIRS}
+ )
+ target_link_libraries(datum_gateway
+ 	PUBLIC
+@@ -154,14 +151,14 @@
+ 	${CURL_LIBRARIES} ${CURL_LDFLAGS} ${CURL_LDFLAGS_OTHER}
+ 	${JANSSON_LIBRARIES} ${JANSSON_LDFLAGS} ${JANSSON_LDFLAGS_OTHER}
+ 	${SODIUM_LIBRARIES} ${SODIUM_LDFLAGS} ${SODIUM_LDFLAGS_OTHER}
+-	${SECP256K1_LIBRARIES} ${SECP256K1_LDFLAGS} ${SECP256K1_LDFLAGS_OTHER}
++	${SV2_SRI_LIBRARIES} ${SV2_SRI_LDFLAGS} ${SV2_SRI_LDFLAGS_OTHER}
+ )
+ target_compile_options(datum_gateway
+ 	PUBLIC
+ 	${CURL_CFLAGS} ${CURL_CFLAGS_OTHER}
+ 	${JANSSON_CFLAGS} ${JANSSON_CFLAGS_OTHER}
+ 	${SODIUM_CFLAGS} ${SODIUM_CFLAGS_OTHER}
+-	${SECP256K1_CFLAGS} ${SECP256K1_CFLAGS_OTHER}
++	${SV2_SRI_CFLAGS} ${SV2_SRI_CFLAGS_OTHER}
+ )
+ 
+ if(ENABLE_API)
