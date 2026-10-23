@@ -1,0 +1,650 @@
+/*
+ *
+ * sv2.cc
+ * Stratum V2 in C for DATUM Gateway and the Bitaxe
+ *
+ * ---
+ *
+ * Copyright (c) 2026 Vincenzo Palazzo and contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ */
+
+// sv2.cc's protocol layer and libsv2_sri (the SRI crates behind a C API)
+// linked side by side, so either can be checked against the other:
+//
+//   - every message encodes to the same bytes in both;
+//   - SRI decodes sv2.cc's bytes back to the same message, and rejects
+//     trailing and missing bytes as sv2.cc does;
+//   - authority keys print the same base58 text;
+//   - handshakes complete across implementations in both directions, and
+//     a responder signed by the wrong authority is refused by both;
+//   - frames go through both transports, including a payload larger than
+//     one Noise chunk and input that arrives a byte at a time.
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <sv2_sri.h>
+
+#include "sv2_msg_common.h"
+#include "sv2_msg_mining.h"
+#include "sv2_noise.h"
+
+static int failures = 0;
+
+#define CHECK(cond)                                                            \
+	do {                                                                       \
+		if (!(cond)) {                                                         \
+			fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #cond); \
+			failures++;                                                        \
+		}                                                                      \
+	} while (0)
+
+#define BUF 140000
+
+static unsigned char c_frame[BUF], s_frame[BUF], again[BUF];
+
+static Sv2SriBytes sb(T_SV2_BYTES b) {
+	Sv2SriBytes s;
+	s.data = b.data;
+	s.len = b.len;
+	return s;
+}
+
+static void fill(unsigned char *p, size_t n, unsigned seed) {
+	size_t i;
+	for (i = 0; i < n; i++) p[i] = (unsigned char)((i * 37u + seed * 11u) ^ (i >> 7));
+}
+
+// Compare the two frames and check that SRI decodes the payload and encodes
+// it back to the same bytes.  decode_reencode is given the payload and must
+// return the length of the frame it re-encoded into `again`.
+typedef int (*T_ROUNDTRIP)(unsigned char *payload, uint32_t len, unsigned char *out, uint32_t cap);
+
+static void same_frames(const char *what, int c_len, int s_len, T_ROUNDTRIP roundtrip) {
+	unsigned char payload[BUF];
+	uint32_t plen;
+	int r;
+
+	if (c_len < 0 || s_len < 0 || c_len != s_len || memcmp(c_frame, s_frame, (size_t)c_len) != 0) {
+		fprintf(stderr, "%s: sv2.cc %d bytes, SRI %d bytes, contents %s\n", what, c_len, s_len,
+		        (c_len == s_len && c_len > 0) ? "differ" : "-");
+		failures++;
+		return;
+	}
+	plen = (uint32_t)c_len - SV2_FRAME_HEADER_SIZE;
+	memcpy(payload, c_frame + SV2_FRAME_HEADER_SIZE, plen);
+	r = roundtrip(payload, plen, again, sizeof(again));
+	if (r != c_len || memcmp(again, c_frame, (size_t)c_len) != 0) {
+		fprintf(stderr, "%s: SRI decode and re-encode gave %d bytes, want %d\n", what, r, c_len);
+		failures++;
+	}
+	// one byte too many, one byte too few
+	payload[plen] = 0;
+	memcpy(payload, c_frame + SV2_FRAME_HEADER_SIZE, plen);
+	r = roundtrip(payload, plen + 1, again, sizeof(again));
+	if (r != SV2_SRI_ERR_TRAILING) {
+		fprintf(stderr, "%s: trailing byte gave %d\n", what, r);
+		failures++;
+	}
+	if (plen > 0) {
+		r = roundtrip(payload, plen - 1, again, sizeof(again));
+		if (r >= 0) {
+			fprintf(stderr, "%s: short payload accepted\n", what);
+			failures++;
+		}
+	}
+}
+
+/////////////////////////////////
+// Round trips through the SRI decoders
+/////////////////////////////////
+
+#define ROUNDTRIP(fn, type)                                                                     \
+	static int rt_##fn(unsigned char *payload, uint32_t len, unsigned char *out, uint32_t cap) { \
+		type m;                                                                                 \
+		int r = sv2_sri_##fn##_decode(payload, len, &m);                                        \
+		if (r != SV2_SRI_OK) return r;                                                          \
+		return sv2_sri_##fn##_encode(&m, out, cap);                                             \
+	}
+
+ROUNDTRIP(setup_connection, Sv2SriSetupConnection)
+ROUNDTRIP(setup_connection_success, Sv2SriSetupConnectionSuccess)
+ROUNDTRIP(setup_connection_error, Sv2SriSetupConnectionError)
+ROUNDTRIP(channel_endpoint_changed, Sv2SriChannelEndpointChanged)
+ROUNDTRIP(reconnect, Sv2SriReconnect)
+ROUNDTRIP(open_standard_mining_channel, Sv2SriOpenStandardMiningChannel)
+ROUNDTRIP(open_standard_mining_channel_success, Sv2SriOpenStandardMiningChannelSuccess)
+ROUNDTRIP(open_mining_channel_error, Sv2SriOpenMiningChannelError)
+ROUNDTRIP(open_extended_mining_channel, Sv2SriOpenExtendedMiningChannel)
+ROUNDTRIP(open_extended_mining_channel_success, Sv2SriOpenExtendedMiningChannelSuccess)
+ROUNDTRIP(new_mining_job, Sv2SriNewMiningJob)
+ROUNDTRIP(new_extended_mining_job, Sv2SriNewExtendedMiningJob)
+ROUNDTRIP(set_new_prev_hash, Sv2SriSetNewPrevHash)
+ROUNDTRIP(set_target, Sv2SriSetTarget)
+ROUNDTRIP(update_channel, Sv2SriUpdateChannel)
+ROUNDTRIP(update_channel_error, Sv2SriUpdateChannelError)
+ROUNDTRIP(close_channel, Sv2SriCloseChannel)
+ROUNDTRIP(set_extranonce_prefix, Sv2SriSetExtranoncePrefix)
+ROUNDTRIP(submit_shares_standard, Sv2SriSubmitSharesStandard)
+ROUNDTRIP(submit_shares_extended, Sv2SriSubmitSharesExtended)
+ROUNDTRIP(submit_shares_success, Sv2SriSubmitSharesSuccess)
+ROUNDTRIP(submit_shares_error, Sv2SriSubmitSharesError)
+ROUNDTRIP(set_group_channel, Sv2SriSetGroupChannel)
+
+static void check_common_messages(void) {
+	{
+		T_SV2_MSG_SETUP_CONNECTION c;
+		Sv2SriSetupConnection s;
+		memset(&c, 0, sizeof(c));
+		c.protocol = SV2_PROTOCOL_MINING;
+		c.min_version = 2;
+		c.max_version = 2;
+		c.flags = SV2_SETUP_FLAG_REQUIRES_VERSION_ROLLING;
+		c.endpoint_host = sv2_str("pool.example.org");
+		c.endpoint_port = 3336;
+		c.vendor = sv2_str("Bitaxe");
+		c.hardware_version = sv2_str("BM1370");
+		c.firmware = sv2_str("v2.9.0");
+		c.device_id = sv2_str("");
+		s.protocol = c.protocol;
+		s.min_version = c.min_version;
+		s.max_version = c.max_version;
+		s.flags = c.flags;
+		s.endpoint_host = sb(c.endpoint_host);
+		s.endpoint_port = c.endpoint_port;
+		s.vendor = sb(c.vendor);
+		s.hardware_version = sb(c.hardware_version);
+		s.firmware = sb(c.firmware);
+		s.device_id = sb(c.device_id);
+		same_frames("SetupConnection", sv2_msg_setup_connection_encode(c_frame, BUF, &c),
+		            sv2_sri_setup_connection_encode(&s, s_frame, BUF), rt_setup_connection);
+	}
+	{
+		T_SV2_MSG_SETUP_CONNECTION_SUCCESS c = {2, SV2_SETUP_SUCCESS_FLAG_REQUIRES_EXTENDED_CHANNELS};
+		Sv2SriSetupConnectionSuccess s = {2, SV2_SETUP_SUCCESS_FLAG_REQUIRES_EXTENDED_CHANNELS};
+		same_frames("SetupConnection.Success", sv2_msg_setup_connection_success_encode(c_frame, BUF, &c),
+		            sv2_sri_setup_connection_success_encode(&s, s_frame, BUF), rt_setup_connection_success);
+	}
+	{
+		T_SV2_MSG_SETUP_CONNECTION_ERROR c;
+		Sv2SriSetupConnectionError s;
+		c.flags = 6;
+		c.error_code = sv2_str(SV2_ERROR_UNSUPPORTED_FEATURE_FLAGS);
+		s.flags = c.flags;
+		s.error_code = sb(c.error_code);
+		same_frames("SetupConnection.Error", sv2_msg_setup_connection_error_encode(c_frame, BUF, &c),
+		            sv2_sri_setup_connection_error_encode(&s, s_frame, BUF), rt_setup_connection_error);
+	}
+	{
+		T_SV2_MSG_CHANNEL_ENDPOINT_CHANGED c = {77};
+		Sv2SriChannelEndpointChanged s = {77};
+		same_frames("ChannelEndpointChanged", sv2_msg_channel_endpoint_changed_encode(c_frame, BUF, &c),
+		            sv2_sri_channel_endpoint_changed_encode(&s, s_frame, BUF), rt_channel_endpoint_changed);
+	}
+	{
+		T_SV2_MSG_RECONNECT c;
+		Sv2SriReconnect s;
+		c.new_host = sv2_str("10.0.0.2");
+		c.new_port = 3337;
+		s.new_host = sb(c.new_host);
+		s.new_port = c.new_port;
+		same_frames("Reconnect", sv2_msg_reconnect_encode(c_frame, BUF, &c),
+		            sv2_sri_reconnect_encode(&s, s_frame, BUF), rt_reconnect);
+	}
+}
+
+static void check_channel_messages(void) {
+	unsigned char target[32], prefix[12], ids[12];
+	fill(target, 32, 1);
+	fill(prefix, sizeof(prefix), 2);
+	sv2_put_u32(ids, 1);
+	sv2_put_u32(ids + 4, 2);
+	sv2_put_u32(ids + 8, 0xfffffffe);
+	{
+		T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL c;
+		Sv2SriOpenStandardMiningChannel s;
+		c.request_id = 9;
+		c.user_identity = sv2_str("bc1qexampleworker.rig1");
+		c.nominal_hash_rate = 1.2e12f;
+		memcpy(c.max_target, target, 32);
+		s.request_id = c.request_id;
+		s.user_identity = sb(c.user_identity);
+		s.nominal_hash_rate = c.nominal_hash_rate;
+		memcpy(s.max_target, target, 32);
+		same_frames("OpenStandardMiningChannel", sv2_msg_open_standard_mining_channel_encode(c_frame, BUF, &c),
+		            sv2_sri_open_standard_mining_channel_encode(&s, s_frame, BUF), rt_open_standard_mining_channel);
+	}
+	{
+		T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS c;
+		Sv2SriOpenStandardMiningChannelSuccess s;
+		c.request_id = 9;
+		c.channel_id = 3;
+		memcpy(c.target, target, 32);
+		c.extranonce_prefix = sv2_bytes(prefix, 12);
+		c.group_channel_id = 0;
+		s.request_id = 9;
+		s.channel_id = 3;
+		memcpy(s.target, target, 32);
+		s.extranonce_prefix = sb(c.extranonce_prefix);
+		s.group_channel_id = 0;
+		same_frames("OpenStandardMiningChannel.Success", sv2_msg_open_standard_mining_channel_success_encode(c_frame, BUF, &c),
+		            sv2_sri_open_standard_mining_channel_success_encode(&s, s_frame, BUF), rt_open_standard_mining_channel_success);
+	}
+	{
+		T_SV2_MSG_OPEN_MINING_CHANNEL_ERROR c;
+		Sv2SriOpenMiningChannelError s;
+		c.request_id = 4;
+		c.error_code = sv2_str(SV2_ERROR_MAX_TARGET_OUT_OF_RANGE);
+		s.request_id = 4;
+		s.error_code = sb(c.error_code);
+		same_frames("OpenMiningChannel.Error", sv2_msg_open_mining_channel_error_encode(c_frame, BUF, &c),
+		            sv2_sri_open_mining_channel_error_encode(&s, s_frame, BUF), rt_open_mining_channel_error);
+	}
+	{
+		T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL c;
+		Sv2SriOpenExtendedMiningChannel s;
+		c.request_id = 10;
+		c.user_identity = sv2_str("tb1qexample.bitaxe");
+		c.nominal_hash_rate = 5.5e11f;
+		memcpy(c.max_target, target, 32);
+		c.min_extranonce_size = 8;
+		s.request_id = 10;
+		s.user_identity = sb(c.user_identity);
+		s.nominal_hash_rate = c.nominal_hash_rate;
+		memcpy(s.max_target, target, 32);
+		s.min_extranonce_size = 8;
+		same_frames("OpenExtendedMiningChannel", sv2_msg_open_extended_mining_channel_encode(c_frame, BUF, &c),
+		            sv2_sri_open_extended_mining_channel_encode(&s, s_frame, BUF), rt_open_extended_mining_channel);
+	}
+	{
+		T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS c;
+		Sv2SriOpenExtendedMiningChannelSuccess s;
+		c.request_id = 10;
+		c.channel_id = 5;
+		memcpy(c.target, target, 32);
+		c.extranonce_size = 8;
+		c.extranonce_prefix = sv2_bytes(prefix, 4);
+		c.group_channel_id = 1;
+		s.request_id = 10;
+		s.channel_id = 5;
+		memcpy(s.target, target, 32);
+		s.extranonce_size = 8;
+		s.extranonce_prefix = sb(c.extranonce_prefix);
+		s.group_channel_id = 1;
+		same_frames("OpenExtendedMiningChannel.Success", sv2_msg_open_extended_mining_channel_success_encode(c_frame, BUF, &c),
+		            sv2_sri_open_extended_mining_channel_success_encode(&s, s_frame, BUF), rt_open_extended_mining_channel_success);
+	}
+	{
+		T_SV2_MSG_UPDATE_CHANNEL c;
+		Sv2SriUpdateChannel s;
+		c.channel_id = 5;
+		c.nominal_hash_rate = 1e12f;
+		memcpy(c.maximum_target, target, 32);
+		s.channel_id = 5;
+		s.nominal_hash_rate = 1e12f;
+		memcpy(s.maximum_target, target, 32);
+		same_frames("UpdateChannel", sv2_msg_update_channel_encode(c_frame, BUF, &c),
+		            sv2_sri_update_channel_encode(&s, s_frame, BUF), rt_update_channel);
+	}
+	{
+		T_SV2_MSG_UPDATE_CHANNEL_ERROR c;
+		Sv2SriUpdateChannelError s;
+		c.channel_id = 5;
+		c.error_code = sv2_str(SV2_ERROR_INVALID_CHANNEL_ID);
+		s.channel_id = 5;
+		s.error_code = sb(c.error_code);
+		same_frames("UpdateChannel.Error", sv2_msg_update_channel_error_encode(c_frame, BUF, &c),
+		            sv2_sri_update_channel_error_encode(&s, s_frame, BUF), rt_update_channel_error);
+	}
+	{
+		T_SV2_MSG_CLOSE_CHANNEL c;
+		Sv2SriCloseChannel s;
+		c.channel_id = 5;
+		c.reason_code = sv2_str("shutting-down");
+		s.channel_id = 5;
+		s.reason_code = sb(c.reason_code);
+		same_frames("CloseChannel", sv2_msg_close_channel_encode(c_frame, BUF, &c),
+		            sv2_sri_close_channel_encode(&s, s_frame, BUF), rt_close_channel);
+	}
+	{
+		T_SV2_MSG_SET_EXTRANONCE_PREFIX c;
+		Sv2SriSetExtranoncePrefix s;
+		c.channel_id = 5;
+		c.extranonce_prefix = sv2_bytes(prefix, 6);
+		s.channel_id = 5;
+		s.extranonce_prefix = sb(c.extranonce_prefix);
+		same_frames("SetExtranoncePrefix", sv2_msg_set_extranonce_prefix_encode(c_frame, BUF, &c),
+		            sv2_sri_set_extranonce_prefix_encode(&s, s_frame, BUF), rt_set_extranonce_prefix);
+	}
+	{
+		T_SV2_MSG_SET_TARGET c;
+		Sv2SriSetTarget s;
+		c.channel_id = 5;
+		memcpy(c.maximum_target, target, 32);
+		s.channel_id = 5;
+		memcpy(s.maximum_target, target, 32);
+		same_frames("SetTarget", sv2_msg_set_target_encode(c_frame, BUF, &c),
+		            sv2_sri_set_target_encode(&s, s_frame, BUF), rt_set_target);
+	}
+	{
+		T_SV2_MSG_SET_GROUP_CHANNEL c;
+		Sv2SriSetGroupChannel s;
+		c.group_channel_id = 1;
+		c.channel_ids_count = 3;
+		c.channel_ids = sv2_bytes(ids, sizeof(ids));
+		s.group_channel_id = 1;
+		s.channel_ids_count = 3;
+		s.channel_ids = sb(c.channel_ids);
+		same_frames("SetGroupChannel", sv2_msg_set_group_channel_encode(c_frame, BUF, &c),
+		            sv2_sri_set_group_channel_encode(&s, s_frame, BUF), rt_set_group_channel);
+	}
+}
+
+static void check_job_and_share_messages(void) {
+	static unsigned char prefix[65535], suffix[65535], path[255 * 32];
+	unsigned char root[32], prev[32], extranonce[32];
+	int i;
+	fill(root, 32, 5);
+	fill(prev, 32, 6);
+	fill(extranonce, 32, 7);
+	fill(prefix, sizeof(prefix), 8);
+	fill(suffix, sizeof(suffix), 9);
+	fill(path, sizeof(path), 10);
+	for (i = 0; i < 2; i++) {
+		T_SV2_MSG_NEW_MINING_JOB c;
+		Sv2SriNewMiningJob s;
+		c.channel_id = 5;
+		c.job_id = 0x01020304;
+		c.has_min_ntime = i;
+		c.min_ntime = i ? 1760000000 : 0;
+		c.version = 0x20000000;
+		memcpy(c.merkle_root, root, 32);
+		s.channel_id = c.channel_id;
+		s.job_id = c.job_id;
+		s.has_min_ntime = c.has_min_ntime;
+		s.min_ntime = c.min_ntime;
+		s.version = c.version;
+		memcpy(s.merkle_root, root, 32);
+		same_frames(i ? "NewMiningJob (active)" : "NewMiningJob (future)", sv2_msg_new_mining_job_encode(c_frame, BUF, &c),
+		            sv2_sri_new_mining_job_encode(&s, s_frame, BUF), rt_new_mining_job);
+	}
+	{
+		// small, realistic, and both coinbase parts at their 64 KB maximum
+		// with a full merkle path (the payload spans three Noise chunks)
+		static const uint32_t prefix_len[] = {0, 2048, 65535};
+		static const uint32_t suffix_len[] = {0, 300, 65535};
+		static const uint8_t branches[] = {0, 12, 255};
+		for (i = 0; i < 3; i++) {
+			T_SV2_MSG_NEW_EXTENDED_MINING_JOB c;
+			Sv2SriNewExtendedMiningJob s;
+			char what[64];
+			c.channel_id = 5;
+			c.job_id = 7 + (uint32_t)i;
+			c.has_min_ntime = i != 1;
+			c.min_ntime = 1760000000;
+			c.version = 0x20000000;
+			c.version_rolling_allowed = i != 0;
+			c.merkle_path_count = branches[i];
+			c.merkle_path = sv2_bytes(path, (uint32_t)branches[i] * 32);
+			c.coinbase_tx_prefix = sv2_bytes(prefix, prefix_len[i]);
+			c.coinbase_tx_suffix = sv2_bytes(suffix, suffix_len[i]);
+			s.channel_id = c.channel_id;
+			s.job_id = c.job_id;
+			s.has_min_ntime = c.has_min_ntime;
+			s.min_ntime = c.min_ntime;
+			s.version = c.version;
+			s.version_rolling_allowed = c.version_rolling_allowed;
+			s.merkle_path_count = c.merkle_path_count;
+			s.merkle_path = sb(c.merkle_path);
+			s.coinbase_tx_prefix = sb(c.coinbase_tx_prefix);
+			s.coinbase_tx_suffix = sb(c.coinbase_tx_suffix);
+			snprintf(what, sizeof(what), "NewExtendedMiningJob (%u+%u bytes, %u branches)", prefix_len[i], suffix_len[i], branches[i]);
+			same_frames(what, sv2_msg_new_extended_mining_job_encode(c_frame, BUF, &c),
+			            sv2_sri_new_extended_mining_job_encode(&s, s_frame, BUF), rt_new_extended_mining_job);
+		}
+	}
+	{
+		T_SV2_MSG_SET_NEW_PREV_HASH c;
+		Sv2SriSetNewPrevHash s;
+		c.channel_id = 5;
+		c.job_id = 8;
+		memcpy(c.prev_hash, prev, 32);
+		c.min_ntime = 1760000001;
+		c.nbits = 0x1d00ffff;
+		s.channel_id = 5;
+		s.job_id = 8;
+		memcpy(s.prev_hash, prev, 32);
+		s.min_ntime = c.min_ntime;
+		s.nbits = c.nbits;
+		same_frames("SetNewPrevHash", sv2_msg_set_new_prev_hash_encode(c_frame, BUF, &c),
+		            sv2_sri_set_new_prev_hash_encode(&s, s_frame, BUF), rt_set_new_prev_hash);
+	}
+	{
+		T_SV2_MSG_SUBMIT_SHARES_STANDARD c = {5, 1, 8, 0xdeadbeef, 1760000002, 0x20000000};
+		Sv2SriSubmitSharesStandard s = {5, 1, 8, 0xdeadbeef, 1760000002, 0x20000000};
+		same_frames("SubmitSharesStandard", sv2_msg_submit_shares_standard_encode(c_frame, BUF, &c),
+		            sv2_sri_submit_shares_standard_encode(&s, s_frame, BUF), rt_submit_shares_standard);
+	}
+	for (i = 0; i < 2; i++) {
+		T_SV2_MSG_SUBMIT_SHARES_EXTENDED c;
+		Sv2SriSubmitSharesExtended s;
+		c.channel_id = 5;
+		c.sequence_number = 2;
+		c.job_id = 8;
+		c.nonce = 0x12345678;
+		c.ntime = 1760000003;
+		c.version = 0x20a00000;
+		c.extranonce = sv2_bytes(extranonce, i ? 32 : 8);
+		s.channel_id = c.channel_id;
+		s.sequence_number = c.sequence_number;
+		s.job_id = c.job_id;
+		s.nonce = c.nonce;
+		s.ntime = c.ntime;
+		s.version = c.version;
+		s.extranonce = sb(c.extranonce);
+		same_frames("SubmitSharesExtended", sv2_msg_submit_shares_extended_encode(c_frame, BUF, &c),
+		            sv2_sri_submit_shares_extended_encode(&s, s_frame, BUF), rt_submit_shares_extended);
+	}
+	{
+		T_SV2_MSG_SUBMIT_SHARES_SUCCESS c = {5, 2, 2, 0x0000000100000002ull};
+		Sv2SriSubmitSharesSuccess s = {5, 2, 2, 0x0000000100000002ull};
+		same_frames("SubmitShares.Success", sv2_msg_submit_shares_success_encode(c_frame, BUF, &c),
+		            sv2_sri_submit_shares_success_encode(&s, s_frame, BUF), rt_submit_shares_success);
+	}
+	{
+		T_SV2_MSG_SUBMIT_SHARES_ERROR c;
+		Sv2SriSubmitSharesError s;
+		c.channel_id = 5;
+		c.sequence_number = 3;
+		c.error_code = sv2_str(SV2_ERROR_STALE_SHARE);
+		s.channel_id = 5;
+		s.sequence_number = 3;
+		s.error_code = sb(c.error_code);
+		same_frames("SubmitShares.Error", sv2_msg_submit_shares_error_encode(c_frame, BUF, &c),
+		            sv2_sri_submit_shares_error_encode(&s, s_frame, BUF), rt_submit_shares_error);
+	}
+	for (i = 0; i < 256; i++) CHECK(sv2_msg_has_channel_bit((uint8_t)i) == sv2_sri_msg_has_channel_bit((uint8_t)i));
+}
+
+/////////////////////////////////
+// Keys, handshake and transport across implementations
+/////////////////////////////////
+
+static void check_keys(secp256k1_context *secp, T_SV2_NOISE_RESPONDER_KEYS *keys) {
+	char c_text[64], s_text[SV2_SRI_AUTHORITY_BASE58_MAX];
+	unsigned char pk[32];
+	CHECK(sv2_noise_authority_pk_to_base58(keys->authority_pk, c_text, sizeof(c_text)) > 0);
+	CHECK(sv2_sri_authority_pubkey_to_base58(keys->authority_pk, s_text, sizeof(s_text)) > 0);
+	CHECK(strcmp(c_text, s_text) == 0);
+	CHECK(sv2_sri_authority_pubkey_from_base58(c_text, pk) == SV2_SRI_OK && memcmp(pk, keys->authority_pk, 32) == 0);
+	CHECK(sv2_sri_authority_pubkey(keys->authority_sk, pk) == SV2_SRI_OK && memcmp(pk, keys->authority_pk, 32) == 0);
+	s_text[3] ^= 1;
+	CHECK(sv2_sri_authority_pubkey_from_base58(s_text, pk) != SV2_SRI_OK);
+	(void)secp;
+}
+
+// Send a frame of `payload_len` bytes from one side to the other.  The
+// receiver gets the wire bytes one at a time when `trickle` is set.
+static void transfer(T_SV2_NOISE *c_side, Sv2SriNoise *s_side, bool c_sends, uint32_t payload_len, bool trickle) {
+	static unsigned char frame[BUF], wire[BUF], out[BUF];
+	T_SV2_FRAME_HEADER h;
+	uint32_t frame_len = SV2_FRAME_HEADER_SIZE + payload_len, pos = 0, out_len = 0, used = 0;
+	int wire_len, r = SV2_NEED_MORE;
+
+	h.extension_type = 0;
+	h.msg_type = SV2_MSG_NEW_EXTENDED_MINING_JOB;
+	h.msg_length = payload_len;
+	CHECK(sv2_frame_header_write(frame, sizeof(frame), &h) == SV2_OK);
+	fill(frame + SV2_FRAME_HEADER_SIZE, payload_len, payload_len);
+
+	wire_len = c_sends ? sv2_noise_encrypt_frame(c_side, frame, frame_len, wire, sizeof(wire))
+	                   : sv2_sri_noise_encrypt_frame(s_side, frame, frame_len, wire, sizeof(wire));
+	CHECK(wire_len == (int)sv2_noise_encrypted_frame_size(frame_len));
+	CHECK(wire_len == (int)sv2_sri_noise_encrypted_frame_size(frame_len));
+	if (wire_len <= 0) return;
+
+	// out is exactly as large as the frame, so the last chunk has no room
+	// for its tag in place
+	while (pos < (uint32_t)wire_len) {
+		uint32_t avail = trickle ? 1 : (uint32_t)wire_len - pos;
+		static unsigned char pending[BUF];
+		static uint32_t pending_len;
+		if (pos == 0) pending_len = 0;
+		memcpy(pending + pending_len, wire + pos, avail);
+		pending_len += avail;
+		pos += avail;
+		r = c_sends ? sv2_sri_noise_read_frame(s_side, pending, pending_len, out, frame_len, &out_len, &used)
+		            : sv2_noise_read_frame(c_side, pending, pending_len, out, frame_len, &out_len, &used);
+		if (r < 0) break;
+		memmove(pending, pending + used, pending_len - used);
+		pending_len -= used;
+		if (r == SV2_OK) break;
+	}
+	CHECK(r == SV2_OK);
+	CHECK(pos == (uint32_t)wire_len);
+	CHECK(out_len == frame_len && memcmp(out, frame, frame_len) == 0);
+}
+
+static void check_noise(secp256k1_context *secp, T_SV2_NOISE_RESPONDER_KEYS *keys) {
+	static const uint32_t sizes[] = {0, 40, 65519 - 6, 65519, 65520, 131038, 131039, 140000 - 200};
+	unsigned char act1[SV2_NOISE_ACT1_SIZE], act2[SV2_NOISE_ACT2_SIZE], wrong_pk[32];
+	uint32_t now = (uint32_t)time(NULL);
+	T_SV2_NOISE c;
+	Sv2SriNoise *s;
+	size_t i;
+
+	memcpy(wrong_pk, keys->authority_pk, 32);
+	wrong_pk[31] ^= 1;
+	// a valid x-only key that is not the authority's
+	{
+		T_SV2_NOISE_RESPONDER_KEYS other;
+		CHECK(sv2_noise_responder_keys_init(&other, secp, NULL, 3600, now) == SV2_OK);
+		memcpy(wrong_pk, other.authority_pk, 32);
+	}
+
+	// sv2.cc initiator, SRI responder
+	memset(&c, 0, sizeof(c));
+	CHECK(sv2_noise_init_initiator(&c, secp, keys->authority_pk) == SV2_OK);
+	s = sv2_sri_noise_responder_new(keys->authority_pk, keys->authority_sk, 3600);
+	CHECK(s != NULL);
+	CHECK(sv2_noise_initiator_act1(&c, act1) == SV2_OK);
+	CHECK(sv2_sri_noise_responder_step1(s, act1, now, act2) == SV2_SRI_OK);
+	CHECK(sv2_noise_initiator_act2(&c, act2, now) == SV2_OK);
+	CHECK(c.cert.authenticated);
+	CHECK(c.cert.valid_from == now && c.cert.not_valid_after == now + 3600);
+	for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+		transfer(&c, s, true, sizes[i], false);
+		transfer(&c, s, false, sizes[i], false);
+	}
+	transfer(&c, s, true, 70000, true);
+	transfer(&c, s, false, 70000, true);
+	sv2_noise_clear(&c);
+	sv2_sri_noise_free(s);
+
+	// SRI initiator, sv2.cc responder
+	memset(&c, 0, sizeof(c));
+	CHECK(sv2_noise_init_responder(&c, secp, keys) == SV2_OK);
+	s = sv2_sri_noise_initiator_new(keys->authority_pk);
+	CHECK(s != NULL);
+	CHECK(sv2_sri_noise_initiator_step0(s, act1) == SV2_SRI_OK);
+	CHECK(sv2_noise_responder_act2(&c, act1, act2, now) == SV2_OK);
+	CHECK(sv2_sri_noise_initiator_step2(s, act2, now) == SV2_SRI_OK);
+	CHECK(sv2_sri_noise_is_authenticated(s));
+	for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+		transfer(&c, s, true, sizes[i], false);
+		transfer(&c, s, false, sizes[i], false);
+	}
+	sv2_noise_clear(&c);
+	sv2_sri_noise_free(s);
+
+	// the wrong authority key is refused both ways
+	memset(&c, 0, sizeof(c));
+	CHECK(sv2_noise_init_initiator(&c, secp, wrong_pk) == SV2_OK);
+	s = sv2_sri_noise_responder_new(keys->authority_pk, keys->authority_sk, 3600);
+	CHECK(sv2_noise_initiator_act1(&c, act1) == SV2_OK);
+	CHECK(sv2_sri_noise_responder_step1(s, act1, now, act2) == SV2_SRI_OK);
+	CHECK(sv2_noise_initiator_act2(&c, act2, now) == SV2_ERR_CERT);
+	sv2_noise_clear(&c);
+	sv2_sri_noise_free(s);
+
+	memset(&c, 0, sizeof(c));
+	CHECK(sv2_noise_init_responder(&c, secp, keys) == SV2_OK);
+	s = sv2_sri_noise_initiator_new(wrong_pk);
+	CHECK(sv2_sri_noise_initiator_step0(s, act1) == SV2_SRI_OK);
+	CHECK(sv2_noise_responder_act2(&c, act1, act2, now) == SV2_OK);
+	CHECK(sv2_sri_noise_initiator_step2(s, act2, now) == SV2_SRI_ERR_CERT);
+	CHECK(!sv2_sri_noise_is_transport(s));
+	sv2_noise_clear(&c);
+	sv2_sri_noise_free(s);
+
+	// an expired certificate is refused by SRI's initiator too
+	memset(&c, 0, sizeof(c));
+	CHECK(sv2_noise_init_responder(&c, secp, keys) == SV2_OK);
+	s = sv2_sri_noise_initiator_new(keys->authority_pk);
+	CHECK(sv2_sri_noise_initiator_step0(s, act1) == SV2_SRI_OK);
+	CHECK(sv2_noise_responder_act2(&c, act1, act2, now) == SV2_OK);
+	CHECK(sv2_sri_noise_initiator_step2(s, act2, now + 7200) == SV2_SRI_ERR_CERT);
+	sv2_noise_clear(&c);
+	sv2_sri_noise_free(s);
+
+	// a responder key pair that does not match is refused
+	CHECK(sv2_sri_noise_responder_new(wrong_pk, keys->authority_sk, 3600) == NULL);
+}
+
+int main(void) {
+	secp256k1_context *secp;
+	T_SV2_NOISE_RESPONDER_KEYS keys;
+
+	if (sv2_crypto_init() != SV2_OK) return 1;
+	secp = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+	if (sv2_noise_responder_keys_init(&keys, secp, NULL, 3600, (uint32_t)time(NULL)) != SV2_OK) return 1;
+
+	check_common_messages();
+	check_channel_messages();
+	check_job_and_share_messages();
+	check_keys(secp, &keys);
+	check_noise(secp, &keys);
+
+	secp256k1_context_destroy(secp);
+	if (failures) {
+		fprintf(stderr, "sri_backend_check: %d failure(s)\n", failures);
+		return 1;
+	}
+	printf("sri_backend_check: sv2.cc and SRI agree\n");
+	return 0;
+}
