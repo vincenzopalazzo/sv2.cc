@@ -511,7 +511,7 @@ class Session:
         entry = {"verdict": "accepted", "job": job_idx, "coinbase_id": cb_id, "user": user,
                  "diff": share_diff, "block": is_block, "subsidy_only": subsidy_only, "quickdiff": quickdiff,
                  "height": job["height"], "payouts": len(others), "hash": h[::-1].hex(),
-                 "prevhash": job["prevhash"][::-1].hex()}
+                 "prevhash": job["prevhash"][::-1].hex(), "extranonce1": bytes(extranonce[:4]).hex()}
         with self.pool.lock:
             st = self.pool.state
             st["shares_accepted"] += 1

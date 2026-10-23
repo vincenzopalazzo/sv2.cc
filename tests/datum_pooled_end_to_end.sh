@@ -13,6 +13,12 @@
 # coinbase payouts, so a share only counts if the SV2 path produced exactly
 # the work DATUM expects.
 #
+# A miner that takes --channels (sv2_miner_sim does) opens CHANNELS (3)
+# channels on its one connection, extended and standard in turn, each with
+# its own worker name, the way a proxy without channel aggregation brings
+# its miners: every channel needs pool shares of its own, credited to its
+# worker and built on its own extranonce prefix.
+#
 # The chain starts at a hard target, so the first SHARES shares are pool
 # shares only.  The test then makes the target easy, and the following
 # shares are blocks: the gateway submits each to the node and to the pool,
@@ -23,8 +29,9 @@
 #   tests/datum_pooled_end_to_end.sh <datum_gateway> <miner> [shares] [blocks]
 #
 # <miner> is build/sv2_miner_sim or build/bitaxe/bitaxe_host (ESP-Miner's SV2
-# client code); both take the same flags.  MINER_ARGS adds flags, for example
-# MINER_ARGS="--threads 8".  Every share is a difficulty-1 share, 2^32
+# client code); both take the same flags, except that bitaxe_host has one
+# channel only.  MINER_ARGS adds flags, for example MINER_ARGS="--threads 8";
+# CHANNELS=1 keeps sv2_miner_sim to one channel.  Every share is a difficulty-1 share, 2^32
 # hashes; use a release build.  KEEP_WORKDIR=1 keeps the logs.
 #
 # POOL_MIN_DIFF=131072 (what OCEAN sends today) checks the pool minimum
@@ -53,6 +60,16 @@ V2=$((BASE + 2))
 API=$((BASE + 3))
 POOL=$((BASE + 4))
 USER=bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.pooled
+if "$MINER" --help 2>&1 | grep -q -- --channels; then CHANNELS=${CHANNELS:-3}; else CHANNELS=1; fi
+# the worker names the pool must credit: one per channel
+if [ "$CHANNELS" -gt 1 ]; then
+	CHANNEL_ARGS="--channels $CHANNELS --mixed"
+	USERS=$(i=1; while [ $i -le "$CHANNELS" ]; do printf '"%s.%d",' "$USER" $i; i=$((i + 1)); done)
+else
+	CHANNEL_ARGS=""
+	USERS="\"$USER\","
+fi
+USERS="[${USERS%,}]"
 # about one difficulty-1 share in 65536 is a block at this target
 HARD_NBITS=1b00ffff
 EASY_NBITS=207fffff
@@ -91,17 +108,21 @@ grep -q "DATUM Server MOTD" "$W/datum.log" || { echo "gateway did not complete t
 AUTH=$(sed -n 's/.*authority public key: //p' "$W/datum.log" | head -1)
 echo "pool up, gateway up and configured by the pool, SV2 authority $AUTH"
 
-"$MINER" --port $V2 --authority "$AUTH" --user "$USER" --shares 1000000 ${MINER_ARGS:-} > "$W/miner.log" 2>&1 &
+"$MINER" --port $V2 --authority "$AUTH" --user "$USER" --shares 1000000 $CHANNEL_ARGS ${MINER_ARGS:-} > "$W/miner.log" 2>&1 &
 MINER_PID=$!
 
 if [ "$POOL_MIN_DIFF" -gt 1 ]; then
 	wait_for "$W/datum.log" "SV2 extended channel .* opened" 300
+	[ "$CHANNELS" -le 1 ] || wait_for "$W/miner.log" "channels open on one connection" 300
 	sleep 1
-	VDIFF=$(curl -s --digest --user admin:secret123 "http://127.0.0.1:$API/v1/stratum_v2_client_list" \
-		| python3 -c 'import json,sys; print(min(v["vdiff"] for cs in json.load(sys.stdin).values() for v in cs.values()))')
+	# the lowest difficulty of every channel, not only each connection's first
+	VDIFF=$(curl -s --digest --user admin:secret123 "http://127.0.0.1:$API/v1/stratum_v2_client_list" | python3 -c '
+import json, sys
+conns = [v for cs in json.load(sys.stdin).values() for v in cs.values()]
+print(min([v["vdiff"] for v in conns] + [c["vdiff"] for v in conns for c in v.get("channels", [])]))')
 	grep -E "DATUM Pool Min Diff|SV2 extended channel" "$W/datum.log" | sed 's/^/  gateway | /'
 	[ "$VDIFF" -ge "$POOL_MIN_DIFF" ] || { echo "FAIL: SV2 channel at difficulty $VDIFF, below the pool minimum $POOL_MIN_DIFF"; exit 1; }
-	echo "datum pooled end-to-end: the pool minimum $POOL_MIN_DIFF reached the SV2 channel (difficulty $VDIFF)"
+	echo "datum pooled end-to-end: the pool minimum $POOL_MIN_DIFF reached every SV2 channel ($CHANNELS on the connection, lowest difficulty $VDIFF)"
 	exit 0
 fi
 
@@ -115,9 +136,19 @@ until_pool() { # python condition on the pool state s, what it waits for
 ACCEPTED='[x for x in s["shares"] if x["verdict"] == "accepted"]'
 BLOCKED='[x for x in s["shares"] if x["verdict"] == "accepted" and x["block"]]'
 
-# pool shares on the hard target first
-until_pool "s['shares_accepted'] >= $SHARES" "$SHARES pool shares"
-echo "pool accepted $SHARES shares; lowering the target so the next shares are blocks"
+# pool shares on the hard target first, from every channel
+until_pool "s['shares_accepted'] >= $SHARES and all(s['users'].get(u, 0) >= 1 for u in $USERS)" "$SHARES pool shares and one from every channel"
+if [ "$CHANNELS" -gt 1 ]; then
+	# the API lists every channel of the connection
+	CL=$(curl -s --digest --user admin:secret123 "http://127.0.0.1:$API/v1/stratum_v2_client_list" | python3 -c '
+import json, sys
+conns = [v for cs in json.load(sys.stdin).values() for v in cs.values()]
+print(" ".join(str(v.get("channel_count", 0)) for v in conns), sorted(c["auth_username"] for v in conns for c in v.get("channels", [])) == sorted('"$USERS"'))')
+	TOTAL=$(curl -s "http://127.0.0.1:$API/v1/stratum_v2_server_info" | python3 -c 'import json,sys; s=json.load(sys.stdin); print(s["totalConnections"], s["totalChannels"])')
+	[ "$CL" = "$CHANNELS True" ] && [ "$TOTAL" = "1 $CHANNELS" ] || { echo "FAIL: the API shows channels '$CL' and connections/channels '$TOTAL' for $CHANNELS channels on one connection"; exit 1; }
+	echo "the API lists $CHANNELS channels on one connection, one per worker"
+fi
+echo "pool accepted $(pool_state 's["shares_accepted"]') shares; lowering the target so the next shares are blocks"
 curl -s -o /dev/null --data-binary "{\"method\":\"setnbits\",\"params\":[\"$EASY_NBITS\"],\"id\":1}" "http://127.0.0.1:$RPC/"
 curl -s -o /dev/null "http://127.0.0.1:$API/NOTIFY"
 
@@ -147,10 +178,14 @@ NBLK=$(python3 -c "import json; print(len(json.load(open('$W/node.json'))['block
 ! grep -qiE "share rejected|rejected share|SubmitSharesError" "$W/miner.log" || fail "the gateway rejected shares from the miner"
 [ "$PBLK" -ge "$BLOCKS" ] || fail "pool saw $PBLK blocks, expected at least $BLOCKS"
 [ "$NBLK" -eq "$PBLK" ] || fail "node accepted $NBLK blocks but the pool was told of $PBLK"
-[ "$(pool_state 's["users"].get("'$USER'", 0)')" -eq "$ACC" ] || fail "pool did not credit every share to $USER: $(pool_state 's["users"]')"
+[ "$(pool_state 'sorted(s["users"]) == sorted('"$USERS"') and sum(s["users"].values())')" = "$ACC" ] || fail "pool did not credit every share to $USERS: $(pool_state 's["users"]')"
+# each channel's work carries its own extranonce prefix, which no other
+# channel's shares do
+PREFIXES=$(pool_state '" ".join(sorted(set(x["user"] + "=" + x["extranonce1"] for x in '"$ACCEPTED"')))')
+[ "$(pool_state 'len(set(x["user"] for x in '"$ACCEPTED"')) == len(set(x["extranonce1"] for x in '"$ACCEPTED"')) == len(set((x["user"], x["extranonce1"]) for x in '"$ACCEPTED"'))')" = True ] || fail "extranonce prefixes and channels do not match one to one: $PREFIXES"
 [ "$(pool_state 'sum(1 for x in s["shares"] if x["verdict"] == "accepted" and x["payouts"] > 0)')" -ge 1 ] || fail "no share carried the pool's coinbaser payouts"
 [ "$(pool_state 's["jobs_validated"]')" -ge 1 ] || fail "the pool validated no template"
 [ "$(pool_state 's["validation_failures"]')" -eq 0 ] || fail "a template did not match its job"
 GW_ACC=$(curl -s "http://127.0.0.1:$API/v1/decentralized_client_stats" | python3 -c 'import json,sys; print(json.load(sys.stdin)["acceptedShares"])')
 [ "$GW_ACC" -eq "$ACC" ] || fail "gateway counts $GW_ACC pool-accepted shares, the pool accepted $ACC"
-echo "datum pooled end-to-end: $ACC SV2 shares accepted by the DATUM pool ($PBLK blocks, coinbase types $(pool_state 's["coinbase_ids"]')), $(pool_state 's["jobs_validated"]') templates validated"
+echo "datum pooled end-to-end: $ACC SV2 shares accepted by the DATUM pool ($PBLK blocks, coinbase types $(pool_state 's["coinbase_ids"]')), $(pool_state 's["jobs_validated"]') templates validated, $CHANNELS channel(s) on one connection: $(pool_state 's["users"]')"

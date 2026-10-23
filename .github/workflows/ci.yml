@@ -63,7 +63,9 @@ jobs:
 
   datum:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # every share is 2^32 hashes, and the end-to-end and pooled tests mine
+    # one on each of several channels as well
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -88,11 +90,11 @@ jobs:
         run: PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig datum/build.sh
       - name: Gateway self-tests
         run: build/datum/build/datum_gateway --test
-      - name: Mine a block through DATUM over SV2
+      - name: Mine blocks through DATUM over SV2, one channel and several on one connection
         run: tests/datum_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim 1
-      - name: Pool minimum difficulty reaches the SV2 channel
+      - name: Pool minimum difficulty reaches every SV2 channel
         run: POOL_MIN_DIFF=131072 tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim
-      - name: Mine pool shares and blocks over SV2 through a DATUM pool
+      - name: Mine pool shares and blocks over SV2 through a DATUM pool, three channels on one connection
         run: tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim 2 1
 
   datum-sri:
