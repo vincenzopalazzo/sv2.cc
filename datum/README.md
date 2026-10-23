@@ -91,32 +91,18 @@ the test lowers it, and must reach the tip its own block created. With
 `POOL_MIN_DIFF=131072` the test instead checks that the pool's minimum
 difficulty reaches the SV2 channel.
 
-`tests/datum_sri_interop.sh` puts the SRI reference crates in front of the
-gateway: `interop/`'s `sri_peer` (SRI at d17d24b9) runs the handshake
-against the gateway's authority key, opens an extended channel, mines a
-share on the gateway's job and expects `SubmitShares.Success`, then does
-the same on a standard channel. Both shares are blocks on the fake node,
-so the second channel also has to follow `SetNewPrevHash` to the tip the
-first one made. A third connection pins the wrong key and must fail the
-handshake.
+`tests/datum_sri_interop.sh` is the SRI interoperability suite: SRI's
+protocol crates (through `interop/`'s `sri_peer`), the Mining Protocol
+Server scenarios of interoperability-tests-sv2, SRI's message generator,
+SRI's CPU mining device and the SRI Translator Proxy with several Stratum
+V1 CPU miners, each against its own gateway instance. It takes the gateway
+binary as its argument and relies only on its configuration, so it runs
+unchanged against another build. `tests/sri/README.md` describes the
+suites, the pinned SRI revisions and how to run it, natively, in Docker
+(`tests/sri/docker.sh`) or in CI:
 
-`tests/datum_tproxy_interop.sh` runs the SRI Translator Proxy (sv2-apps
-`translator_sv2`) between the gateway and several Stratum V1 CPU miners
-(cpuminer-opt or pooler's minerd), in aggregated mode. It checks the
-extranonce size tProxy asks for, that one channel carries every miner,
-that blocks from at least two different miners are accepted (each block is
-matched to a miner by the extranonce1 in its coinbase), that the gateway
-refused nothing tProxy forwarded, and where the extranonce limit lies.
-
-    cargo build --release --manifest-path interop/Cargo.toml
-    tests/datum_sri_interop.sh build/datum/build/datum_gateway interop/target/release/sri_peer
-    # tProxy from github.com/stratum-mining/sv2-apps: cargo build --release -p translator_sv2
-    tests/datum_tproxy_interop.sh build/datum/build/datum_gateway \
-        /path/to/sv2-apps/target/release/translator_sv2 /path/to/cpuminer
-
-Both search for difficulty-1 shares on every core: about half a minute per
-share for `sri_peer` and a few minutes in all for the tProxy test on a
-14-core Apple Silicon machine (in Docker).
+    tests/sri/build.sh build/sri
+    tests/datum_sri_interop.sh build/datum/build/datum_gateway
 
 ## SRI interoperability
 
@@ -124,8 +110,11 @@ What OCEAN's integration plan names, run against this gateway (2026-10-23):
 
 | SRI piece | Result |
 |-----------|--------|
-| Reference crates (`noise_sv2`, `codec_sv2`, `mining_sv2`, `common_messages_sv2` at d17d24b9) | Handshake with certificate check, `SetupConnection`, standard and extended channels, jobs, `SubmitShares.Success`, blocks submitted. A wrong authority key fails SRI's `step_2` with `InvalidCertificate`. |
-| Translator Proxy, `aggregate_channels = true` (the plan's setup) | Works. V1 shares from several miners accepted through one extended channel; each found block submitted and accepted by the node. |
+| Protocol crates (`noise_sv2`, `codec_sv2`, `mining_sv2`, `common_messages_sv2` at d17d24b9) | Handshake with certificate check, `SetupConnection`, standard and extended channels, jobs, `SubmitShares.Success`, blocks submitted. A wrong authority key fails SRI's `step_2` with `InvalidCertificate`. |
+| interoperability-tests-sv2 scenarios, run by `sri_peer conformance` | 44 checks pass over 46 scenario IDs; 3 cannot be exercised (one channel per connection, and `REQUIRES_STANDARD_JOBS` accepted). C-SCE-1 failed before this branch: `SetupConnection.Error` now carries the unsupported flags. |
+| Message generator (934ac1fc) | 6 of 6 scripted connections pass. |
+| Mining device (sv2-apps b2100d9a) | Standard channel with `REQUIRES_STANDARD_JOBS`, share accepted, block submitted. It opens no extended channels. |
+| Translator Proxy (sv2-apps b2100d9a), `aggregate_channels = true` (the plan's setup) | Works. V1 shares from several miners accepted through one extended channel; each found block submitted and accepted by the node. |
 | Translator Proxy, `downstream_extranonce2_size` 7 or more | Refused: the channel needs more than the gateway's 8 rollable bytes. |
 | Translator Proxy, `aggregate_channels = false` | One miner works; the second is refused, because the gateway serves one channel per connection. |
 
