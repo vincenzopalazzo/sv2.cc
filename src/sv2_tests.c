@@ -115,11 +115,20 @@ static void test_codec_primitives(void) {
 	CHECK(sv2_read_u16(&r, &u16));
 	CHECK_EQ_INT(sv2_reader_finish(&r), SV2_ERR_TRAILING);
 	
-	// BOOL must be 0 or 1
-	buf[0] = 2;
-	sv2_reader_init(&r, buf, 1);
-	CHECK(!sv2_read_bool(&r, &b));
-	
+	// BOOL is bit 0 of the byte; the 7 high bits are padding the recipient
+	// must ignore (spec §3.1), so no byte is malformed
+	{
+		static const unsigned char bool_bytes[] = { 0x00, 0x01, 0x02, 0x03, 0x80, 0x81, 0xfe, 0xff };
+		for (size_t i = 0; i < sizeof(bool_bytes); i++) {
+			buf[0] = bool_bytes[i];
+			b = !(bool_bytes[i] & 1);
+			sv2_reader_init(&r, buf, 1);
+			CHECK(sv2_read_bool(&r, &b));
+			CHECK_EQ_INT(b, bool_bytes[i] & 1);
+			CHECK_EQ_INT(sv2_reader_finish(&r), SV2_OK);
+		}
+	}
+
 	// OPTION count above 1 is malformed
 	buf[0] = 2;
 	sv2_reader_init(&r, buf, 5);
@@ -402,6 +411,50 @@ static void test_messages_mining(void) {
 		// count and view length must agree
 		m.merkle_path_count = 11;
 		CHECK_EQ_INT(sv2_msg_new_extended_mining_job_encode(buf, sizeof(buf), &m), SV2_ERR_INVALID);
+	}
+	{
+		// a pool may set the padding bits of version_rolling_allowed (spec
+		// §3.1); the job must still decode, and re-encode with 0 or 1
+		static const unsigned char bool_bytes[] = { 0x00, 0x01, 0x02, 0x03, 0x80, 0x81, 0xfe, 0xff };
+		unsigned char cb1[] = { 0x01, 0x02 }, cb2[] = { 0x03 }, path[2 * 32], again[256];
+		const uint32_t bool_off = 4 + 4 + 1 + 4; // channel_id, job_id, OPTION (absent), version
+		T_SV2_MSG_NEW_EXTENDED_MINING_JOB m, d;
+		unsigned char *wire;
+		memset(path, 0xB1, sizeof(path));
+		m.channel_id = 3; m.job_id = 12;
+		m.has_min_ntime = false; m.min_ntime = 0;
+		m.version = 0x20000000;
+		m.version_rolling_allowed = false;
+		m.merkle_path_count = 2;
+		m.merkle_path = sv2_bytes(path, sizeof(path));
+		m.coinbase_tx_prefix = sv2_bytes(cb1, sizeof(cb1));
+		m.coinbase_tx_suffix = sv2_bytes(cb2, sizeof(cb2));
+		len = sv2_msg_new_extended_mining_job_encode(buf, sizeof(buf), &m);
+		p = check_frame(buf, len, SV2_MSG_NEW_EXTENDED_MINING_JOB, &plen);
+		CHECK_EQ_INT(p[bool_off], 0);
+		wire = buf + SV2_FRAME_HEADER_SIZE;
+		for (size_t i = 0; i < sizeof(bool_bytes); i++) {
+			const bool want = (bool_bytes[i] & 1) != 0;
+			uint32_t plen2;
+			const unsigned char *p2;
+			int len2;
+			wire[bool_off] = bool_bytes[i];
+			memset(&d, 0, sizeof(d));
+			d.version_rolling_allowed = !want;
+			CHECK_EQ_INT(sv2_msg_new_extended_mining_job_decode(p, plen, &d), SV2_OK);
+			CHECK_EQ_INT(d.version_rolling_allowed, want);
+			CHECK_EQ_INT(d.job_id, 12);
+			CHECK_EQ_INT(d.merkle_path_count, 2);
+			CHECK(bytes_eq(d.coinbase_tx_suffix, cb2, sizeof(cb2)));
+			len2 = sv2_msg_new_extended_mining_job_encode(again, sizeof(again), &d);
+			p2 = check_frame(again, len2, SV2_MSG_NEW_EXTENDED_MINING_JOB, &plen2);
+			CHECK_EQ_INT(plen2, plen);
+			if (p2 && plen2 == plen) {
+				CHECK_EQ_INT(p2[bool_off], want ? 1 : 0);
+				CHECK(memcmp(p2, p, bool_off) == 0);
+				CHECK(memcmp(p2 + bool_off + 1, p + bool_off + 1, plen - bool_off - 1) == 0);
+			}
+		}
 	}
 	{
 		T_SV2_MSG_SET_NEW_PREV_HASH m, d;
