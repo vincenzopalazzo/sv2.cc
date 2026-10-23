@@ -4,17 +4,39 @@
 # The fake node hands out regtest-difficulty templates, so the first share
 # DATUM accepts at difficulty 1 is a block: DATUM must submit it, the node
 # must accept it, and DATUM must move every SV2 channel to the new tip.
+#
+# Two miners: one channel on its connection, as a Bitaxe mines, then
+# CHANNELS (3) channels on a single connection, as a proxy opens one per
+# miner, extended and standard in turn.  Each of those mines a share, which
+# is a block here, so every block moves the other channels of the same
+# connection to the new tip; then one channel is closed, a share on it must
+# be refused, and a replacement opened on the same connection mines one
+# more.  Every channel has its own channel id and extranonce prefix.
+#
+# Last, MANY (200) channels on one connection that only take work: the
+# answers to their opening burst, and every round of jobs for them, are
+# larger than a connection's write buffer, so the gateway has to hold jobs
+# back and send them once the buffer drains.  Each channel must get its
+# first job and then, after the test changes nbits on the same tip, a
+# SetNewPrevHash.  One channel more than stratum_v2.max_channels_per_connection
+# is refused with channel-limit-reached.
+#
 # Finding a difficulty-1 share is 2^32 hashes of CPU work; with the SHA
 # extensions and four cores that is a few minutes.  Use a release build of
 # sv2_miner_sim: a sanitizer build hashes six times slower.
 #
 #   tests/datum_end_to_end.sh <datum_gateway> <sv2_miner_sim> [blocks]
+#
+# CHANNELS=0 skips the proxy-shaped miner, MANY=0 the jobs-only one.
 set -eu
 DATUM="$1"
 # the gateway runs from its work directory, so a relative path must be resolved first
 case "$DATUM" in /*) ;; *) DATUM="$PWD/$DATUM" ;; esac
 MINER="$2"
 BLOCKS="${3:-1}"
+CHANNELS=${CHANNELS:-3}
+MANY=${MANY:-200}
+LIMIT=$MANY; [ "$LIMIT" -gt 0 ] || LIMIT=64
 HERE=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d)
 NODE_PID=""
@@ -37,7 +59,7 @@ cat > "$W/datum.json" <<JSON
 {
 	"bitcoind": { "rpcuser": "x", "rpcpassword": "y", "rpcurl": "http://127.0.0.1:$RPC", "work_update_seconds": 5, "notify_fallback": true },
 	"stratum": { "listen_addr": "127.0.0.1", "listen_port": $V1, "vardiff_min": 1, "max_threads": 1, "max_clients_per_thread": 8, "max_clients": 8 },
-	"stratum_v2": { "listen_addr": "127.0.0.1", "listen_port": $V2, "authority_key_file": "$W/authority.key", "max_threads": 1, "max_clients_per_thread": 8, "max_clients": 8 },
+	"stratum_v2": { "listen_addr": "127.0.0.1", "listen_port": $V2, "authority_key_file": "$W/authority.key", "max_threads": 1, "max_clients_per_thread": 256, "max_clients": 256, "max_channels_per_connection": $LIMIT },
 	"mining": { "pool_address": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "coinbase_tag_primary": "sv2.cc", "coinbase_tag_secondary": "end-to-end" },
 	"api": { "listen_addr": "127.0.0.1", "listen_port": $API, "admin_password": "" },
 	"logger": { "log_to_console": true, "log_level_console": 1, "log_to_file": false },
@@ -59,6 +81,40 @@ MINER_RC=0
 grep -E "found share|SubmitShares|activates|done:|diff=|abandon|exhausted" "$W/miner.log"
 [ "$MINER_RC" -eq 0 ] || { echo "miner exited with $MINER_RC"; tail -20 "$W/miner.log"; exit 1; }
 
+# The proxy-shaped miner: its own share on every channel, the replacement's
+# too, so CHANNELS + 1 more blocks
+if [ "$CHANNELS" -gt 0 ]; then
+	"$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.proxy --channels "$CHANNELS" --mixed --churn --shares 1 > "$W/channels.log" 2>&1 || MINER_RC=$?
+	grep -E "OpenExtendedMiningChannelSuccess|OpenStandardMiningChannelSuccess|channels open|found share|SubmitShares|CloseChannel|closed channel|replacement|channel [0-9a-f]{8} \(|done:" "$W/channels.log" | sed 's/^/  channels | /'
+	[ "$MINER_RC" -eq 0 ] || { echo "the many-channel miner exited with $MINER_RC"; tail -20 "$W/channels.log"; exit 1; }
+	IDS=$(grep -oE "Open(Extended|Standard)MiningChannelSuccess channel=[0-9]+" "$W/channels.log" | sort -u | wc -l)
+	[ "$IDS" -eq $((CHANNELS + 1)) ] || { echo "expected $((CHANNELS + 1)) different channel ids on the connection, got $IDS"; exit 1; }
+	BLOCKS=$((BLOCKS + CHANNELS + 1))
+fi
+
+if [ "$MANY" -gt 0 ]; then
+	"$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.many --channels "$MANY" --jobs 2 > "$W/many.log" 2>&1 &
+	MANY_PID=$!
+	i=0; while ! grep -q "channels open on one connection" "$W/many.log"; do
+		kill -0 $MANY_PID 2>/dev/null || { echo "the $MANY-channel miner exited before its channels were open"; tail -20 "$W/many.log"; exit 1; }
+		i=$((i+1)); [ $i -lt 600 ] || { echo "the $MANY channels never opened"; tail -20 "$W/many.log"; exit 1; }; sleep 0.1
+	done
+	# every channel has its first job; now the same tip with other nbits
+	curl -s -o /dev/null --data-binary '{"method":"setnbits","params":["207ffff0"],"id":1}' "http://127.0.0.1:$RPC/"
+	curl -s -o /dev/null "http://127.0.0.1:$API/NOTIFY"
+	MANY_RC=0; wait $MANY_PID || MANY_RC=$?
+	ACT=$(grep -c "SetNewPrevHash activates job" "$W/many.log" || true)
+	[ "$MANY_RC" -eq 0 ] || { echo "the $MANY-channel miner exited with $MANY_RC after $ACT activations"; tail -20 "$W/many.log"; exit 1; }
+	HELD=$(grep -c "a job did not fit in the write buffer" "$W/datum.log" || true)
+	PAUSED=$(grep -c "write buffer nearly full" "$W/datum.log" || true)
+	[ "$HELD" -ge 1 ] && [ "$PAUSED" -ge 1 ] || { echo "the gateway never had to hold jobs ($HELD) or requests ($PAUSED) back for $MANY channels"; exit 1; }
+	echo "  many | $MANY channels on one connection, $ACT SetNewPrevHash received (first jobs, then the nbits change); for a full write buffer jobs were held back $HELD and requests $PAUSED times"
+	"$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.many --channels $((MANY + 1)) --jobs 1 > "$W/over.log" 2>&1 && { echo "$((MANY + 1)) channels on one connection were all accepted"; exit 1; }
+	grep -q "channel open rejected: channel-limit-reached" "$W/over.log" || { echo "channel $((MANY + 1)) was not refused with channel-limit-reached"; tail -5 "$W/over.log"; exit 1; }
+	[ "$(grep -c "MiningChannelSuccess" "$W/over.log")" -eq "$MANY" ] || { echo "expected $MANY channels before the refusal"; exit 1; }
+	echo "  many | channel $((MANY + 1)) refused: channel-limit-reached"
+fi
+
 sleep 2
 echo "--- gateway log (SV2 and block lines)"
 grep -E "SV2|BLOCK FOUND|submitblock|NEW NETWORK BLOCK|Empty work" "$W/datum.log" | grep -v "DEBUG: New SV2 client" | tail -40
@@ -77,4 +133,7 @@ curl -s "http://127.0.0.1:$API/" > "$W/home.html" || { echo "dashboard not reach
 grep -q "Stratum V2 Server Info" "$W/home.html" || { echo "dashboard lacks the SV2 section"; exit 1; }
 grep -q "$AUTH" "$W/home.html" || { echo "dashboard lacks the authority key"; exit 1; }
 grep -q "Listening on port $V2" "$W/home.html" || { echo "dashboard lacks the SV2 status"; exit 1; }
-echo "datum end-to-end: $BLOCKS blocks mined over SV2, chain height $H"
+SUMMARY="$BLOCKS blocks mined over SV2"
+[ "$CHANNELS" -eq 0 ] || SUMMARY="$SUMMARY, $((CHANNELS + 1)) of them on $CHANNELS channels of one connection and a replacement"
+[ "$MANY" -eq 0 ] || SUMMARY="$SUMMARY; $MANY channels on one connection kept up with their jobs"
+echo "datum end-to-end: $SUMMARY; chain height $H"
