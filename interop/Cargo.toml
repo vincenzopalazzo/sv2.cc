@@ -6,12 +6,12 @@ publish = false
 description = "Interop harness: drives the SRI reference crates against sv2.cc"
 
 [dependencies]
-noise_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9", features = ["std"] }
-codec_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9", features = ["noise_sv2"] }
-framing_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9" }
-binary_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9" }
-mining_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9" }
-common_messages_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9" }
+noise_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534", features = ["std"] }
+codec_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534", features = ["noise_sv2"] }
+framing_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534" }
+binary_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534" }
+mining_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534" }
+common_messages_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534" }
 secp256k1 = { version = "0.28", features = ["hashes", "rand-std"] }
 rand = "0.8"
 # the share search: sha2 picks the CPU's SHA extensions at run time, which
