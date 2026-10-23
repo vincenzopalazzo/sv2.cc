@@ -10,6 +10,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 option(SV2_BUILD_TOOLS "Build the pool and miner simulators" ON)
 option(SV2_BUILD_TESTS "Build the unit tests" ON)
+option(SV2_BUILD_BENCH "Build the protocol micro-benchmark" ON)
 option(SV2_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(SV2_WERROR "Treat warnings as errors" ON)
 
@@ -83,4 +84,10 @@ if(SV2_BUILD_TOOLS)
 			add_test(NAME interop COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/interop.sh $<TARGET_FILE:sv2_pool_sim> $<TARGET_FILE:sv2_miner_sim> ${SV2_SRI_PEER})
 		endif()
 	endif()
+endif()
+
+if(SV2_BUILD_BENCH)
+	add_executable(sv2_bench tools/sv2_bench.c)
+	target_link_libraries(sv2_bench PRIVATE sv2 m)
+	target_compile_options(sv2_bench PRIVATE ${SV2_WARNINGS})
 endif()
