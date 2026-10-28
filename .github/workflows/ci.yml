@@ -95,6 +95,54 @@ jobs:
       - name: Mine pool shares and blocks over SV2 through a DATUM pool
         run: tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim 2 1
 
+  datum-sri:
+    # The same gateway with its protocol layer from the SRI crates
+    # (SV2_BACKEND=sri, doc/SRI_BACKEND.md), against sv2.cc's miner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libsodium-dev libcurl4-openssl-dev libjansson-dev libmicrohttpd-dev python3-nacl
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build libsecp256k1 with ellswift
+        run: |
+          git clone --depth 1 -b v0.7.1 https://github.com/bitcoin-core/secp256k1 /tmp/secp256k1
+          cmake -S /tmp/secp256k1 -B /tmp/secp256k1/build -DCMAKE_BUILD_TYPE=Release \
+            -DSECP256K1_ENABLE_MODULE_ELLSWIFT=ON -DSECP256K1_ENABLE_MODULE_SCHNORRSIG=ON \
+            -DSECP256K1_ENABLE_MODULE_EXTRAKEYS=ON -DSECP256K1_BUILD_TESTS=OFF \
+            -DSECP256K1_BUILD_EXHAUSTIVE_TESTS=OFF -DSECP256K1_BUILD_BENCHMARK=OFF \
+            -DSECP256K1_BUILD_CTIME_TESTS=OFF -DCMAKE_INSTALL_PREFIX=$HOME/.local
+          cmake --build /tmp/secp256k1/build -j
+          cmake --install /tmp/secp256k1/build
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            build/sri-capi/target
+          key: sri-capi-${{ runner.os }}-${{ hashFiles('sri-capi/Cargo.lock') }}
+      - name: Build libsv2_sri
+        run: sri-capi/build.sh build/sri-capi
+      - name: Build sv2.cc with the SRI layer and test both against each other
+        run: |
+          PKG_CONFIG_PATH=$PWD/build/sri-capi/lib/pkgconfig:$HOME/.local/lib/pkgconfig cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release -DSV2_SRI=ON
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure
+      - name: Build the patched DATUM Gateway on the SRI layer
+        run: SV2_BACKEND=sri SV2_SRI_PREFIX=$PWD/build/sri-capi datum/build.sh build/datum-sri
+      - name: Gateway self-tests
+        run: build/datum-sri/build/datum_gateway --test
+      - name: Mine a block through DATUM over SV2
+        run: tests/datum_end_to_end.sh build/datum-sri/build/datum_gateway build/sv2_miner_sim 1
+      - name: Pool minimum difficulty reaches the SV2 channel
+        run: POOL_MIN_DIFF=131072 tests/datum_pooled_end_to_end.sh build/datum-sri/build/datum_gateway build/sv2_miner_sim
+      - name: Mine pool shares and blocks over SV2 through a DATUM pool
+        run: tests/datum_pooled_end_to_end.sh build/datum-sri/build/datum_gateway build/sv2_miner_sim 2 1
+
   sri-interop:
     # tests/datum_sri_interop.sh: the SRI protocol crates, conformance
     # scenarios, message generator, mining device and Translator Proxy
