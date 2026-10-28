@@ -191,7 +191,9 @@ build is not affected: without `SV2_BACKEND` the script produces the same
 binary as before. The SRI build needs cargo and, the first time, network
 access for the pinned crates; it does not need libsecp256k1. Both pass
 `--test`, `tests/datum_end_to_end.sh`, both modes of
-`tests/datum_pooled_end_to_end.sh` and `tests/bitaxe/run.sh`.
+`tests/datum_pooled_end_to_end.sh`, `tests/bitaxe/run.sh` and
+`tests/datum_sri_interop.sh`; CI runs all but the last two on the SRI
+build in its `datum-sri` job.
 [`doc/SRI_BACKEND.md`](../doc/SRI_BACKEND.md) has the API, the build on a
 host without root, the behaviour differences between the two gateways and
 benchmark results.
