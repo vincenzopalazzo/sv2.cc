@@ -163,7 +163,10 @@ changing the gateway:
   which takes a whole frame and returns a tagged union (`T_SV2_MESSAGE`),
   which is what the gateway uses. The shim implements the latter directly
   on `sv2_sri_message_decode()`, and the per-message decoders by asking it
-  for one message type. `src/sv2_msg_mining.c` has the same function for
+  for one message type. The records of `sv2_sri.h` are sv2.cc's structs
+  declared field for field in the same order, so the shim copies a record
+  whole (`memcpy` under size asserts; `sri_backend_check` round-trips every
+  message through both layers). `src/sv2_msg_mining.c` has the same function for
   the default build, so `datum_sv2.c` switches on a decoded message in
   both and never on a frame header: what an unknown type or an extension's
   frame means is the protocol layer's call (`SV2_ERR_UNSUPPORTED`), and the
