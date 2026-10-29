@@ -262,6 +262,14 @@ static int sv2_send_open_channel_error(T_DATUM_CLIENT_DATA *c, uint32_t request_
 	return sv2_queue_frame(c, sv2_msg_open_mining_channel_error_encode(td->frame, sizeof(td->frame), &e));
 }
 
+static int sv2_send_update_channel_error(T_DATUM_CLIENT_DATA *c, uint32_t channel_id, const char *code) {
+	T_DATUM_SV2_THREAD_DATA *td = (T_DATUM_SV2_THREAD_DATA *)c->datum_thread->app_thread_data;
+	T_SV2_MSG_UPDATE_CHANNEL_ERROR e;
+	e.channel_id = channel_id;
+	e.error_code = sv2_str(code);
+	return sv2_queue_frame(c, sv2_msg_update_channel_error_encode(td->frame, sizeof(td->frame), &e));
+}
+
 static int sv2_send_share_error(T_DATUM_CLIENT_DATA *c, uint32_t seq, const char *code) {
 	T_DATUM_SV2_THREAD_DATA *td = (T_DATUM_SV2_THREAD_DATA *)c->datum_thread->app_thread_data;
 	T_DATUM_SV2_CLIENT *cl = c->app_client_data;
@@ -698,22 +706,39 @@ static uint32_t sv2_session_id(T_DATUM_CLIENT_DATA *c) {
 }
 
 // Difficulty implied by a miner's max_target (the hardest work it will
-// accept), as a power of two.  0 when the target is the usual "anything".
-uint64_t datum_sv2_diff_from_max_target(const unsigned char target[32]) {
+// accept), as a power of two (DATUM's difficulties are) whose target does
+// not exceed it: SetTarget.target MUST NOT exceed the max_target accepted
+// for the channel (spec 5.3.21), so the work handed out is never easier
+// than asked.
+uint64_t datum_sv2_diff_from_max_target(const unsigned char max_target[32]) {
+	unsigned char t[32];
+	uint64_t d;
 	int hb = -1, i, b;
 	for (i = 31; i >= 0 && hb < 0; i--) {
 		for (b = 7; b >= 0; b--) {
-			if (target[i] & (1 << b)) {
+			if (max_target[i] & (1 << b)) {
 				hb = i * 8 + b;
 				break;
 			}
 		}
 	}
 	// difficulty 1 has its highest bit at 223 (0x00000000FFFF0000...);
-	// anything easier than that is "no floor"
-	if (hb < 0 || hb > 223) return 0;
-	if (223 - hb >= 63) return (uint64_t)1 << 62;
-	return (uint64_t)1 << (223 - hb);
+	// anything easier than that is "no floor", and nothing is at or
+	// below zero
+	if (hb < 0) return DATUM_SV2_DIFF_UNREACHABLE;
+	if (hb > 223) return 0;
+	if (223 - hb > 63) return DATUM_SV2_DIFF_UNREACHABLE;
+	d = (uint64_t)1 << (223 - hb);
+	// the highest bit alone rounds the difficulty down, and that
+	// difficulty's target can still be above max_target (0x5555... has
+	// the top bit of difficulty 2, whose target 0x7FFF8000... is easier);
+	// the next power of two is always below it
+	get_target_from_diff(t, d);
+	if (compare_hashes(t, max_target) > 0) {
+		if (d == (uint64_t)1 << 63) return DATUM_SV2_DIFF_UNREACHABLE;
+		d <<= 1;
+	}
+	return d;
 }
 
 static int sv2_handle_setup_connection(T_DATUM_CLIENT_DATA *c, const T_SV2_MSG_SETUP_CONNECTION *m) {
@@ -772,7 +797,7 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 	T_DATUM_SV2_CLIENT *cl = c->app_client_data;
 	T_DATUM_MINER_DATA *m = &cl->m;
 	uint32_t sid;
-	uint64_t d;
+	uint64_t d, max_diff;
 	int len;
 	
 	if (cl->state != DATUM_SV2_STATE_READY) return -1;
@@ -785,6 +810,11 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 	if (extended && min_extranonce_size > 8) {
 		DLOG_WARN("SV2 client %s asked for %u rollable extranonce bytes; DATUM rolls 8 (SRI Translator Proxy: downstream_extranonce2_size at most 6)", c->rem_host, (unsigned int)min_extranonce_size);
 		return sv2_send_open_channel_error(c, request_id, "extranonce-size-unsupported");
+	}
+	max_diff = datum_sv2_diff_from_max_target(max_target);
+	if (max_diff == DATUM_SV2_DIFF_UNREACHABLE) {
+		DLOG_WARN("SV2 client %s asked for a max_target no difficulty meets", c->rem_host);
+		return sv2_send_open_channel_error(c, request_id, SV2_ERROR_MAX_TARGET_OUT_OF_RANGE);
 	}
 	
 	if (!sv2_str_copy(m->last_auth_username, sizeof(m->last_auth_username), user_identity) || !m->last_auth_username[0]) {
@@ -813,8 +843,7 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 	
 	// a miner that only accepts hard work sets a low max_target; the
 	// fingerprint floor stays in force underneath it
-	d = datum_sv2_diff_from_max_target(max_target);
-	m->forced_high_min_diff = (d > cl->fingerprint_min_diff) ? d : cl->fingerprint_min_diff;
+	m->forced_high_min_diff = (max_diff > cl->fingerprint_min_diff) ? max_diff : cl->fingerprint_min_diff;
 	if (m->current_diff < m->forced_high_min_diff) m->current_diff = m->forced_high_min_diff;
 	
 	// start vardiff near the right place from the declared hashrate:
@@ -919,6 +948,7 @@ static int sv2_handle_frame(T_DATUM_CLIENT_DATA *c, const unsigned char *frame, 
 			uint64_t d;
 			if (!cl->channel_open || u->channel_id != cl->channel_id) return 0;
 			d = datum_sv2_diff_from_max_target(u->maximum_target);
+			if (d == DATUM_SV2_DIFF_UNREACHABLE) return sv2_send_update_channel_error(c, u->channel_id, SV2_ERROR_MAX_TARGET_OUT_OF_RANGE);
 			cl->m.forced_high_min_diff = (d > cl->fingerprint_min_diff) ? d : cl->fingerprint_min_diff;
 			if (cl->m.current_diff < cl->m.forced_high_min_diff) {
 				cl->m.current_diff = cl->m.forced_high_min_diff;

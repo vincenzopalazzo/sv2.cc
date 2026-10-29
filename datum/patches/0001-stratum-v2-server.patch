@@ -951,10 +951,10 @@ index 067579c..5bb6e2f 100644
  // Server thread main loop
 diff --git a/src/datum_sv2_tests.c b/src/datum_sv2_tests.c
 new file mode 100644
-index 0000000..cb5bd0b
+index 0000000..e116351
 --- /dev/null
 +++ b/src/datum_sv2_tests.c
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,78 @@
 +/*
 + *
 + * sv2.cc
@@ -986,7 +986,7 @@ index 0000000..cb5bd0b
 +
 +void datum_sv2_tests(void) {
 +	unsigned int gidx, cbidx, flags;
-+	unsigned char target[32];
++	unsigned char target[32], check[32];
 +	uint32_t id;
 +	
 +	// job ids round trip and reject anything that was never handed out
@@ -1016,9 +1016,22 @@ index 0000000..cb5bd0b
 +	get_target_from_diff(target, 1024);
 +	datum_test(datum_sv2_diff_from_max_target(target) == 1024);
 +	get_target_from_diff(target, 3000);
-+	datum_test(datum_sv2_diff_from_max_target(target) == 2048);
++	datum_test(datum_sv2_diff_from_max_target(target) == 4096);
++	get_target_from_diff(target, 4096);
++	datum_test(datum_sv2_diff_from_max_target(target) == 4096);
++	// between two power-of-two targets the difficulty rounds up: the
++	// target handed out is never above max_target (vincenzopalazzo/sv2.cc#7)
 +	memset(target, 0, 32);
-+	datum_test(datum_sv2_diff_from_max_target(target) == 0);
++	memset(target, 0x55, 28);
++	datum_test(datum_sv2_diff_from_max_target(target) == 4);
++	get_target_from_diff(check, 4);
++	datum_test(compare_hashes(check, target) <= 0);
++	get_target_from_diff(target, 1);
++	target[26] = 0xFE;
++	datum_test(datum_sv2_diff_from_max_target(target) == 2);
++	// zero cannot be met
++	memset(target, 0, 32);
++	datum_test(datum_sv2_diff_from_max_target(target) == DATUM_SV2_DIFF_UNREACHABLE);
 +}
 diff --git a/www/home.html b/www/home.html
 index 0a333d0..d572418 100644
