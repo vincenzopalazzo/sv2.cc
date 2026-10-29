@@ -131,8 +131,12 @@ void datum_sv2_socket_thread_client_new(T_DATUM_CLIENT_DATA *c);
 uint32_t datum_sv2_job_id_pack(unsigned int gidx, unsigned int cbidx, unsigned int flags);
 bool datum_sv2_job_id_unpack(uint32_t job_id, unsigned int *gidx, unsigned int *cbidx, unsigned int *flags);
 
-// Difficulty (power of two) implied by a miner's max_target, 0 for "anything"
-uint64_t datum_sv2_diff_from_max_target(const unsigned char target[32]);
+// Difficulty for a miner's max_target: a power of two whose target is at
+// or below it, 0 when any target is (the usual all-ones), and
+// DATUM_SV2_DIFF_UNREACHABLE when none is (zero, or below what a 64-bit
+// difficulty reaches), which the caller answers with max-target-out-of-range.
+#define DATUM_SV2_DIFF_UNREACHABLE UINT64_MAX
+uint64_t datum_sv2_diff_from_max_target(const unsigned char max_target[32]);
 
 // Session id for a client slot; unique across the V1 and V2 servers
 uint32_t datum_sv2_session_id(int thread_id, int cid);
