@@ -938,15 +938,11 @@ unsafe fn parse(header: Header, payload: *mut u8, len: u32) -> Result<(Sv2SriMes
     }
     let size = msg.get_size();
     let mut record = to_record(&msg)?;
-    if msg_type_of(&msg) == SV2_SRI_MSG_SET_GROUP_CHANNEL {
+    if msg.message_type() == SV2_SRI_MSG_SET_GROUP_CHANNEL {
         // SAFETY: the decode checked the payload holds the ids at this offset
         record.u.set_group_channel.channel_ids.data = unsafe { payload.add(4 + 2) };
     }
     Ok((record, size))
-}
-
-fn msg_type_of(msg: &AnyMessage<'_>) -> u8 {
-    msg.message_type()
 }
 
 // Bytes after the message are TLV fields (which the gateway, having
@@ -976,7 +972,8 @@ fn tail_is_tlv(tail: &[u8]) -> bool {
 /// message.
 ///
 /// binary_sv2 decodes from a mutable slice, hence the non-const pointer;
-/// the bytes are never changed.
+/// the bytes are left as they were (a SetupConnection's protocol byte is
+/// masked for the retry below and restored before the call returns).
 ///
 /// # Safety
 /// `payload` must point at `len` readable and writable bytes and `out` at

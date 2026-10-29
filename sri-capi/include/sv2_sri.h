@@ -37,7 +37,7 @@
  *     exactly one message (SV2_SRI_ERR_TRAILING otherwise).  Byte fields
  *     of out point into payload and stay valid as long as it does.
  *     binary_sv2 decodes from a mutable slice, hence the non-const
- *     pointer; the bytes are never written.
+ *     pointer; the bytes are left as they were.
  *
  *   All pointers must be valid for the sizes given; NULL where a value is
  *   required returns SV2_SRI_ERR_INVALID.
@@ -583,7 +583,8 @@ int32_t sv2_sri_authority_pubkey_from_base58(const char *text, uint8_t *pk_out);
 // message.
 //
 // binary_sv2 decodes from a mutable slice, hence the non-const pointer;
-// the bytes are never changed.
+// the bytes are left as they were (a SetupConnection's protocol byte is
+// masked for the retry below and restored before the call returns).
 //
 // # Safety
 // `payload` must point at `len` readable and writable bytes and `out` at

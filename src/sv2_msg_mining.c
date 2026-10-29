@@ -446,34 +446,9 @@ int sv2_msg_decode_frame(const unsigned char *frame, uint32_t len, T_SV2_MESSAGE
 	m->extension_type = h.extension_type;
 	m->msg_type = h.msg_type;
 	if (sv2_frame_extension(&h) != SV2_EXTENSION_BASE) return SV2_ERR_UNSUPPORTED;
-	switch (h.msg_type) {
-		case SV2_MSG_SETUP_CONNECTION:
-		case SV2_MSG_SETUP_CONNECTION_SUCCESS:
-		case SV2_MSG_SETUP_CONNECTION_ERROR:
-		case SV2_MSG_CHANNEL_ENDPOINT_CHANGED:
-		case SV2_MSG_RECONNECT:
-		case SV2_MSG_OPEN_STANDARD_MINING_CHANNEL:
-		case SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS:
-		case SV2_MSG_OPEN_MINING_CHANNEL_ERROR:
-		case SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL:
-		case SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS:
-		case SV2_MSG_NEW_MINING_JOB:
-		case SV2_MSG_NEW_EXTENDED_MINING_JOB:
-		case SV2_MSG_SET_NEW_PREV_HASH:
-		case SV2_MSG_SET_TARGET:
-		case SV2_MSG_UPDATE_CHANNEL:
-		case SV2_MSG_UPDATE_CHANNEL_ERROR:
-		case SV2_MSG_CLOSE_CHANNEL:
-		case SV2_MSG_SET_EXTRANONCE_PREFIX:
-		case SV2_MSG_SUBMIT_SHARES_STANDARD:
-		case SV2_MSG_SUBMIT_SHARES_EXTENDED:
-		case SV2_MSG_SUBMIT_SHARES_SUCCESS:
-		case SV2_MSG_SUBMIT_SHARES_ERROR:
-		case SV2_MSG_SET_GROUP_CHANNEL:
-			break;
-		default:
-			return SV2_ERR_UNSUPPORTED;
-	}
+	// A type this layer does not decode is reported as such below, except
+	// with the channel_msg bit set, which no unknown type has here: that
+	// is invalid, as it was before the frame decoder existed.
 	if (sv2_frame_is_channel_msg(&h) != sv2_msg_has_channel_bit(h.msg_type)) return SV2_ERR_INVALID;
 	p = frame + SV2_FRAME_HEADER_SIZE;
 	plen = h.msg_length;
