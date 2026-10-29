@@ -716,19 +716,17 @@ uint64_t datum_sv2_diff_from_max_target(const unsigned char target[32]) {
 	return (uint64_t)1 << (223 - hb);
 }
 
-static int sv2_handle_setup_connection(T_DATUM_CLIENT_DATA *c, const unsigned char *payload, uint32_t len) {
+static int sv2_handle_setup_connection(T_DATUM_CLIENT_DATA *c, const T_SV2_MSG_SETUP_CONNECTION *m) {
 	T_DATUM_SV2_THREAD_DATA *td = (T_DATUM_SV2_THREAD_DATA *)c->datum_thread->app_thread_data;
 	T_DATUM_SV2_CLIENT *cl = c->app_client_data;
-	T_SV2_MSG_SETUP_CONNECTION m;
 	T_SV2_MSG_SETUP_CONNECTION_SUCCESS ok;
 	char vendor[64], firmware[64];
 	
 	if (cl->state != DATUM_SV2_STATE_SETUP) return -1;
-	if (sv2_msg_setup_connection_decode(payload, len, &m) != SV2_OK) return -1;
 	
-	if (m.protocol != SV2_PROTOCOL_MINING) return sv2_send_setup_error(c, SV2_ERROR_UNSUPPORTED_PROTOCOL, 0);
-	if (m.min_version > SV2_PROTOCOL_VERSION || m.max_version < SV2_PROTOCOL_VERSION) return sv2_send_setup_error(c, SV2_ERROR_PROTOCOL_VERSION_MISMATCH, 0);
-	if (m.flags & SV2_SETUP_FLAG_REQUIRES_WORK_SELECTION) return sv2_send_setup_error(c, SV2_ERROR_UNSUPPORTED_FEATURE_FLAGS, SV2_SETUP_FLAG_REQUIRES_WORK_SELECTION);
+	if (m->protocol != SV2_PROTOCOL_MINING) return sv2_send_setup_error(c, SV2_ERROR_UNSUPPORTED_PROTOCOL, 0);
+	if (m->min_version > SV2_PROTOCOL_VERSION || m->max_version < SV2_PROTOCOL_VERSION) return sv2_send_setup_error(c, SV2_ERROR_PROTOCOL_VERSION_MISMATCH, 0);
+	if (m->flags & SV2_SETUP_FLAG_REQUIRES_WORK_SELECTION) return sv2_send_setup_error(c, SV2_ERROR_UNSUPPORTED_FEATURE_FLAGS, SV2_SETUP_FLAG_REQUIRES_WORK_SELECTION);
 	
 	// Strings from the wire are only used after the same character filter
 	// V1 applies to user agents, so they cannot forge log lines.
@@ -736,8 +734,8 @@ static int sv2_handle_setup_connection(T_DATUM_CLIENT_DATA *c, const unsigned ch
 		char raw[130];
 		vendor[0] = 0;
 		firmware[0] = 0;
-		if (sv2_str_copy(raw, sizeof(raw), m.vendor)) strncpy_uachars(vendor, raw, sizeof(vendor) - 1);
-		if (sv2_str_copy(raw, sizeof(raw), m.firmware)) strncpy_uachars(firmware, raw, sizeof(firmware) - 1);
+		if (sv2_str_copy(raw, sizeof(raw), m->vendor)) strncpy_uachars(vendor, raw, sizeof(vendor) - 1);
+		if (sv2_str_copy(raw, sizeof(raw), m->firmware)) strncpy_uachars(firmware, raw, sizeof(firmware) - 1);
 		vendor[sizeof(vendor) - 1] = 0;
 		firmware[sizeof(firmware) - 1] = 0;
 	}
@@ -760,9 +758,9 @@ static int sv2_handle_setup_connection(T_DATUM_CLIENT_DATA *c, const unsigned ch
 	}
 	cl->fingerprint_min_diff = cl->m.forced_high_min_diff;
 	
-	cl->setup_flags = m.flags;
+	cl->setup_flags = m->flags;
 	cl->state = DATUM_SV2_STATE_READY;
-	DLOG_DEBUG("SV2 SetupConnection from %s: vendor=\"%s\" firmware=\"%s\" flags=0x%x", c->rem_host, vendor, firmware, m.flags);
+	DLOG_DEBUG("SV2 SetupConnection from %s: vendor=\"%s\" firmware=\"%s\" flags=0x%x", c->rem_host, vendor, firmware, m->flags);
 	
 	ok.used_version = SV2_PROTOCOL_VERSION;
 	ok.flags = 0;
@@ -868,61 +866,59 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 }
 
 static int sv2_handle_frame(T_DATUM_CLIENT_DATA *c, const unsigned char *frame, uint32_t len) {
-	T_DATUM_SV2_THREAD_DATA *td = (T_DATUM_SV2_THREAD_DATA *)c->datum_thread->app_thread_data;
 	T_DATUM_SV2_CLIENT *cl = c->app_client_data;
-	T_SV2_FRAME_HEADER h;
-	const unsigned char *payload = frame + SV2_FRAME_HEADER_SIZE;
-	uint32_t plen;
+	T_SV2_MESSAGE m;
+	int r;
 	
-	if (sv2_frame_header_parse(frame, len, &h) != SV2_OK) return -1;
-	plen = h.msg_length;
-	
-	if (sv2_frame_extension(&h) != SV2_EXTENSION_BASE) {
-		// extensions are negotiated, and we negotiated none
-		return -1;
-	}
-	if (sv2_frame_is_channel_msg(&h) != sv2_msg_has_channel_bit(h.msg_type)) return -1;
-	
+	// an error reply is queued; nothing more from this client matters
 	if (cl->state == DATUM_SV2_STATE_CLOSING) return 0;
+	
+	r = sv2_msg_decode_frame(frame, len, &m);
+	if (r == SV2_ERR_UNSUPPORTED) {
+		// A well-formed frame the protocol layer has no decoder for: an
+		// extension (we negotiated none, so its frames are ignored, spec
+		// section 3.4.1) or a message type outside the mining protocol.
+		// Before SetupConnection nothing else is acceptable.
+		if (cl->state == DATUM_SV2_STATE_SETUP) return -1;
+		DLOG_DEBUG("SV2 client %s sent extension 0x%04x message type 0x%02x (%u bytes), ignored", c->rem_host, (unsigned int)(m.extension_type & SV2_EXTENSION_MASK), m.msg_type, len - SV2_FRAME_HEADER_SIZE);
+		return 0;
+	}
+	if (r != SV2_OK) return -1;
+	
 	if (cl->state == DATUM_SV2_STATE_SETUP) {
-		if (h.msg_type != SV2_MSG_SETUP_CONNECTION) return -1;
-		return sv2_handle_setup_connection(c, payload, plen);
+		if (m.msg_type != SV2_MSG_SETUP_CONNECTION) return -1;
+		return sv2_handle_setup_connection(c, &m.u.setup_connection);
 	}
 	
-	switch (h.msg_type) {
+	switch (m.msg_type) {
 		case SV2_MSG_SETUP_CONNECTION: {
 			return -1;
 		}
 		case SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL: {
-			T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL m;
-			if (sv2_msg_open_extended_mining_channel_decode(payload, plen, &m) != SV2_OK) return -1;
-			return sv2_open_channel(c, m.request_id, m.user_identity, m.nominal_hash_rate, m.max_target, m.min_extranonce_size, true);
+			const T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL *o = &m.u.open_extended_mining_channel;
+			return sv2_open_channel(c, o->request_id, o->user_identity, o->nominal_hash_rate, o->max_target, o->min_extranonce_size, true);
 		}
 		case SV2_MSG_OPEN_STANDARD_MINING_CHANNEL: {
-			T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL m;
-			if (sv2_msg_open_standard_mining_channel_decode(payload, plen, &m) != SV2_OK) return -1;
-			return sv2_open_channel(c, m.request_id, m.user_identity, m.nominal_hash_rate, m.max_target, 0, false);
+			const T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL *o = &m.u.open_standard_mining_channel;
+			return sv2_open_channel(c, o->request_id, o->user_identity, o->nominal_hash_rate, o->max_target, 0, false);
 		}
 		case SV2_MSG_SUBMIT_SHARES_EXTENDED: {
-			T_SV2_MSG_SUBMIT_SHARES_EXTENDED m;
-			if (sv2_msg_submit_shares_extended_decode(payload, plen, &m) != SV2_OK) return -1;
-			if (!cl->channel_open || m.channel_id != cl->channel_id) return sv2_reject_share(c, m.sequence_number, cl->m.last_sent_diff, SV2_ERROR_INVALID_CHANNEL_ID);
-			if (!cl->channel_extended) return sv2_reject_share(c, m.sequence_number, cl->m.last_sent_diff, SV2_ERROR_INVALID_CHANNEL_ID);
-			return sv2_handle_share(c, m.sequence_number, m.job_id, m.nonce, m.ntime, m.version, m.extranonce);
+			const T_SV2_MSG_SUBMIT_SHARES_EXTENDED *s = &m.u.submit_shares_extended;
+			if (!cl->channel_open || s->channel_id != cl->channel_id) return sv2_reject_share(c, s->sequence_number, cl->m.last_sent_diff, SV2_ERROR_INVALID_CHANNEL_ID);
+			if (!cl->channel_extended) return sv2_reject_share(c, s->sequence_number, cl->m.last_sent_diff, SV2_ERROR_INVALID_CHANNEL_ID);
+			return sv2_handle_share(c, s->sequence_number, s->job_id, s->nonce, s->ntime, s->version, s->extranonce);
 		}
 		case SV2_MSG_SUBMIT_SHARES_STANDARD: {
-			T_SV2_MSG_SUBMIT_SHARES_STANDARD m;
-			if (sv2_msg_submit_shares_standard_decode(payload, plen, &m) != SV2_OK) return -1;
-			if (!cl->channel_open || m.channel_id != cl->channel_id) return sv2_reject_share(c, m.sequence_number, cl->m.last_sent_diff, SV2_ERROR_INVALID_CHANNEL_ID);
-			if (cl->channel_extended) return sv2_reject_share(c, m.sequence_number, cl->m.last_sent_diff, SV2_ERROR_INVALID_CHANNEL_ID);
-			return sv2_handle_share(c, m.sequence_number, m.job_id, m.nonce, m.ntime, m.version, sv2_bytes(NULL, 0));
+			const T_SV2_MSG_SUBMIT_SHARES_STANDARD *s = &m.u.submit_shares_standard;
+			if (!cl->channel_open || s->channel_id != cl->channel_id) return sv2_reject_share(c, s->sequence_number, cl->m.last_sent_diff, SV2_ERROR_INVALID_CHANNEL_ID);
+			if (cl->channel_extended) return sv2_reject_share(c, s->sequence_number, cl->m.last_sent_diff, SV2_ERROR_INVALID_CHANNEL_ID);
+			return sv2_handle_share(c, s->sequence_number, s->job_id, s->nonce, s->ntime, s->version, sv2_bytes(NULL, 0));
 		}
 		case SV2_MSG_UPDATE_CHANNEL: {
-			T_SV2_MSG_UPDATE_CHANNEL m;
+			const T_SV2_MSG_UPDATE_CHANNEL *u = &m.u.update_channel;
 			uint64_t d;
-			if (sv2_msg_update_channel_decode(payload, plen, &m) != SV2_OK) return -1;
-			if (!cl->channel_open || m.channel_id != cl->channel_id) return 0;
-			d = datum_sv2_diff_from_max_target(m.maximum_target);
+			if (!cl->channel_open || u->channel_id != cl->channel_id) return 0;
+			d = datum_sv2_diff_from_max_target(u->maximum_target);
 			cl->m.forced_high_min_diff = (d > cl->fingerprint_min_diff) ? d : cl->fingerprint_min_diff;
 			if (cl->m.current_diff < cl->m.forced_high_min_diff) {
 				cl->m.current_diff = cl->m.forced_high_min_diff;
@@ -931,14 +927,11 @@ static int sv2_handle_frame(T_DATUM_CLIENT_DATA *c, const unsigned char *frame, 
 			return 0;
 		}
 		case SV2_MSG_CLOSE_CHANNEL: {
-			T_SV2_MSG_CLOSE_CHANNEL m;
-			if (sv2_msg_close_channel_decode(payload, plen, &m) != SV2_OK) return -1;
 			DLOG_DEBUG("SV2 client %s closed its channel", c->rem_host);
 			return -1;
 		}
 		default: {
-			DLOG_DEBUG("SV2 client %s sent unhandled message type 0x%02x (%u bytes)", c->rem_host, h.msg_type, plen);
-			(void)td;
+			DLOG_DEBUG("SV2 client %s sent unhandled message type 0x%02x (%u bytes)", c->rem_host, m.msg_type, len - SV2_FRAME_HEADER_SIZE);
 			return 0;
 		}
 	}

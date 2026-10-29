@@ -431,3 +431,76 @@ int sv2_msg_submit_shares_error_decode(const unsigned char *payload, uint32_t le
 	sv2_read_str0_255(&r, &m->error_code);
 	return sv2_reader_finish(&r);
 }
+
+/////////////////////////////////
+// Frame to message
+/////////////////////////////////
+
+int sv2_msg_decode_frame(const unsigned char *frame, uint32_t len, T_SV2_MESSAGE *m) {
+	T_SV2_FRAME_HEADER h;
+	const unsigned char *p;
+	uint32_t plen;
+	int r = sv2_frame_header_parse(frame, len, &h);
+	if (r != SV2_OK) return r;
+	if (len - SV2_FRAME_HEADER_SIZE != h.msg_length) return SV2_ERR_INVALID;
+	m->extension_type = h.extension_type;
+	m->msg_type = h.msg_type;
+	if (sv2_frame_extension(&h) != SV2_EXTENSION_BASE) return SV2_ERR_UNSUPPORTED;
+	switch (h.msg_type) {
+		case SV2_MSG_SETUP_CONNECTION:
+		case SV2_MSG_SETUP_CONNECTION_SUCCESS:
+		case SV2_MSG_SETUP_CONNECTION_ERROR:
+		case SV2_MSG_CHANNEL_ENDPOINT_CHANGED:
+		case SV2_MSG_RECONNECT:
+		case SV2_MSG_OPEN_STANDARD_MINING_CHANNEL:
+		case SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS:
+		case SV2_MSG_OPEN_MINING_CHANNEL_ERROR:
+		case SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL:
+		case SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS:
+		case SV2_MSG_NEW_MINING_JOB:
+		case SV2_MSG_NEW_EXTENDED_MINING_JOB:
+		case SV2_MSG_SET_NEW_PREV_HASH:
+		case SV2_MSG_SET_TARGET:
+		case SV2_MSG_UPDATE_CHANNEL:
+		case SV2_MSG_UPDATE_CHANNEL_ERROR:
+		case SV2_MSG_CLOSE_CHANNEL:
+		case SV2_MSG_SET_EXTRANONCE_PREFIX:
+		case SV2_MSG_SUBMIT_SHARES_STANDARD:
+		case SV2_MSG_SUBMIT_SHARES_EXTENDED:
+		case SV2_MSG_SUBMIT_SHARES_SUCCESS:
+		case SV2_MSG_SUBMIT_SHARES_ERROR:
+		case SV2_MSG_SET_GROUP_CHANNEL:
+			break;
+		default:
+			return SV2_ERR_UNSUPPORTED;
+	}
+	if (sv2_frame_is_channel_msg(&h) != sv2_msg_has_channel_bit(h.msg_type)) return SV2_ERR_INVALID;
+	p = frame + SV2_FRAME_HEADER_SIZE;
+	plen = h.msg_length;
+	switch (h.msg_type) {
+		case SV2_MSG_SETUP_CONNECTION: return sv2_msg_setup_connection_decode(p, plen, &m->u.setup_connection);
+		case SV2_MSG_SETUP_CONNECTION_SUCCESS: return sv2_msg_setup_connection_success_decode(p, plen, &m->u.setup_connection_success);
+		case SV2_MSG_SETUP_CONNECTION_ERROR: return sv2_msg_setup_connection_error_decode(p, plen, &m->u.setup_connection_error);
+		case SV2_MSG_CHANNEL_ENDPOINT_CHANGED: return sv2_msg_channel_endpoint_changed_decode(p, plen, &m->u.channel_endpoint_changed);
+		case SV2_MSG_RECONNECT: return sv2_msg_reconnect_decode(p, plen, &m->u.reconnect);
+		case SV2_MSG_OPEN_STANDARD_MINING_CHANNEL: return sv2_msg_open_standard_mining_channel_decode(p, plen, &m->u.open_standard_mining_channel);
+		case SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS: return sv2_msg_open_standard_mining_channel_success_decode(p, plen, &m->u.open_standard_mining_channel_success);
+		case SV2_MSG_OPEN_MINING_CHANNEL_ERROR: return sv2_msg_open_mining_channel_error_decode(p, plen, &m->u.open_mining_channel_error);
+		case SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL: return sv2_msg_open_extended_mining_channel_decode(p, plen, &m->u.open_extended_mining_channel);
+		case SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS: return sv2_msg_open_extended_mining_channel_success_decode(p, plen, &m->u.open_extended_mining_channel_success);
+		case SV2_MSG_NEW_MINING_JOB: return sv2_msg_new_mining_job_decode(p, plen, &m->u.new_mining_job);
+		case SV2_MSG_NEW_EXTENDED_MINING_JOB: return sv2_msg_new_extended_mining_job_decode(p, plen, &m->u.new_extended_mining_job);
+		case SV2_MSG_SET_NEW_PREV_HASH: return sv2_msg_set_new_prev_hash_decode(p, plen, &m->u.set_new_prev_hash);
+		case SV2_MSG_SET_TARGET: return sv2_msg_set_target_decode(p, plen, &m->u.set_target);
+		case SV2_MSG_UPDATE_CHANNEL: return sv2_msg_update_channel_decode(p, plen, &m->u.update_channel);
+		case SV2_MSG_UPDATE_CHANNEL_ERROR: return sv2_msg_update_channel_error_decode(p, plen, &m->u.update_channel_error);
+		case SV2_MSG_CLOSE_CHANNEL: return sv2_msg_close_channel_decode(p, plen, &m->u.close_channel);
+		case SV2_MSG_SET_EXTRANONCE_PREFIX: return sv2_msg_set_extranonce_prefix_decode(p, plen, &m->u.set_extranonce_prefix);
+		case SV2_MSG_SUBMIT_SHARES_STANDARD: return sv2_msg_submit_shares_standard_decode(p, plen, &m->u.submit_shares_standard);
+		case SV2_MSG_SUBMIT_SHARES_EXTENDED: return sv2_msg_submit_shares_extended_decode(p, plen, &m->u.submit_shares_extended);
+		case SV2_MSG_SUBMIT_SHARES_SUCCESS: return sv2_msg_submit_shares_success_decode(p, plen, &m->u.submit_shares_success);
+		case SV2_MSG_SUBMIT_SHARES_ERROR: return sv2_msg_submit_shares_error_decode(p, plen, &m->u.submit_shares_error);
+		case SV2_MSG_SET_GROUP_CHANNEL: return sv2_msg_set_group_channel_decode(p, plen, &m->u.set_group_channel);
+		default: return SV2_ERR_UNSUPPORTED;
+	}
+}

@@ -25,6 +25,7 @@
 #define _SV2_MSG_MINING_H_
 
 #include "sv2_frame.h"
+#include "sv2_msg_common.h"
 
 // Mining protocol messages, spec section 5.  Only the messages a pool-side
 // role and a mining device exchange over standard and extended channels;
@@ -252,5 +253,47 @@ int sv2_msg_submit_shares_error_decode(const unsigned char *payload, uint32_t le
 
 int sv2_msg_set_group_channel_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_SET_GROUP_CHANNEL *m);
 int sv2_msg_set_group_channel_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_SET_GROUP_CHANNEL *m);
+
+// One decoded frame: the header fields and, for the common and mining
+// messages above, the message.  Which member of `u` is live follows from
+// `msg_type`.
+typedef struct {
+	uint16_t extension_type; // as in the header, channel_msg bit included
+	uint8_t msg_type;
+	union {
+		T_SV2_MSG_SETUP_CONNECTION setup_connection;
+		T_SV2_MSG_SETUP_CONNECTION_SUCCESS setup_connection_success;
+		T_SV2_MSG_SETUP_CONNECTION_ERROR setup_connection_error;
+		T_SV2_MSG_CHANNEL_ENDPOINT_CHANGED channel_endpoint_changed;
+		T_SV2_MSG_RECONNECT reconnect;
+		T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL open_standard_mining_channel;
+		T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS open_standard_mining_channel_success;
+		T_SV2_MSG_OPEN_MINING_CHANNEL_ERROR open_mining_channel_error;
+		T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL open_extended_mining_channel;
+		T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS open_extended_mining_channel_success;
+		T_SV2_MSG_NEW_MINING_JOB new_mining_job;
+		T_SV2_MSG_NEW_EXTENDED_MINING_JOB new_extended_mining_job;
+		T_SV2_MSG_SET_NEW_PREV_HASH set_new_prev_hash;
+		T_SV2_MSG_SET_TARGET set_target;
+		T_SV2_MSG_UPDATE_CHANNEL update_channel;
+		T_SV2_MSG_UPDATE_CHANNEL_ERROR update_channel_error;
+		T_SV2_MSG_CLOSE_CHANNEL close_channel;
+		T_SV2_MSG_SET_EXTRANONCE_PREFIX set_extranonce_prefix;
+		T_SV2_MSG_SUBMIT_SHARES_STANDARD submit_shares_standard;
+		T_SV2_MSG_SUBMIT_SHARES_EXTENDED submit_shares_extended;
+		T_SV2_MSG_SUBMIT_SHARES_SUCCESS submit_shares_success;
+		T_SV2_MSG_SUBMIT_SHARES_ERROR submit_shares_error;
+		T_SV2_MSG_SET_GROUP_CHANNEL set_group_channel;
+	} u;
+} T_SV2_MESSAGE;
+
+// Decode a whole plaintext frame (header and payload) into m.  Byte fields
+// of m point into frame.  SV2_ERR_UNSUPPORTED is a well-formed frame of an
+// extension, or of a message type, this layer has no decoder for; the
+// header fields of m are set so the caller can log it, and the caller
+// decides whether to ignore it (spec section 3.4.1 says to, for extensions
+// it has not negotiated).  A channel_msg bit that does not fit the message
+// is SV2_ERR_INVALID.
+int sv2_msg_decode_frame(const unsigned char *frame, uint32_t len, T_SV2_MESSAGE *m);
 
 #endif

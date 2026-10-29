@@ -1,8 +1,11 @@
 # sri-capi
 
 A C API over the Stratum V2 Reference Implementation crates
-(stratum-mining/stratum): the Noise handshake and transport, framing, and
-the common and mining messages, as a static library with a cbindgen header.
+(stratum-mining/stratum), laid out as SRI's own bindings (sv2-uniffi) are:
+`src/codec.rs` is the Noise handshake and the encrypted transport through
+`codec_sv2`, `src/messages.rs` the common and mining messages as plain
+records with one decoder and one encoder through `parsers_sv2`, which
+decides what a frame holds. A static library with a cbindgen header.
 `shim/` puts sv2.cc's own protocol interface on top of it, so DATUM
 Gateway's SV2 server builds against either implementation.
 

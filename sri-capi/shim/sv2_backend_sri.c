@@ -27,8 +27,9 @@
 // This file replaces src/sv2_codec.c, sv2_crypto_sodium.c, sv2_frame.c,
 // sv2_msg_common.c, sv2_msg_mining.c and sv2_noise.c, and goes with
 // sri-capi/shim/sv2_noise.h in place of src/sv2_noise.h.  Everything the
-// protocol does (Noise, framing, binary encoding) happens in the SRI crates;
-// what is here only moves fields between sv2.cc's structs and sv2_sri.h's.
+// protocol does (Noise, framing, binary encoding, which message a frame
+// holds) happens in the SRI crates; what is here only moves fields between
+// sv2.cc's structs and sv2_sri.h's records.
 //
 // Provided: every sv2_noise_* and sv2_msg_* function, sv2_frame_header_*,
 // the little endian and string helpers of sv2_codec.h, and
@@ -56,9 +57,17 @@ _Static_assert(SV2_SRI_ERR_CRYPTO == SV2_ERR_CRYPTO, "error codes");
 _Static_assert(SV2_SRI_ERR_STATE == SV2_ERR_STATE, "error codes");
 _Static_assert(SV2_SRI_ERR_CERT == SV2_ERR_CERT, "error codes");
 _Static_assert(SV2_SRI_ERR_TRAILING == SV2_ERR_TRAILING, "error codes");
+_Static_assert(SV2_SRI_ERR_UNSUPPORTED == SV2_ERR_UNSUPPORTED, "error codes");
 _Static_assert(SV2_SRI_ACT1_SIZE == SV2_NOISE_ACT1_SIZE, "handshake sizes");
 _Static_assert(SV2_SRI_ACT2_SIZE == SV2_NOISE_ACT2_SIZE, "handshake sizes");
 _Static_assert(SV2_SRI_ENCRYPTED_HEADER_SIZE == SV2_NOISE_ENC_HEADER_SIZE, "frame sizes");
+// So are the message type numbers.
+_Static_assert(SV2_SRI_MSG_SETUP_CONNECTION == SV2_MSG_SETUP_CONNECTION, "message types");
+_Static_assert(SV2_SRI_MSG_RECONNECT == SV2_MSG_RECONNECT, "message types");
+_Static_assert(SV2_SRI_MSG_OPEN_STANDARD_MINING_CHANNEL == SV2_MSG_OPEN_STANDARD_MINING_CHANNEL, "message types");
+_Static_assert(SV2_SRI_MSG_SUBMIT_SHARES_ERROR == SV2_MSG_SUBMIT_SHARES_ERROR, "message types");
+_Static_assert(SV2_SRI_MSG_NEW_EXTENDED_MINING_JOB == SV2_MSG_NEW_EXTENDED_MINING_JOB, "message types");
+_Static_assert(SV2_SRI_MSG_SET_GROUP_CHANNEL == SV2_MSG_SET_GROUP_CHANNEL, "message types");
 
 // binary_sv2 decodes from a mutable slice and never writes to it; sv2.cc's
 // decoders take a const payload.
@@ -298,477 +307,437 @@ int sv2_noise_read_frame(T_SV2_NOISE *n, const unsigned char *in, uint32_t in_le
 }
 
 /////////////////////////////////
+// Messages
+/////////////////////////////////
+
+// The records of sv2_sri.h mirror sv2.cc's structs field for field; the
+// functions below copy between them.  A frame is decoded by
+// sv2_sri_message_decode(), which lets parsers_sv2 decide what it holds;
+// the per-message decoders the tools use ask it for one message type and
+// check they got it.
+
+static int decode_one(uint8_t msg_type, const unsigned char *payload, uint32_t len, Sv2SriMessage *s) {
+	uint16_t ext = sv2_msg_has_channel_bit(msg_type) ? SV2_CHANNEL_MSG_BIT : 0;
+	int r = sv2_sri_message_decode(ext, msg_type, PAYLOAD(payload), len, s);
+	if (r != SV2_OK) return r;
+	return s->msg_type == msg_type ? SV2_OK : SV2_ERR_INVALID;
+}
+
 // Common messages
-/////////////////////////////////
 
-int sv2_msg_setup_connection_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_SETUP_CONNECTION *m) {
-	Sv2SriSetupConnection s;
-	s.protocol = m->protocol;
-	s.min_version = m->min_version;
-	s.max_version = m->max_version;
-	s.flags = m->flags;
-	s.endpoint_host = to_sri(m->endpoint_host);
-	s.endpoint_port = m->endpoint_port;
-	s.vendor = to_sri(m->vendor);
-	s.hardware_version = to_sri(m->hardware_version);
-	s.firmware = to_sri(m->firmware);
-	s.device_id = to_sri(m->device_id);
-	return sv2_sri_setup_connection_encode(&s, buf, cap);
+static void setup_connection_to_sri(Sv2SriSetupConnection *s, const T_SV2_MSG_SETUP_CONNECTION *m) {
+	s->protocol = m->protocol;
+	s->min_version = m->min_version;
+	s->max_version = m->max_version;
+	s->flags = m->flags;
+	s->endpoint_host = to_sri(m->endpoint_host);
+	s->endpoint_port = m->endpoint_port;
+	s->vendor = to_sri(m->vendor);
+	s->hardware_version = to_sri(m->hardware_version);
+	s->firmware = to_sri(m->firmware);
+	s->device_id = to_sri(m->device_id);
 }
 
-int sv2_msg_setup_connection_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_SETUP_CONNECTION *m) {
-	Sv2SriSetupConnection s;
-	int r = sv2_sri_setup_connection_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->protocol = s.protocol;
-	m->min_version = s.min_version;
-	m->max_version = s.max_version;
-	m->flags = s.flags;
-	m->endpoint_host = from_sri(s.endpoint_host);
-	m->endpoint_port = s.endpoint_port;
-	m->vendor = from_sri(s.vendor);
-	m->hardware_version = from_sri(s.hardware_version);
-	m->firmware = from_sri(s.firmware);
-	m->device_id = from_sri(s.device_id);
-	return SV2_OK;
+static void setup_connection_from_sri(T_SV2_MSG_SETUP_CONNECTION *m, const Sv2SriSetupConnection *s) {
+	m->protocol = s->protocol;
+	m->min_version = s->min_version;
+	m->max_version = s->max_version;
+	m->flags = s->flags;
+	m->endpoint_host = from_sri(s->endpoint_host);
+	m->endpoint_port = s->endpoint_port;
+	m->vendor = from_sri(s->vendor);
+	m->hardware_version = from_sri(s->hardware_version);
+	m->firmware = from_sri(s->firmware);
+	m->device_id = from_sri(s->device_id);
 }
 
-int sv2_msg_setup_connection_success_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_SETUP_CONNECTION_SUCCESS *m) {
-	Sv2SriSetupConnectionSuccess s;
-	s.used_version = m->used_version;
-	s.flags = m->flags;
-	return sv2_sri_setup_connection_success_encode(&s, buf, cap);
+static void setup_connection_success_to_sri(Sv2SriSetupConnectionSuccess *s, const T_SV2_MSG_SETUP_CONNECTION_SUCCESS *m) {
+	s->used_version = m->used_version;
+	s->flags = m->flags;
 }
 
-int sv2_msg_setup_connection_success_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_SETUP_CONNECTION_SUCCESS *m) {
-	Sv2SriSetupConnectionSuccess s;
-	int r = sv2_sri_setup_connection_success_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->used_version = s.used_version;
-	m->flags = s.flags;
-	return SV2_OK;
+static void setup_connection_success_from_sri(T_SV2_MSG_SETUP_CONNECTION_SUCCESS *m, const Sv2SriSetupConnectionSuccess *s) {
+	m->used_version = s->used_version;
+	m->flags = s->flags;
 }
 
-int sv2_msg_setup_connection_error_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_SETUP_CONNECTION_ERROR *m) {
-	Sv2SriSetupConnectionError s;
-	s.flags = m->flags;
-	s.error_code = to_sri(m->error_code);
-	return sv2_sri_setup_connection_error_encode(&s, buf, cap);
+static void setup_connection_error_to_sri(Sv2SriSetupConnectionError *s, const T_SV2_MSG_SETUP_CONNECTION_ERROR *m) {
+	s->flags = m->flags;
+	s->error_code = to_sri(m->error_code);
 }
 
-int sv2_msg_setup_connection_error_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_SETUP_CONNECTION_ERROR *m) {
-	Sv2SriSetupConnectionError s;
-	int r = sv2_sri_setup_connection_error_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->flags = s.flags;
-	m->error_code = from_sri(s.error_code);
-	return SV2_OK;
+static void setup_connection_error_from_sri(T_SV2_MSG_SETUP_CONNECTION_ERROR *m, const Sv2SriSetupConnectionError *s) {
+	m->flags = s->flags;
+	m->error_code = from_sri(s->error_code);
 }
 
-int sv2_msg_channel_endpoint_changed_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_CHANNEL_ENDPOINT_CHANGED *m) {
-	Sv2SriChannelEndpointChanged s;
-	s.channel_id = m->channel_id;
-	return sv2_sri_channel_endpoint_changed_encode(&s, buf, cap);
+static void channel_endpoint_changed_to_sri(Sv2SriChannelEndpointChanged *s, const T_SV2_MSG_CHANNEL_ENDPOINT_CHANGED *m) {
+	s->channel_id = m->channel_id;
 }
 
-int sv2_msg_channel_endpoint_changed_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_CHANNEL_ENDPOINT_CHANGED *m) {
-	Sv2SriChannelEndpointChanged s;
-	int r = sv2_sri_channel_endpoint_changed_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->channel_id = s.channel_id;
-	return SV2_OK;
+static void channel_endpoint_changed_from_sri(T_SV2_MSG_CHANNEL_ENDPOINT_CHANGED *m, const Sv2SriChannelEndpointChanged *s) {
+	m->channel_id = s->channel_id;
 }
 
-int sv2_msg_reconnect_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_RECONNECT *m) {
-	Sv2SriReconnect s;
-	s.new_host = to_sri(m->new_host);
-	s.new_port = m->new_port;
-	return sv2_sri_reconnect_encode(&s, buf, cap);
+static void reconnect_to_sri(Sv2SriReconnect *s, const T_SV2_MSG_RECONNECT *m) {
+	s->new_host = to_sri(m->new_host);
+	s->new_port = m->new_port;
 }
 
-int sv2_msg_reconnect_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_RECONNECT *m) {
-	Sv2SriReconnect s;
-	int r = sv2_sri_reconnect_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->new_host = from_sri(s.new_host);
-	m->new_port = s.new_port;
-	return SV2_OK;
+static void reconnect_from_sri(T_SV2_MSG_RECONNECT *m, const Sv2SriReconnect *s) {
+	m->new_host = from_sri(s->new_host);
+	m->new_port = s->new_port;
 }
 
-/////////////////////////////////
 // Mining: channels
-/////////////////////////////////
 
-int sv2_msg_open_standard_mining_channel_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL *m) {
-	Sv2SriOpenStandardMiningChannel s;
-	s.request_id = m->request_id;
-	s.user_identity = to_sri(m->user_identity);
-	s.nominal_hash_rate = m->nominal_hash_rate;
-	memcpy(s.max_target, m->max_target, 32);
-	return sv2_sri_open_standard_mining_channel_encode(&s, buf, cap);
+static void open_standard_mining_channel_to_sri(Sv2SriOpenStandardMiningChannel *s, const T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL *m) {
+	s->request_id = m->request_id;
+	s->user_identity = to_sri(m->user_identity);
+	s->nominal_hash_rate = m->nominal_hash_rate;
+	memcpy(s->max_target, m->max_target, 32);
 }
 
-int sv2_msg_open_standard_mining_channel_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL *m) {
-	Sv2SriOpenStandardMiningChannel s;
-	int r = sv2_sri_open_standard_mining_channel_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->request_id = s.request_id;
-	m->user_identity = from_sri(s.user_identity);
-	m->nominal_hash_rate = s.nominal_hash_rate;
-	memcpy(m->max_target, s.max_target, 32);
-	return SV2_OK;
+static void open_standard_mining_channel_from_sri(T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL *m, const Sv2SriOpenStandardMiningChannel *s) {
+	m->request_id = s->request_id;
+	m->user_identity = from_sri(s->user_identity);
+	m->nominal_hash_rate = s->nominal_hash_rate;
+	memcpy(m->max_target, s->max_target, 32);
 }
 
-int sv2_msg_open_standard_mining_channel_success_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS *m) {
-	Sv2SriOpenStandardMiningChannelSuccess s;
-	s.request_id = m->request_id;
-	s.channel_id = m->channel_id;
-	memcpy(s.target, m->target, 32);
-	s.extranonce_prefix = to_sri(m->extranonce_prefix);
-	s.group_channel_id = m->group_channel_id;
-	return sv2_sri_open_standard_mining_channel_success_encode(&s, buf, cap);
+static void open_standard_mining_channel_success_to_sri(Sv2SriOpenStandardMiningChannelSuccess *s, const T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS *m) {
+	s->request_id = m->request_id;
+	s->channel_id = m->channel_id;
+	memcpy(s->target, m->target, 32);
+	s->extranonce_prefix = to_sri(m->extranonce_prefix);
+	s->group_channel_id = m->group_channel_id;
 }
 
-int sv2_msg_open_standard_mining_channel_success_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS *m) {
-	Sv2SriOpenStandardMiningChannelSuccess s;
-	int r = sv2_sri_open_standard_mining_channel_success_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->request_id = s.request_id;
-	m->channel_id = s.channel_id;
-	memcpy(m->target, s.target, 32);
-	m->extranonce_prefix = from_sri(s.extranonce_prefix);
-	m->group_channel_id = s.group_channel_id;
-	return SV2_OK;
+static void open_standard_mining_channel_success_from_sri(T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS *m, const Sv2SriOpenStandardMiningChannelSuccess *s) {
+	m->request_id = s->request_id;
+	m->channel_id = s->channel_id;
+	memcpy(m->target, s->target, 32);
+	m->extranonce_prefix = from_sri(s->extranonce_prefix);
+	m->group_channel_id = s->group_channel_id;
 }
 
-int sv2_msg_open_mining_channel_error_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_OPEN_MINING_CHANNEL_ERROR *m) {
-	Sv2SriOpenMiningChannelError s;
-	s.request_id = m->request_id;
-	s.error_code = to_sri(m->error_code);
-	return sv2_sri_open_mining_channel_error_encode(&s, buf, cap);
+static void open_mining_channel_error_to_sri(Sv2SriOpenMiningChannelError *s, const T_SV2_MSG_OPEN_MINING_CHANNEL_ERROR *m) {
+	s->request_id = m->request_id;
+	s->error_code = to_sri(m->error_code);
 }
 
-int sv2_msg_open_mining_channel_error_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_OPEN_MINING_CHANNEL_ERROR *m) {
-	Sv2SriOpenMiningChannelError s;
-	int r = sv2_sri_open_mining_channel_error_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->request_id = s.request_id;
-	m->error_code = from_sri(s.error_code);
-	return SV2_OK;
+static void open_mining_channel_error_from_sri(T_SV2_MSG_OPEN_MINING_CHANNEL_ERROR *m, const Sv2SriOpenMiningChannelError *s) {
+	m->request_id = s->request_id;
+	m->error_code = from_sri(s->error_code);
 }
 
-int sv2_msg_open_extended_mining_channel_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL *m) {
-	Sv2SriOpenExtendedMiningChannel s;
-	s.request_id = m->request_id;
-	s.user_identity = to_sri(m->user_identity);
-	s.nominal_hash_rate = m->nominal_hash_rate;
-	memcpy(s.max_target, m->max_target, 32);
-	s.min_extranonce_size = m->min_extranonce_size;
-	return sv2_sri_open_extended_mining_channel_encode(&s, buf, cap);
+static void open_extended_mining_channel_to_sri(Sv2SriOpenExtendedMiningChannel *s, const T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL *m) {
+	s->request_id = m->request_id;
+	s->user_identity = to_sri(m->user_identity);
+	s->nominal_hash_rate = m->nominal_hash_rate;
+	memcpy(s->max_target, m->max_target, 32);
+	s->min_extranonce_size = m->min_extranonce_size;
 }
 
-int sv2_msg_open_extended_mining_channel_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL *m) {
-	Sv2SriOpenExtendedMiningChannel s;
-	int r = sv2_sri_open_extended_mining_channel_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->request_id = s.request_id;
-	m->user_identity = from_sri(s.user_identity);
-	m->nominal_hash_rate = s.nominal_hash_rate;
-	memcpy(m->max_target, s.max_target, 32);
-	m->min_extranonce_size = s.min_extranonce_size;
-	return SV2_OK;
+static void open_extended_mining_channel_from_sri(T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL *m, const Sv2SriOpenExtendedMiningChannel *s) {
+	m->request_id = s->request_id;
+	m->user_identity = from_sri(s->user_identity);
+	m->nominal_hash_rate = s->nominal_hash_rate;
+	memcpy(m->max_target, s->max_target, 32);
+	m->min_extranonce_size = s->min_extranonce_size;
 }
 
-int sv2_msg_open_extended_mining_channel_success_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS *m) {
-	Sv2SriOpenExtendedMiningChannelSuccess s;
-	s.request_id = m->request_id;
-	s.channel_id = m->channel_id;
-	memcpy(s.target, m->target, 32);
-	s.extranonce_size = m->extranonce_size;
-	s.extranonce_prefix = to_sri(m->extranonce_prefix);
-	s.group_channel_id = m->group_channel_id;
-	return sv2_sri_open_extended_mining_channel_success_encode(&s, buf, cap);
+static void open_extended_mining_channel_success_to_sri(Sv2SriOpenExtendedMiningChannelSuccess *s, const T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS *m) {
+	s->request_id = m->request_id;
+	s->channel_id = m->channel_id;
+	memcpy(s->target, m->target, 32);
+	s->extranonce_size = m->extranonce_size;
+	s->extranonce_prefix = to_sri(m->extranonce_prefix);
+	s->group_channel_id = m->group_channel_id;
 }
 
-int sv2_msg_open_extended_mining_channel_success_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS *m) {
-	Sv2SriOpenExtendedMiningChannelSuccess s;
-	int r = sv2_sri_open_extended_mining_channel_success_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->request_id = s.request_id;
-	m->channel_id = s.channel_id;
-	memcpy(m->target, s.target, 32);
-	m->extranonce_size = s.extranonce_size;
-	m->extranonce_prefix = from_sri(s.extranonce_prefix);
-	m->group_channel_id = s.group_channel_id;
-	return SV2_OK;
+static void open_extended_mining_channel_success_from_sri(T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS *m, const Sv2SriOpenExtendedMiningChannelSuccess *s) {
+	m->request_id = s->request_id;
+	m->channel_id = s->channel_id;
+	memcpy(m->target, s->target, 32);
+	m->extranonce_size = s->extranonce_size;
+	m->extranonce_prefix = from_sri(s->extranonce_prefix);
+	m->group_channel_id = s->group_channel_id;
 }
 
-int sv2_msg_update_channel_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_UPDATE_CHANNEL *m) {
-	Sv2SriUpdateChannel s;
-	s.channel_id = m->channel_id;
-	s.nominal_hash_rate = m->nominal_hash_rate;
-	memcpy(s.maximum_target, m->maximum_target, 32);
-	return sv2_sri_update_channel_encode(&s, buf, cap);
+static void update_channel_to_sri(Sv2SriUpdateChannel *s, const T_SV2_MSG_UPDATE_CHANNEL *m) {
+	s->channel_id = m->channel_id;
+	s->nominal_hash_rate = m->nominal_hash_rate;
+	memcpy(s->maximum_target, m->maximum_target, 32);
 }
 
-int sv2_msg_update_channel_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_UPDATE_CHANNEL *m) {
-	Sv2SriUpdateChannel s;
-	int r = sv2_sri_update_channel_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->channel_id = s.channel_id;
-	m->nominal_hash_rate = s.nominal_hash_rate;
-	memcpy(m->maximum_target, s.maximum_target, 32);
-	return SV2_OK;
+static void update_channel_from_sri(T_SV2_MSG_UPDATE_CHANNEL *m, const Sv2SriUpdateChannel *s) {
+	m->channel_id = s->channel_id;
+	m->nominal_hash_rate = s->nominal_hash_rate;
+	memcpy(m->maximum_target, s->maximum_target, 32);
 }
 
-int sv2_msg_update_channel_error_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_UPDATE_CHANNEL_ERROR *m) {
-	Sv2SriUpdateChannelError s;
-	s.channel_id = m->channel_id;
-	s.error_code = to_sri(m->error_code);
-	return sv2_sri_update_channel_error_encode(&s, buf, cap);
+static void update_channel_error_to_sri(Sv2SriUpdateChannelError *s, const T_SV2_MSG_UPDATE_CHANNEL_ERROR *m) {
+	s->channel_id = m->channel_id;
+	s->error_code = to_sri(m->error_code);
 }
 
-int sv2_msg_update_channel_error_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_UPDATE_CHANNEL_ERROR *m) {
-	Sv2SriUpdateChannelError s;
-	int r = sv2_sri_update_channel_error_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->channel_id = s.channel_id;
-	m->error_code = from_sri(s.error_code);
-	return SV2_OK;
+static void update_channel_error_from_sri(T_SV2_MSG_UPDATE_CHANNEL_ERROR *m, const Sv2SriUpdateChannelError *s) {
+	m->channel_id = s->channel_id;
+	m->error_code = from_sri(s->error_code);
 }
 
-int sv2_msg_close_channel_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_CLOSE_CHANNEL *m) {
-	Sv2SriCloseChannel s;
-	s.channel_id = m->channel_id;
-	s.reason_code = to_sri(m->reason_code);
-	return sv2_sri_close_channel_encode(&s, buf, cap);
+static void close_channel_to_sri(Sv2SriCloseChannel *s, const T_SV2_MSG_CLOSE_CHANNEL *m) {
+	s->channel_id = m->channel_id;
+	s->reason_code = to_sri(m->reason_code);
 }
 
-int sv2_msg_close_channel_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_CLOSE_CHANNEL *m) {
-	Sv2SriCloseChannel s;
-	int r = sv2_sri_close_channel_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->channel_id = s.channel_id;
-	m->reason_code = from_sri(s.reason_code);
-	return SV2_OK;
+static void close_channel_from_sri(T_SV2_MSG_CLOSE_CHANNEL *m, const Sv2SriCloseChannel *s) {
+	m->channel_id = s->channel_id;
+	m->reason_code = from_sri(s->reason_code);
 }
 
-int sv2_msg_set_extranonce_prefix_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_SET_EXTRANONCE_PREFIX *m) {
-	Sv2SriSetExtranoncePrefix s;
-	s.channel_id = m->channel_id;
-	s.extranonce_prefix = to_sri(m->extranonce_prefix);
-	return sv2_sri_set_extranonce_prefix_encode(&s, buf, cap);
+static void set_extranonce_prefix_to_sri(Sv2SriSetExtranoncePrefix *s, const T_SV2_MSG_SET_EXTRANONCE_PREFIX *m) {
+	s->channel_id = m->channel_id;
+	s->extranonce_prefix = to_sri(m->extranonce_prefix);
 }
 
-int sv2_msg_set_extranonce_prefix_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_SET_EXTRANONCE_PREFIX *m) {
-	Sv2SriSetExtranoncePrefix s;
-	int r = sv2_sri_set_extranonce_prefix_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->channel_id = s.channel_id;
-	m->extranonce_prefix = from_sri(s.extranonce_prefix);
-	return SV2_OK;
+static void set_extranonce_prefix_from_sri(T_SV2_MSG_SET_EXTRANONCE_PREFIX *m, const Sv2SriSetExtranoncePrefix *s) {
+	m->channel_id = s->channel_id;
+	m->extranonce_prefix = from_sri(s->extranonce_prefix);
 }
 
-int sv2_msg_set_target_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_SET_TARGET *m) {
-	Sv2SriSetTarget s;
-	s.channel_id = m->channel_id;
-	memcpy(s.maximum_target, m->maximum_target, 32);
-	return sv2_sri_set_target_encode(&s, buf, cap);
+static void set_target_to_sri(Sv2SriSetTarget *s, const T_SV2_MSG_SET_TARGET *m) {
+	s->channel_id = m->channel_id;
+	memcpy(s->maximum_target, m->maximum_target, 32);
 }
 
-int sv2_msg_set_target_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_SET_TARGET *m) {
-	Sv2SriSetTarget s;
-	int r = sv2_sri_set_target_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->channel_id = s.channel_id;
-	memcpy(m->maximum_target, s.maximum_target, 32);
-	return SV2_OK;
+static void set_target_from_sri(T_SV2_MSG_SET_TARGET *m, const Sv2SriSetTarget *s) {
+	m->channel_id = s->channel_id;
+	memcpy(m->maximum_target, s->maximum_target, 32);
 }
 
-int sv2_msg_set_group_channel_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_SET_GROUP_CHANNEL *m) {
-	Sv2SriSetGroupChannel s;
-	s.group_channel_id = m->group_channel_id;
-	s.channel_ids_count = m->channel_ids_count;
-	s.channel_ids = to_sri(m->channel_ids);
-	return sv2_sri_set_group_channel_encode(&s, buf, cap);
+static void set_group_channel_to_sri(Sv2SriSetGroupChannel *s, const T_SV2_MSG_SET_GROUP_CHANNEL *m) {
+	s->group_channel_id = m->group_channel_id;
+	s->channel_ids_count = m->channel_ids_count;
+	s->channel_ids = to_sri(m->channel_ids);
 }
 
-int sv2_msg_set_group_channel_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_SET_GROUP_CHANNEL *m) {
-	Sv2SriSetGroupChannel s;
-	int r = sv2_sri_set_group_channel_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->group_channel_id = s.group_channel_id;
-	m->channel_ids_count = s.channel_ids_count;
-	m->channel_ids = from_sri(s.channel_ids);
-	return SV2_OK;
+static void set_group_channel_from_sri(T_SV2_MSG_SET_GROUP_CHANNEL *m, const Sv2SriSetGroupChannel *s) {
+	m->group_channel_id = s->group_channel_id;
+	m->channel_ids_count = s->channel_ids_count;
+	m->channel_ids = from_sri(s->channel_ids);
 }
 
-/////////////////////////////////
 // Mining: jobs and shares
-/////////////////////////////////
 
-int sv2_msg_new_mining_job_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_NEW_MINING_JOB *m) {
-	Sv2SriNewMiningJob s;
-	s.channel_id = m->channel_id;
-	s.job_id = m->job_id;
-	s.has_min_ntime = m->has_min_ntime;
-	s.min_ntime = m->min_ntime;
-	s.version = m->version;
-	memcpy(s.merkle_root, m->merkle_root, 32);
-	return sv2_sri_new_mining_job_encode(&s, buf, cap);
+static void new_mining_job_to_sri(Sv2SriNewMiningJob *s, const T_SV2_MSG_NEW_MINING_JOB *m) {
+	s->channel_id = m->channel_id;
+	s->job_id = m->job_id;
+	s->has_min_ntime = m->has_min_ntime;
+	s->min_ntime = m->min_ntime;
+	s->version = m->version;
+	memcpy(s->merkle_root, m->merkle_root, 32);
 }
 
-int sv2_msg_new_mining_job_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_NEW_MINING_JOB *m) {
-	Sv2SriNewMiningJob s;
-	int r = sv2_sri_new_mining_job_decode(PAYLOAD(payload), len, &s);
+static void new_mining_job_from_sri(T_SV2_MSG_NEW_MINING_JOB *m, const Sv2SriNewMiningJob *s) {
+	m->channel_id = s->channel_id;
+	m->job_id = s->job_id;
+	m->has_min_ntime = s->has_min_ntime;
+	m->min_ntime = s->min_ntime;
+	m->version = s->version;
+	memcpy(m->merkle_root, s->merkle_root, 32);
+}
+
+static void new_extended_mining_job_to_sri(Sv2SriNewExtendedMiningJob *s, const T_SV2_MSG_NEW_EXTENDED_MINING_JOB *m) {
+	s->channel_id = m->channel_id;
+	s->job_id = m->job_id;
+	s->has_min_ntime = m->has_min_ntime;
+	s->min_ntime = m->min_ntime;
+	s->version = m->version;
+	s->version_rolling_allowed = m->version_rolling_allowed;
+	s->merkle_path_count = m->merkle_path_count;
+	s->merkle_path = to_sri(m->merkle_path);
+	s->coinbase_tx_prefix = to_sri(m->coinbase_tx_prefix);
+	s->coinbase_tx_suffix = to_sri(m->coinbase_tx_suffix);
+}
+
+static void new_extended_mining_job_from_sri(T_SV2_MSG_NEW_EXTENDED_MINING_JOB *m, const Sv2SriNewExtendedMiningJob *s) {
+	m->channel_id = s->channel_id;
+	m->job_id = s->job_id;
+	m->has_min_ntime = s->has_min_ntime;
+	m->min_ntime = s->min_ntime;
+	m->version = s->version;
+	m->version_rolling_allowed = s->version_rolling_allowed;
+	m->merkle_path_count = s->merkle_path_count;
+	m->merkle_path = from_sri(s->merkle_path);
+	m->coinbase_tx_prefix = from_sri(s->coinbase_tx_prefix);
+	m->coinbase_tx_suffix = from_sri(s->coinbase_tx_suffix);
+}
+
+static void set_new_prev_hash_to_sri(Sv2SriSetNewPrevHash *s, const T_SV2_MSG_SET_NEW_PREV_HASH *m) {
+	s->channel_id = m->channel_id;
+	s->job_id = m->job_id;
+	memcpy(s->prev_hash, m->prev_hash, 32);
+	s->min_ntime = m->min_ntime;
+	s->nbits = m->nbits;
+}
+
+static void set_new_prev_hash_from_sri(T_SV2_MSG_SET_NEW_PREV_HASH *m, const Sv2SriSetNewPrevHash *s) {
+	m->channel_id = s->channel_id;
+	m->job_id = s->job_id;
+	memcpy(m->prev_hash, s->prev_hash, 32);
+	m->min_ntime = s->min_ntime;
+	m->nbits = s->nbits;
+}
+
+static void submit_shares_standard_to_sri(Sv2SriSubmitSharesStandard *s, const T_SV2_MSG_SUBMIT_SHARES_STANDARD *m) {
+	s->channel_id = m->channel_id;
+	s->sequence_number = m->sequence_number;
+	s->job_id = m->job_id;
+	s->nonce = m->nonce;
+	s->ntime = m->ntime;
+	s->version = m->version;
+}
+
+static void submit_shares_standard_from_sri(T_SV2_MSG_SUBMIT_SHARES_STANDARD *m, const Sv2SriSubmitSharesStandard *s) {
+	m->channel_id = s->channel_id;
+	m->sequence_number = s->sequence_number;
+	m->job_id = s->job_id;
+	m->nonce = s->nonce;
+	m->ntime = s->ntime;
+	m->version = s->version;
+}
+
+static void submit_shares_extended_to_sri(Sv2SriSubmitSharesExtended *s, const T_SV2_MSG_SUBMIT_SHARES_EXTENDED *m) {
+	s->channel_id = m->channel_id;
+	s->sequence_number = m->sequence_number;
+	s->job_id = m->job_id;
+	s->nonce = m->nonce;
+	s->ntime = m->ntime;
+	s->version = m->version;
+	s->extranonce = to_sri(m->extranonce);
+}
+
+static void submit_shares_extended_from_sri(T_SV2_MSG_SUBMIT_SHARES_EXTENDED *m, const Sv2SriSubmitSharesExtended *s) {
+	m->channel_id = s->channel_id;
+	m->sequence_number = s->sequence_number;
+	m->job_id = s->job_id;
+	m->nonce = s->nonce;
+	m->ntime = s->ntime;
+	m->version = s->version;
+	m->extranonce = from_sri(s->extranonce);
+}
+
+static void submit_shares_success_to_sri(Sv2SriSubmitSharesSuccess *s, const T_SV2_MSG_SUBMIT_SHARES_SUCCESS *m) {
+	s->channel_id = m->channel_id;
+	s->last_sequence_number = m->last_sequence_number;
+	s->new_submits_accepted_count = m->new_submits_accepted_count;
+	s->new_shares_sum = m->new_shares_sum;
+}
+
+static void submit_shares_success_from_sri(T_SV2_MSG_SUBMIT_SHARES_SUCCESS *m, const Sv2SriSubmitSharesSuccess *s) {
+	m->channel_id = s->channel_id;
+	m->last_sequence_number = s->last_sequence_number;
+	m->new_submits_accepted_count = s->new_submits_accepted_count;
+	m->new_shares_sum = s->new_shares_sum;
+}
+
+static void submit_shares_error_to_sri(Sv2SriSubmitSharesError *s, const T_SV2_MSG_SUBMIT_SHARES_ERROR *m) {
+	s->channel_id = m->channel_id;
+	s->sequence_number = m->sequence_number;
+	s->error_code = to_sri(m->error_code);
+}
+
+static void submit_shares_error_from_sri(T_SV2_MSG_SUBMIT_SHARES_ERROR *m, const Sv2SriSubmitSharesError *s) {
+	m->channel_id = s->channel_id;
+	m->sequence_number = s->sequence_number;
+	m->error_code = from_sri(s->error_code);
+}
+
+// sv2.cc's per-message functions: build the record and let the crates
+// frame it, or ask for one message and copy the record out.
+
+#define SRI_ENCODE(fn, T, member, MSG)                                               \
+	int sv2_msg_##fn##_encode(unsigned char *buf, uint32_t cap, const T *m) {         \
+		Sv2SriMessage s;                                                              \
+		s.msg_type = MSG;                                                             \
+		fn##_to_sri(&s.u.member, m);                                                  \
+		return sv2_sri_message_encode(&s, buf, cap);                                  \
+	}
+
+#define SRI_DECODE(fn, T, member, MSG)                                               \
+	int sv2_msg_##fn##_decode(const unsigned char *payload, uint32_t len, T *m) {     \
+		Sv2SriMessage s;                                                              \
+		int r = decode_one(MSG, payload, len, &s);                                    \
+		if (r != SV2_OK) return r;                                                    \
+		fn##_from_sri(m, &s.u.member);                                                \
+		return SV2_OK;                                                                \
+	}
+
+#define SRI_MESSAGE(fn, T, member, MSG) SRI_ENCODE(fn, T, member, MSG) SRI_DECODE(fn, T, member, MSG)
+
+SRI_MESSAGE(setup_connection, T_SV2_MSG_SETUP_CONNECTION, setup_connection, SV2_MSG_SETUP_CONNECTION)
+SRI_MESSAGE(setup_connection_success, T_SV2_MSG_SETUP_CONNECTION_SUCCESS, setup_connection_success, SV2_MSG_SETUP_CONNECTION_SUCCESS)
+SRI_MESSAGE(setup_connection_error, T_SV2_MSG_SETUP_CONNECTION_ERROR, setup_connection_error, SV2_MSG_SETUP_CONNECTION_ERROR)
+SRI_MESSAGE(channel_endpoint_changed, T_SV2_MSG_CHANNEL_ENDPOINT_CHANGED, channel_endpoint_changed, SV2_MSG_CHANNEL_ENDPOINT_CHANGED)
+SRI_MESSAGE(reconnect, T_SV2_MSG_RECONNECT, reconnect, SV2_MSG_RECONNECT)
+SRI_MESSAGE(open_standard_mining_channel, T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL, open_standard_mining_channel, SV2_MSG_OPEN_STANDARD_MINING_CHANNEL)
+SRI_MESSAGE(open_standard_mining_channel_success, T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS, open_standard_mining_channel_success, SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS)
+SRI_MESSAGE(open_mining_channel_error, T_SV2_MSG_OPEN_MINING_CHANNEL_ERROR, open_mining_channel_error, SV2_MSG_OPEN_MINING_CHANNEL_ERROR)
+SRI_MESSAGE(open_extended_mining_channel, T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL, open_extended_mining_channel, SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL)
+SRI_MESSAGE(open_extended_mining_channel_success, T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS, open_extended_mining_channel_success, SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS)
+SRI_MESSAGE(update_channel, T_SV2_MSG_UPDATE_CHANNEL, update_channel, SV2_MSG_UPDATE_CHANNEL)
+SRI_MESSAGE(update_channel_error, T_SV2_MSG_UPDATE_CHANNEL_ERROR, update_channel_error, SV2_MSG_UPDATE_CHANNEL_ERROR)
+SRI_MESSAGE(close_channel, T_SV2_MSG_CLOSE_CHANNEL, close_channel, SV2_MSG_CLOSE_CHANNEL)
+SRI_MESSAGE(set_extranonce_prefix, T_SV2_MSG_SET_EXTRANONCE_PREFIX, set_extranonce_prefix, SV2_MSG_SET_EXTRANONCE_PREFIX)
+SRI_MESSAGE(set_target, T_SV2_MSG_SET_TARGET, set_target, SV2_MSG_SET_TARGET)
+SRI_MESSAGE(set_group_channel, T_SV2_MSG_SET_GROUP_CHANNEL, set_group_channel, SV2_MSG_SET_GROUP_CHANNEL)
+SRI_MESSAGE(new_mining_job, T_SV2_MSG_NEW_MINING_JOB, new_mining_job, SV2_MSG_NEW_MINING_JOB)
+SRI_MESSAGE(new_extended_mining_job, T_SV2_MSG_NEW_EXTENDED_MINING_JOB, new_extended_mining_job, SV2_MSG_NEW_EXTENDED_MINING_JOB)
+SRI_MESSAGE(set_new_prev_hash, T_SV2_MSG_SET_NEW_PREV_HASH, set_new_prev_hash, SV2_MSG_SET_NEW_PREV_HASH)
+SRI_MESSAGE(submit_shares_standard, T_SV2_MSG_SUBMIT_SHARES_STANDARD, submit_shares_standard, SV2_MSG_SUBMIT_SHARES_STANDARD)
+SRI_MESSAGE(submit_shares_extended, T_SV2_MSG_SUBMIT_SHARES_EXTENDED, submit_shares_extended, SV2_MSG_SUBMIT_SHARES_EXTENDED)
+SRI_MESSAGE(submit_shares_success, T_SV2_MSG_SUBMIT_SHARES_SUCCESS, submit_shares_success, SV2_MSG_SUBMIT_SHARES_SUCCESS)
+SRI_MESSAGE(submit_shares_error, T_SV2_MSG_SUBMIT_SHARES_ERROR, submit_shares_error, SV2_MSG_SUBMIT_SHARES_ERROR)
+
+// A whole frame: parsers_sv2 says which message it holds, or that it is
+// one this layer has no record for.
+int sv2_msg_decode_frame(const unsigned char *frame, uint32_t len, T_SV2_MESSAGE *m) {
+	T_SV2_FRAME_HEADER h;
+	Sv2SriMessage s;
+	int r = sv2_frame_header_parse(frame, len, &h);
 	if (r != SV2_OK) return r;
-	m->channel_id = s.channel_id;
-	m->job_id = s.job_id;
-	m->has_min_ntime = s.has_min_ntime;
-	m->min_ntime = s.min_ntime;
-	m->version = s.version;
-	memcpy(m->merkle_root, s.merkle_root, 32);
-	return SV2_OK;
-}
-
-int sv2_msg_new_extended_mining_job_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_NEW_EXTENDED_MINING_JOB *m) {
-	Sv2SriNewExtendedMiningJob s;
-	s.channel_id = m->channel_id;
-	s.job_id = m->job_id;
-	s.has_min_ntime = m->has_min_ntime;
-	s.min_ntime = m->min_ntime;
-	s.version = m->version;
-	s.version_rolling_allowed = m->version_rolling_allowed;
-	s.merkle_path_count = m->merkle_path_count;
-	s.merkle_path = to_sri(m->merkle_path);
-	s.coinbase_tx_prefix = to_sri(m->coinbase_tx_prefix);
-	s.coinbase_tx_suffix = to_sri(m->coinbase_tx_suffix);
-	return sv2_sri_new_extended_mining_job_encode(&s, buf, cap);
-}
-
-int sv2_msg_new_extended_mining_job_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_NEW_EXTENDED_MINING_JOB *m) {
-	Sv2SriNewExtendedMiningJob s;
-	int r = sv2_sri_new_extended_mining_job_decode(PAYLOAD(payload), len, &s);
+	if (len - SV2_FRAME_HEADER_SIZE != h.msg_length) return SV2_ERR_INVALID;
+	m->extension_type = h.extension_type;
+	m->msg_type = h.msg_type;
+	r = sv2_sri_message_decode(h.extension_type, h.msg_type, PAYLOAD(frame + SV2_FRAME_HEADER_SIZE), h.msg_length, &s);
 	if (r != SV2_OK) return r;
-	m->channel_id = s.channel_id;
-	m->job_id = s.job_id;
-	m->has_min_ntime = s.has_min_ntime;
-	m->min_ntime = s.min_ntime;
-	m->version = s.version;
-	m->version_rolling_allowed = s.version_rolling_allowed;
-	m->merkle_path_count = s.merkle_path_count;
-	m->merkle_path = from_sri(s.merkle_path);
-	m->coinbase_tx_prefix = from_sri(s.coinbase_tx_prefix);
-	m->coinbase_tx_suffix = from_sri(s.coinbase_tx_suffix);
-	return SV2_OK;
-}
-
-int sv2_msg_set_new_prev_hash_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_SET_NEW_PREV_HASH *m) {
-	Sv2SriSetNewPrevHash s;
-	s.channel_id = m->channel_id;
-	s.job_id = m->job_id;
-	memcpy(s.prev_hash, m->prev_hash, 32);
-	s.min_ntime = m->min_ntime;
-	s.nbits = m->nbits;
-	return sv2_sri_set_new_prev_hash_encode(&s, buf, cap);
-}
-
-int sv2_msg_set_new_prev_hash_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_SET_NEW_PREV_HASH *m) {
-	Sv2SriSetNewPrevHash s;
-	int r = sv2_sri_set_new_prev_hash_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->channel_id = s.channel_id;
-	m->job_id = s.job_id;
-	memcpy(m->prev_hash, s.prev_hash, 32);
-	m->min_ntime = s.min_ntime;
-	m->nbits = s.nbits;
-	return SV2_OK;
-}
-
-int sv2_msg_submit_shares_standard_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_SUBMIT_SHARES_STANDARD *m) {
-	Sv2SriSubmitSharesStandard s;
-	s.channel_id = m->channel_id;
-	s.sequence_number = m->sequence_number;
-	s.job_id = m->job_id;
-	s.nonce = m->nonce;
-	s.ntime = m->ntime;
-	s.version = m->version;
-	return sv2_sri_submit_shares_standard_encode(&s, buf, cap);
-}
-
-int sv2_msg_submit_shares_standard_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_SUBMIT_SHARES_STANDARD *m) {
-	Sv2SriSubmitSharesStandard s;
-	int r = sv2_sri_submit_shares_standard_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->channel_id = s.channel_id;
-	m->sequence_number = s.sequence_number;
-	m->job_id = s.job_id;
-	m->nonce = s.nonce;
-	m->ntime = s.ntime;
-	m->version = s.version;
-	return SV2_OK;
-}
-
-int sv2_msg_submit_shares_extended_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_SUBMIT_SHARES_EXTENDED *m) {
-	Sv2SriSubmitSharesExtended s;
-	s.channel_id = m->channel_id;
-	s.sequence_number = m->sequence_number;
-	s.job_id = m->job_id;
-	s.nonce = m->nonce;
-	s.ntime = m->ntime;
-	s.version = m->version;
-	s.extranonce = to_sri(m->extranonce);
-	return sv2_sri_submit_shares_extended_encode(&s, buf, cap);
-}
-
-int sv2_msg_submit_shares_extended_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_SUBMIT_SHARES_EXTENDED *m) {
-	Sv2SriSubmitSharesExtended s;
-	int r = sv2_sri_submit_shares_extended_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->channel_id = s.channel_id;
-	m->sequence_number = s.sequence_number;
-	m->job_id = s.job_id;
-	m->nonce = s.nonce;
-	m->ntime = s.ntime;
-	m->version = s.version;
-	m->extranonce = from_sri(s.extranonce);
-	return SV2_OK;
-}
-
-int sv2_msg_submit_shares_success_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_SUBMIT_SHARES_SUCCESS *m) {
-	Sv2SriSubmitSharesSuccess s;
-	s.channel_id = m->channel_id;
-	s.last_sequence_number = m->last_sequence_number;
-	s.new_submits_accepted_count = m->new_submits_accepted_count;
-	s.new_shares_sum = m->new_shares_sum;
-	return sv2_sri_submit_shares_success_encode(&s, buf, cap);
-}
-
-int sv2_msg_submit_shares_success_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_SUBMIT_SHARES_SUCCESS *m) {
-	Sv2SriSubmitSharesSuccess s;
-	int r = sv2_sri_submit_shares_success_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->channel_id = s.channel_id;
-	m->last_sequence_number = s.last_sequence_number;
-	m->new_submits_accepted_count = s.new_submits_accepted_count;
-	m->new_shares_sum = s.new_shares_sum;
-	return SV2_OK;
-}
-
-int sv2_msg_submit_shares_error_encode(unsigned char *buf, uint32_t cap, const T_SV2_MSG_SUBMIT_SHARES_ERROR *m) {
-	Sv2SriSubmitSharesError s;
-	s.channel_id = m->channel_id;
-	s.sequence_number = m->sequence_number;
-	s.error_code = to_sri(m->error_code);
-	return sv2_sri_submit_shares_error_encode(&s, buf, cap);
-}
-
-int sv2_msg_submit_shares_error_decode(const unsigned char *payload, uint32_t len, T_SV2_MSG_SUBMIT_SHARES_ERROR *m) {
-	Sv2SriSubmitSharesError s;
-	int r = sv2_sri_submit_shares_error_decode(PAYLOAD(payload), len, &s);
-	if (r != SV2_OK) return r;
-	m->channel_id = s.channel_id;
-	m->sequence_number = s.sequence_number;
-	m->error_code = from_sri(s.error_code);
+	switch (s.msg_type) {
+		case SV2_MSG_SETUP_CONNECTION: setup_connection_from_sri(&m->u.setup_connection, &s.u.setup_connection); break;
+		case SV2_MSG_SETUP_CONNECTION_SUCCESS: setup_connection_success_from_sri(&m->u.setup_connection_success, &s.u.setup_connection_success); break;
+		case SV2_MSG_SETUP_CONNECTION_ERROR: setup_connection_error_from_sri(&m->u.setup_connection_error, &s.u.setup_connection_error); break;
+		case SV2_MSG_CHANNEL_ENDPOINT_CHANGED: channel_endpoint_changed_from_sri(&m->u.channel_endpoint_changed, &s.u.channel_endpoint_changed); break;
+		case SV2_MSG_RECONNECT: reconnect_from_sri(&m->u.reconnect, &s.u.reconnect); break;
+		case SV2_MSG_OPEN_STANDARD_MINING_CHANNEL: open_standard_mining_channel_from_sri(&m->u.open_standard_mining_channel, &s.u.open_standard_mining_channel); break;
+		case SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS: open_standard_mining_channel_success_from_sri(&m->u.open_standard_mining_channel_success, &s.u.open_standard_mining_channel_success); break;
+		case SV2_MSG_OPEN_MINING_CHANNEL_ERROR: open_mining_channel_error_from_sri(&m->u.open_mining_channel_error, &s.u.open_mining_channel_error); break;
+		case SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL: open_extended_mining_channel_from_sri(&m->u.open_extended_mining_channel, &s.u.open_extended_mining_channel); break;
+		case SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS: open_extended_mining_channel_success_from_sri(&m->u.open_extended_mining_channel_success, &s.u.open_extended_mining_channel_success); break;
+		case SV2_MSG_UPDATE_CHANNEL: update_channel_from_sri(&m->u.update_channel, &s.u.update_channel); break;
+		case SV2_MSG_UPDATE_CHANNEL_ERROR: update_channel_error_from_sri(&m->u.update_channel_error, &s.u.update_channel_error); break;
+		case SV2_MSG_CLOSE_CHANNEL: close_channel_from_sri(&m->u.close_channel, &s.u.close_channel); break;
+		case SV2_MSG_SET_EXTRANONCE_PREFIX: set_extranonce_prefix_from_sri(&m->u.set_extranonce_prefix, &s.u.set_extranonce_prefix); break;
+		case SV2_MSG_SET_TARGET: set_target_from_sri(&m->u.set_target, &s.u.set_target); break;
+		case SV2_MSG_SET_GROUP_CHANNEL: set_group_channel_from_sri(&m->u.set_group_channel, &s.u.set_group_channel); break;
+		case SV2_MSG_NEW_MINING_JOB: new_mining_job_from_sri(&m->u.new_mining_job, &s.u.new_mining_job); break;
+		case SV2_MSG_NEW_EXTENDED_MINING_JOB: new_extended_mining_job_from_sri(&m->u.new_extended_mining_job, &s.u.new_extended_mining_job); break;
+		case SV2_MSG_SET_NEW_PREV_HASH: set_new_prev_hash_from_sri(&m->u.set_new_prev_hash, &s.u.set_new_prev_hash); break;
+		case SV2_MSG_SUBMIT_SHARES_STANDARD: submit_shares_standard_from_sri(&m->u.submit_shares_standard, &s.u.submit_shares_standard); break;
+		case SV2_MSG_SUBMIT_SHARES_EXTENDED: submit_shares_extended_from_sri(&m->u.submit_shares_extended, &s.u.submit_shares_extended); break;
+		case SV2_MSG_SUBMIT_SHARES_SUCCESS: submit_shares_success_from_sri(&m->u.submit_shares_success, &s.u.submit_shares_success); break;
+		case SV2_MSG_SUBMIT_SHARES_ERROR: submit_shares_error_from_sri(&m->u.submit_shares_error, &s.u.submit_shares_error); break;
+		default: return SV2_ERR_UNSUPPORTED;
+	}
 	return SV2_OK;
 }
