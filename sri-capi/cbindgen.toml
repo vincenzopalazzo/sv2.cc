@@ -44,7 +44,7 @@ after_includes = """
  *     exactly one message (SV2_SRI_ERR_TRAILING otherwise).  Byte fields
  *     of out point into payload and stay valid as long as it does.
  *     binary_sv2 decodes from a mutable slice, hence the non-const
- *     pointer; the bytes are never written.
+ *     pointer; the bytes are left as they were.
  *
  *   All pointers must be valid for the sizes given; NULL where a value is
  *   required returns SV2_SRI_ERR_INVALID.

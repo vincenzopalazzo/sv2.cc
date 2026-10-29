@@ -64,10 +64,27 @@ _Static_assert(SV2_SRI_ACT2_SIZE == SV2_NOISE_ACT2_SIZE, "handshake sizes");
 _Static_assert(SV2_SRI_ENCRYPTED_HEADER_SIZE == SV2_NOISE_ENC_HEADER_SIZE, "frame sizes");
 // So are the message type numbers.
 _Static_assert(SV2_SRI_MSG_SETUP_CONNECTION == SV2_MSG_SETUP_CONNECTION, "message types");
+_Static_assert(SV2_SRI_MSG_SETUP_CONNECTION_SUCCESS == SV2_MSG_SETUP_CONNECTION_SUCCESS, "message types");
+_Static_assert(SV2_SRI_MSG_SETUP_CONNECTION_ERROR == SV2_MSG_SETUP_CONNECTION_ERROR, "message types");
+_Static_assert(SV2_SRI_MSG_CHANNEL_ENDPOINT_CHANGED == SV2_MSG_CHANNEL_ENDPOINT_CHANGED, "message types");
 _Static_assert(SV2_SRI_MSG_RECONNECT == SV2_MSG_RECONNECT, "message types");
 _Static_assert(SV2_SRI_MSG_OPEN_STANDARD_MINING_CHANNEL == SV2_MSG_OPEN_STANDARD_MINING_CHANNEL, "message types");
+_Static_assert(SV2_SRI_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS == SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS, "message types");
+_Static_assert(SV2_SRI_MSG_OPEN_MINING_CHANNEL_ERROR == SV2_MSG_OPEN_MINING_CHANNEL_ERROR, "message types");
+_Static_assert(SV2_SRI_MSG_OPEN_EXTENDED_MINING_CHANNEL == SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL, "message types");
+_Static_assert(SV2_SRI_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS == SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS, "message types");
+_Static_assert(SV2_SRI_MSG_NEW_MINING_JOB == SV2_MSG_NEW_MINING_JOB, "message types");
+_Static_assert(SV2_SRI_MSG_UPDATE_CHANNEL == SV2_MSG_UPDATE_CHANNEL, "message types");
+_Static_assert(SV2_SRI_MSG_UPDATE_CHANNEL_ERROR == SV2_MSG_UPDATE_CHANNEL_ERROR, "message types");
+_Static_assert(SV2_SRI_MSG_CLOSE_CHANNEL == SV2_MSG_CLOSE_CHANNEL, "message types");
+_Static_assert(SV2_SRI_MSG_SET_EXTRANONCE_PREFIX == SV2_MSG_SET_EXTRANONCE_PREFIX, "message types");
+_Static_assert(SV2_SRI_MSG_SUBMIT_SHARES_STANDARD == SV2_MSG_SUBMIT_SHARES_STANDARD, "message types");
+_Static_assert(SV2_SRI_MSG_SUBMIT_SHARES_EXTENDED == SV2_MSG_SUBMIT_SHARES_EXTENDED, "message types");
+_Static_assert(SV2_SRI_MSG_SUBMIT_SHARES_SUCCESS == SV2_MSG_SUBMIT_SHARES_SUCCESS, "message types");
 _Static_assert(SV2_SRI_MSG_SUBMIT_SHARES_ERROR == SV2_MSG_SUBMIT_SHARES_ERROR, "message types");
 _Static_assert(SV2_SRI_MSG_NEW_EXTENDED_MINING_JOB == SV2_MSG_NEW_EXTENDED_MINING_JOB, "message types");
+_Static_assert(SV2_SRI_MSG_SET_NEW_PREV_HASH == SV2_MSG_SET_NEW_PREV_HASH, "message types");
+_Static_assert(SV2_SRI_MSG_SET_TARGET == SV2_MSG_SET_TARGET, "message types");
 _Static_assert(SV2_SRI_MSG_SET_GROUP_CHANNEL == SV2_MSG_SET_GROUP_CHANNEL, "message types");
 
 // binary_sv2 decodes from a mutable slice and never writes to it; sv2.cc's
