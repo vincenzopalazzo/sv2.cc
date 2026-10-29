@@ -1,6 +1,6 @@
 [package]
 name = "sv2_sri"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
 license = "Apache-2.0"
@@ -13,8 +13,13 @@ crate-type = ["staticlib", "rlib"]
 
 # Stratum V2 Reference Implementation crates, pinned to stratum-mining/stratum
 # main as of 2026-10-20.  Their message structs change between commits, so
-# bump the rev and src/msg.rs together.
+# bump the rev and src/messages.rs together.
 [dependencies]
+# the encrypted transport: handshake states, frame encryption and the
+# receive side reassembly
+codec_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534", features = ["noise_sv2"] }
+# SRI's own message dispatcher: frame header to message, with the TLV rules
+parsers_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534" }
 noise_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534" }
 framing_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534" }
 binary_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "d17d24b9d6bed05c5341d46cfb4d61e072a8d534" }

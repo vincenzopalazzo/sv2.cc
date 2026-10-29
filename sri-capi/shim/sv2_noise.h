@@ -44,7 +44,10 @@
 // The responder keys are plain data.  noise_sv2 makes a fresh static key
 // for every responder and signs a certificate valid from the handshake
 // time at every handshake, so there is no static key or certificate to
-// keep and sv2_noise_responder_keys_refresh() has nothing to do.
+// keep and sv2_noise_responder_keys_refresh() has nothing to do.  A
+// responder built from a static key and a pre-issued certificate, which
+// would take the authority secret off the gateway, waits on
+// stratum-mining/stratum#2437.
 
 #define SV2_NOISE_ELLSWIFT_SIZE 64
 #define SV2_NOISE_ACT1_SIZE SV2_NOISE_ELLSWIFT_SIZE

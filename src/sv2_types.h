@@ -41,6 +41,7 @@
 #define SV2_ERR_NONCE -6       // AEAD nonce exhausted, connection must end
 #define SV2_ERR_CERT -7        // responder certificate rejected
 #define SV2_ERR_TRAILING -8    // bytes left over after the last field
+#define SV2_ERR_UNSUPPORTED -9 // a well-formed frame of a message or extension this layer has no decoder for
 
 // Protocol identifiers carried in SetupConnection.protocol
 #define SV2_PROTOCOL_MINING 0

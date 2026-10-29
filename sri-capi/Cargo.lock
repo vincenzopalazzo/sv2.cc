@@ -48,6 +48,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "buffer_sv2"
+version = "4.0.0"
+source = "git+https://github.com/stratum-mining/stratum?rev=d17d24b9d6bed05c5341d46cfb4d61e072a8d534#d17d24b9d6bed05c5341d46cfb4d61e072a8d534"
+
+[[package]]
 name = "cc"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -99,6 +104,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "codec_sv2"
+version = "8.0.0"
+source = "git+https://github.com/stratum-mining/stratum?rev=d17d24b9d6bed05c5341d46cfb4d61e072a8d534#d17d24b9d6bed05c5341d46cfb4d61e072a8d534"
+dependencies = [
+ "binary_sv2",
+ "buffer_sv2",
+ "framing_sv2",
+ "noise_sv2",
+ "rand",
+]
+
+[[package]]
 name = "common_messages_sv2"
 version = "10.0.0"
 source = "git+https://github.com/stratum-mining/stratum?rev=d17d24b9d6bed05c5341d46cfb4d61e072a8d534#d17d24b9d6bed05c5341d46cfb4d61e072a8d534"
@@ -137,6 +154,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3dd60d1080a57a05ab032377049e0591415d2b31afd7028356dbf3cc6dcb066"
 dependencies = [
  "generic-array",
+]
+
+[[package]]
+name = "extensions_sv2"
+version = "0.4.0"
+source = "git+https://github.com/stratum-mining/stratum?rev=d17d24b9d6bed05c5341d46cfb4d61e072a8d534#d17d24b9d6bed05c5341d46cfb4d61e072a8d534"
+dependencies = [
+ "binary_sv2",
 ]
 
 [[package]]
@@ -190,6 +215,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "job_declaration_sv2"
+version = "11.0.0"
+source = "git+https://github.com/stratum-mining/stratum?rev=d17d24b9d6bed05c5341d46cfb4d61e072a8d534#d17d24b9d6bed05c5341d46cfb4d61e072a8d534"
+dependencies = [
+ "binary_sv2",
+]
+
+[[package]]
 name = "key-utils"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -232,6 +265,20 @@ name = "opaque-debug"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
+
+[[package]]
+name = "parsers_sv2"
+version = "0.7.0"
+source = "git+https://github.com/stratum-mining/stratum?rev=d17d24b9d6bed05c5341d46cfb4d61e072a8d534#d17d24b9d6bed05c5341d46cfb4d61e072a8d534"
+dependencies = [
+ "binary_sv2",
+ "common_messages_sv2",
+ "extensions_sv2",
+ "framing_sv2",
+ "job_declaration_sv2",
+ "mining_sv2",
+ "template_distribution_sv2",
+]
 
 [[package]]
 name = "poly1305"
@@ -384,14 +431,16 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "sv2_sri"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "binary_sv2",
+ "codec_sv2",
  "common_messages_sv2",
  "framing_sv2",
  "key-utils",
  "mining_sv2",
  "noise_sv2",
+ "parsers_sv2",
  "rand",
  "secp256k1",
 ]
@@ -416,6 +465,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "template_distribution_sv2"
+version = "8.0.0"
+source = "git+https://github.com/stratum-mining/stratum?rev=d17d24b9d6bed05c5341d46cfb4d61e072a8d534#d17d24b9d6bed05c5341d46cfb4d61e072a8d534"
+dependencies = [
+ "binary_sv2",
 ]
 
 [[package]]

@@ -26,7 +26,10 @@
 //
 //   - every message encodes to the same bytes in both;
 //   - SRI decodes sv2.cc's bytes back to the same message, and rejects
-//     trailing and missing bytes as sv2.cc does;
+//     garbage after a message and missing bytes as sv2.cc does;
+//   - both frame decoders find the same message in a frame and agree on
+//     what is not one (unknown types, extensions, a wrong channel_msg bit),
+//     and the one place they differ (TLV fields) is pinned down;
 //   - authority keys print the same base58 text;
 //   - handshakes complete across implementations in both directions, and
 //     a responder signed by the wrong authority is refused by both;
@@ -113,6 +116,58 @@ static void same_frames(const char *what, int c_len, int s_len, T_ROUNDTRIP roun
 /////////////////////////////////
 // Round trips through the SRI decoders
 /////////////////////////////////
+
+// The SRI records travel in one tagged union, decoded and encoded by one
+// function each; these give them the shape of sv2.cc's per-message
+// functions, so the checks below read the same for both.
+static int sri_encode(uint8_t msg_type, const void *rec, size_t rec_size, unsigned char *out, uint32_t cap) {
+	Sv2SriMessage s;
+	memset(&s, 0, sizeof(s));
+	s.msg_type = msg_type;
+	memcpy(&s.u, rec, rec_size);
+	return sv2_sri_message_encode(&s, out, cap);
+}
+
+static int sri_decode(uint8_t msg_type, unsigned char *payload, uint32_t len, void *rec, size_t rec_size) {
+	Sv2SriMessage s;
+	int r = sv2_sri_message_decode(sv2_sri_msg_has_channel_bit(msg_type) ? SV2_CHANNEL_MSG_BIT : 0, msg_type, payload, len, &s);
+	if (r != SV2_SRI_OK) return r;
+	if (s.msg_type != msg_type) return SV2_SRI_ERR_INVALID;
+	memcpy(rec, &s.u, rec_size);
+	return SV2_SRI_OK;
+}
+
+#define SRI_MESSAGE(fn, type, MSG)                                                                 \
+	static int sv2_sri_##fn##_encode(const type *m, unsigned char *out, uint32_t cap) {            \
+		return sri_encode(MSG, m, sizeof(*m), out, cap);                                           \
+	}                                                                                              \
+	static int sv2_sri_##fn##_decode(unsigned char *payload, uint32_t len, type *m) {              \
+		return sri_decode(MSG, payload, len, m, sizeof(*m));                                       \
+	}
+
+SRI_MESSAGE(setup_connection, Sv2SriSetupConnection, SV2_SRI_MSG_SETUP_CONNECTION)
+SRI_MESSAGE(setup_connection_success, Sv2SriSetupConnectionSuccess, SV2_SRI_MSG_SETUP_CONNECTION_SUCCESS)
+SRI_MESSAGE(setup_connection_error, Sv2SriSetupConnectionError, SV2_SRI_MSG_SETUP_CONNECTION_ERROR)
+SRI_MESSAGE(channel_endpoint_changed, Sv2SriChannelEndpointChanged, SV2_SRI_MSG_CHANNEL_ENDPOINT_CHANGED)
+SRI_MESSAGE(reconnect, Sv2SriReconnect, SV2_SRI_MSG_RECONNECT)
+SRI_MESSAGE(open_standard_mining_channel, Sv2SriOpenStandardMiningChannel, SV2_SRI_MSG_OPEN_STANDARD_MINING_CHANNEL)
+SRI_MESSAGE(open_standard_mining_channel_success, Sv2SriOpenStandardMiningChannelSuccess, SV2_SRI_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS)
+SRI_MESSAGE(open_mining_channel_error, Sv2SriOpenMiningChannelError, SV2_SRI_MSG_OPEN_MINING_CHANNEL_ERROR)
+SRI_MESSAGE(open_extended_mining_channel, Sv2SriOpenExtendedMiningChannel, SV2_SRI_MSG_OPEN_EXTENDED_MINING_CHANNEL)
+SRI_MESSAGE(open_extended_mining_channel_success, Sv2SriOpenExtendedMiningChannelSuccess, SV2_SRI_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS)
+SRI_MESSAGE(new_mining_job, Sv2SriNewMiningJob, SV2_SRI_MSG_NEW_MINING_JOB)
+SRI_MESSAGE(new_extended_mining_job, Sv2SriNewExtendedMiningJob, SV2_SRI_MSG_NEW_EXTENDED_MINING_JOB)
+SRI_MESSAGE(set_new_prev_hash, Sv2SriSetNewPrevHash, SV2_SRI_MSG_SET_NEW_PREV_HASH)
+SRI_MESSAGE(set_target, Sv2SriSetTarget, SV2_SRI_MSG_SET_TARGET)
+SRI_MESSAGE(update_channel, Sv2SriUpdateChannel, SV2_SRI_MSG_UPDATE_CHANNEL)
+SRI_MESSAGE(update_channel_error, Sv2SriUpdateChannelError, SV2_SRI_MSG_UPDATE_CHANNEL_ERROR)
+SRI_MESSAGE(close_channel, Sv2SriCloseChannel, SV2_SRI_MSG_CLOSE_CHANNEL)
+SRI_MESSAGE(set_extranonce_prefix, Sv2SriSetExtranoncePrefix, SV2_SRI_MSG_SET_EXTRANONCE_PREFIX)
+SRI_MESSAGE(submit_shares_standard, Sv2SriSubmitSharesStandard, SV2_SRI_MSG_SUBMIT_SHARES_STANDARD)
+SRI_MESSAGE(submit_shares_extended, Sv2SriSubmitSharesExtended, SV2_SRI_MSG_SUBMIT_SHARES_EXTENDED)
+SRI_MESSAGE(submit_shares_success, Sv2SriSubmitSharesSuccess, SV2_SRI_MSG_SUBMIT_SHARES_SUCCESS)
+SRI_MESSAGE(submit_shares_error, Sv2SriSubmitSharesError, SV2_SRI_MSG_SUBMIT_SHARES_ERROR)
+SRI_MESSAGE(set_group_channel, Sv2SriSetGroupChannel, SV2_SRI_MSG_SET_GROUP_CHANNEL)
 
 #define ROUNDTRIP(fn, type)                                                                     \
 	static int rt_##fn(unsigned char *payload, uint32_t len, unsigned char *out, uint32_t cap) { \
@@ -482,6 +537,83 @@ static void check_job_and_share_messages(void) {
 }
 
 /////////////////////////////////
+// Frame dispatch across implementations
+/////////////////////////////////
+
+static int sri_frame(unsigned char *frame, int len, Sv2SriMessage *s) {
+	return sv2_sri_message_decode(sv2_get_u16(frame), frame[2], frame + SV2_FRAME_HEADER_SIZE, (uint32_t)len - SV2_FRAME_HEADER_SIZE, s);
+}
+
+// Both frame decoders find the same message, and agree on what is not
+// one.  The one difference, TLV fields after a message, is what
+// parsers_sv2 accepts (it ignores fields of extensions not negotiated) and
+// sv2.cc's layer does not; doc/SRI_BACKEND.md lists it.
+static void check_frame_decoders(void) {
+	T_SV2_MSG_SETUP_CONNECTION c;
+	T_SV2_MESSAGE m;
+	Sv2SriMessage s;
+	unsigned char frame[256];
+	int len;
+
+	memset(&c, 0, sizeof(c));
+	c.protocol = SV2_PROTOCOL_MINING;
+	c.min_version = 2;
+	c.max_version = 2;
+	c.endpoint_host = sv2_str("pool.example.org");
+	c.endpoint_port = 3336;
+	c.vendor = sv2_str("Bitaxe");
+	c.hardware_version = sv2_str("");
+	c.firmware = sv2_str("v2.9.0");
+	c.device_id = sv2_str("");
+	len = sv2_msg_setup_connection_encode(frame, sizeof(frame), &c);
+	CHECK(len > 0);
+
+	// the same message out of both
+	CHECK(sv2_msg_decode_frame(frame, (uint32_t)len, &m) == SV2_OK && m.msg_type == SV2_MSG_SETUP_CONNECTION && m.u.setup_connection.endpoint_port == 3336);
+	CHECK(sri_frame(frame, len, &s) == SV2_SRI_OK && s.msg_type == SV2_SRI_MSG_SETUP_CONNECTION && s.u.setup_connection.endpoint_port == 3336);
+
+	// sv2.cc#13: a protocol byte neither knows still decodes, so the role
+	// can answer SetupConnection.Error
+	frame[SV2_FRAME_HEADER_SIZE] = 3;
+	CHECK(sv2_msg_decode_frame(frame, (uint32_t)len, &m) == SV2_OK && m.u.setup_connection.protocol == 3 && m.u.setup_connection.min_version == 2);
+	CHECK(sri_frame(frame, len, &s) == SV2_SRI_OK && s.u.setup_connection.protocol == 3 && s.u.setup_connection.min_version == 2);
+	CHECK(frame[SV2_FRAME_HEADER_SIZE] == 3);
+	frame[SV2_FRAME_HEADER_SIZE] = SV2_PROTOCOL_MINING;
+
+	// an unknown message type, then a frame of an extension: well formed,
+	// not ours, and the header fields are reported either way
+	frame[2] = 0x7f;
+	CHECK(sv2_msg_decode_frame(frame, (uint32_t)len, &m) == SV2_ERR_UNSUPPORTED && m.msg_type == 0x7f);
+	CHECK(sri_frame(frame, len, &s) == SV2_SRI_ERR_UNSUPPORTED);
+	frame[2] = SV2_MSG_SETUP_CONNECTION;
+	frame[0] = 0x05;
+	CHECK(sv2_msg_decode_frame(frame, (uint32_t)len, &m) == SV2_ERR_UNSUPPORTED && m.extension_type == 5);
+	CHECK(sri_frame(frame, len, &s) == SV2_SRI_ERR_UNSUPPORTED);
+	frame[0] = 0;
+
+	// the channel_msg bit on a message that has none
+	frame[1] = 0x80;
+	CHECK(sv2_msg_decode_frame(frame, (uint32_t)len, &m) == SV2_ERR_INVALID);
+	CHECK(sri_frame(frame, len, &s) == SV2_SRI_ERR_INVALID);
+	frame[1] = 0;
+
+	// bytes after the message
+	{
+		// worker identity, extension 0x0002 field 1, "rig1"
+		static const unsigned char tlv[] = {0x02, 0x00, 0x01, 0x04, 0x00, 'r', 'i', 'g', '1'};
+		int with = len + (int)sizeof(tlv);
+		memcpy(frame + len, tlv, sizeof(tlv));
+		sv2_put_u24(frame + 3, (uint32_t)(with - SV2_FRAME_HEADER_SIZE));
+		CHECK(sv2_msg_decode_frame(frame, (uint32_t)with, &m) == SV2_ERR_TRAILING);
+		CHECK(sri_frame(frame, with, &s) == SV2_SRI_OK && s.msg_type == SV2_SRI_MSG_SETUP_CONNECTION);
+		// a field longer than the bytes left is garbage to both
+		frame[len + 3] = 0x09;
+		CHECK(sv2_msg_decode_frame(frame, (uint32_t)with, &m) == SV2_ERR_TRAILING);
+		CHECK(sri_frame(frame, with, &s) == SV2_SRI_ERR_TRAILING);
+	}
+}
+
+/////////////////////////////////
 // Keys, handshake and transport across implementations
 /////////////////////////////////
 
@@ -637,6 +769,7 @@ int main(void) {
 	check_common_messages();
 	check_channel_messages();
 	check_job_and_share_messages();
+	check_frame_decoders();
 	check_keys(secp, &keys);
 	check_noise(secp, &keys);
 

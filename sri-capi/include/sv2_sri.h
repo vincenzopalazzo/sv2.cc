@@ -67,8 +67,11 @@
 // The responder's certificate did not verify against the pinned authority key
 #define SV2_SRI_ERR_CERT -7
 
-// Bytes left over after the last field of a message
+// Bytes left over after the last field of a message that are not TLV fields
 #define SV2_SRI_ERR_TRAILING -8
+
+// A well-formed frame of a message or extension this API has no record for
+#define SV2_SRI_ERR_UNSUPPORTED -9
 
 // Plain SV2 frame header: extension_type (u16), msg_type (u8), msg_length (u24)
 #define SV2_SRI_FRAME_HEADER_SIZE 6
@@ -93,6 +96,75 @@
 
 // Bit 15 of extension_type: the payload starts with a channel_id
 #define SV2_SRI_CHANNEL_MSG_BIT 32768
+
+// SetupConnection
+#define SV2_SRI_MSG_SETUP_CONNECTION 0
+
+// SetupConnection.Success
+#define SV2_SRI_MSG_SETUP_CONNECTION_SUCCESS 1
+
+// SetupConnection.Error
+#define SV2_SRI_MSG_SETUP_CONNECTION_ERROR 2
+
+// ChannelEndpointChanged
+#define SV2_SRI_MSG_CHANNEL_ENDPOINT_CHANGED 3
+
+// Reconnect
+#define SV2_SRI_MSG_RECONNECT 4
+
+// OpenStandardMiningChannel
+#define SV2_SRI_MSG_OPEN_STANDARD_MINING_CHANNEL 16
+
+// OpenStandardMiningChannel.Success
+#define SV2_SRI_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS 17
+
+// OpenMiningChannel.Error
+#define SV2_SRI_MSG_OPEN_MINING_CHANNEL_ERROR 18
+
+// OpenExtendedMiningChannel
+#define SV2_SRI_MSG_OPEN_EXTENDED_MINING_CHANNEL 19
+
+// OpenExtendedMiningChannel.Success
+#define SV2_SRI_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS 20
+
+// NewMiningJob
+#define SV2_SRI_MSG_NEW_MINING_JOB 21
+
+// UpdateChannel
+#define SV2_SRI_MSG_UPDATE_CHANNEL 22
+
+// UpdateChannel.Error
+#define SV2_SRI_MSG_UPDATE_CHANNEL_ERROR 23
+
+// CloseChannel
+#define SV2_SRI_MSG_CLOSE_CHANNEL 24
+
+// SetExtranoncePrefix
+#define SV2_SRI_MSG_SET_EXTRANONCE_PREFIX 25
+
+// SubmitSharesStandard
+#define SV2_SRI_MSG_SUBMIT_SHARES_STANDARD 26
+
+// SubmitSharesExtended
+#define SV2_SRI_MSG_SUBMIT_SHARES_EXTENDED 27
+
+// SubmitShares.Success
+#define SV2_SRI_MSG_SUBMIT_SHARES_SUCCESS 28
+
+// SubmitShares.Error
+#define SV2_SRI_MSG_SUBMIT_SHARES_ERROR 29
+
+// NewExtendedMiningJob
+#define SV2_SRI_MSG_NEW_EXTENDED_MINING_JOB 31
+
+// SetNewPrevHash (mining protocol)
+#define SV2_SRI_MSG_SET_NEW_PREV_HASH 32
+
+// SetTarget
+#define SV2_SRI_MSG_SET_TARGET 33
+
+// SetGroupChannel
+#define SV2_SRI_MSG_SET_GROUP_CHANNEL 37
 
 // One Noise session.  Opaque to C.
 typedef struct Sv2SriNoise Sv2SriNoise;
@@ -299,329 +371,44 @@ typedef struct Sv2SriSubmitSharesError {
   struct Sv2SriBytes error_code;
 } Sv2SriSubmitSharesError;
 
+// The record of one message; `Sv2SriMessage::msg_type` says which member
+// is live.
+typedef union Sv2SriMessageUnion {
+  struct Sv2SriSetupConnection setup_connection;
+  struct Sv2SriSetupConnectionSuccess setup_connection_success;
+  struct Sv2SriSetupConnectionError setup_connection_error;
+  struct Sv2SriChannelEndpointChanged channel_endpoint_changed;
+  struct Sv2SriReconnect reconnect;
+  struct Sv2SriOpenStandardMiningChannel open_standard_mining_channel;
+  struct Sv2SriOpenStandardMiningChannelSuccess open_standard_mining_channel_success;
+  struct Sv2SriOpenMiningChannelError open_mining_channel_error;
+  struct Sv2SriOpenExtendedMiningChannel open_extended_mining_channel;
+  struct Sv2SriOpenExtendedMiningChannelSuccess open_extended_mining_channel_success;
+  struct Sv2SriUpdateChannel update_channel;
+  struct Sv2SriUpdateChannelError update_channel_error;
+  struct Sv2SriCloseChannel close_channel;
+  struct Sv2SriSetExtranoncePrefix set_extranonce_prefix;
+  struct Sv2SriSetTarget set_target;
+  struct Sv2SriSetGroupChannel set_group_channel;
+  struct Sv2SriNewMiningJob new_mining_job;
+  struct Sv2SriNewExtendedMiningJob new_extended_mining_job;
+  struct Sv2SriSetNewPrevHash set_new_prev_hash;
+  struct Sv2SriSubmitSharesStandard submit_shares_standard;
+  struct Sv2SriSubmitSharesExtended submit_shares_extended;
+  struct Sv2SriSubmitSharesSuccess submit_shares_success;
+  struct Sv2SriSubmitSharesError submit_shares_error;
+} Sv2SriMessageUnion;
+
+// One decoded message, or one to encode: the message type (one of the
+// `SV2_SRI_MSG_*` values) and its record.
+typedef struct Sv2SriMessage {
+  uint8_t msg_type;
+  union Sv2SriMessageUnion u;
+} Sv2SriMessage;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
-
-// Parse the first 6 bytes of `buf`.
-//
-// # Safety
-// `buf` must point at `len` readable bytes and `out` at a writable header.
-int32_t sv2_sri_frame_header_decode(const uint8_t *buf,
-                                    uint32_t len,
-                                    struct Sv2SriFrameHeader *out);
-
-// Write a header into `buf`.  Returns 6, or an error when `msg_length`
-// does not fit 24 bits or `cap` is too small.
-//
-// # Safety
-// `h` must point at a header and `buf` at `cap` writable bytes.
-int32_t sv2_sri_frame_header_encode(const struct Sv2SriFrameHeader *h, uint8_t *buf, uint32_t cap);
-
-// Whether a base protocol message type travels with the channel_msg bit
-// set, according to the subprotocol crates.  Unknown types return false.
-bool sv2_sri_msg_has_channel_bit(uint8_t msg_type);
-
-// Generate a new authority key: a 32 byte secret key and its 32 byte
-// x-only public key, which is what miners pin.
-//
-// # Safety
-// `sk_out` and `pk_out` must each point at 32 writable bytes.
-int32_t sv2_sri_authority_keypair_generate(uint8_t *sk_out, uint8_t *pk_out);
-
-// Check an authority secret key and derive its x-only public key.
-//
-// # Safety
-// `sk` must point at 32 readable bytes and `pk_out` at 32 writable bytes.
-int32_t sv2_sri_authority_pubkey(const uint8_t *sk, uint8_t *pk_out);
-
-// Write the base58check text form of an x-only authority public key into
-// `out`, NUL terminated.  Returns the string length without the NUL.
-//
-// # Safety
-// `pk` must point at 32 readable bytes and `out` at `cap` writable bytes.
-int32_t sv2_sri_authority_pubkey_to_base58(const uint8_t *pk, char *out, size_t cap);
-
-// Parse the base58check text form back into the 32 byte x-only key.
-//
-// # Safety
-// `text` must be a NUL terminated string and `pk_out` must point at 32
-// writable bytes.
-int32_t sv2_sri_authority_pubkey_from_base58(const char *text, uint8_t *pk_out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_setup_connection_encode(const struct Sv2SriSetupConnection *m,
-                                        uint8_t *out,
-                                        uint32_t cap);
-
-// SRI rejects a protocol other than mining, job declaration or template
-// distribution as a malformed message.
-//
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_setup_connection_decode(uint8_t *payload,
-                                        uint32_t len,
-                                        struct Sv2SriSetupConnection *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_setup_connection_success_encode(const struct Sv2SriSetupConnectionSuccess *m,
-                                                uint8_t *out,
-                                                uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_setup_connection_success_decode(uint8_t *payload,
-                                                uint32_t len,
-                                                struct Sv2SriSetupConnectionSuccess *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_setup_connection_error_encode(const struct Sv2SriSetupConnectionError *m,
-                                              uint8_t *out,
-                                              uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_setup_connection_error_decode(uint8_t *payload,
-                                              uint32_t len,
-                                              struct Sv2SriSetupConnectionError *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_channel_endpoint_changed_encode(const struct Sv2SriChannelEndpointChanged *m,
-                                                uint8_t *out,
-                                                uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_channel_endpoint_changed_decode(uint8_t *payload,
-                                                uint32_t len,
-                                                struct Sv2SriChannelEndpointChanged *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_reconnect_encode(const struct Sv2SriReconnect *m, uint8_t *out, uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_reconnect_decode(uint8_t *payload, uint32_t len, struct Sv2SriReconnect *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_open_standard_mining_channel_encode(const struct Sv2SriOpenStandardMiningChannel *m,
-                                                    uint8_t *out,
-                                                    uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_open_standard_mining_channel_decode(uint8_t *payload,
-                                                    uint32_t len,
-                                                    struct Sv2SriOpenStandardMiningChannel *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_open_standard_mining_channel_success_encode(const struct Sv2SriOpenStandardMiningChannelSuccess *m,
-                                                            uint8_t *out,
-                                                            uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_open_standard_mining_channel_success_decode(uint8_t *payload,
-                                                            uint32_t len,
-                                                            struct Sv2SriOpenStandardMiningChannelSuccess *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_open_mining_channel_error_encode(const struct Sv2SriOpenMiningChannelError *m,
-                                                 uint8_t *out,
-                                                 uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_open_mining_channel_error_decode(uint8_t *payload,
-                                                 uint32_t len,
-                                                 struct Sv2SriOpenMiningChannelError *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_open_extended_mining_channel_encode(const struct Sv2SriOpenExtendedMiningChannel *m,
-                                                    uint8_t *out,
-                                                    uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_open_extended_mining_channel_decode(uint8_t *payload,
-                                                    uint32_t len,
-                                                    struct Sv2SriOpenExtendedMiningChannel *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_open_extended_mining_channel_success_encode(const struct Sv2SriOpenExtendedMiningChannelSuccess *m,
-                                                            uint8_t *out,
-                                                            uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_open_extended_mining_channel_success_decode(uint8_t *payload,
-                                                            uint32_t len,
-                                                            struct Sv2SriOpenExtendedMiningChannelSuccess *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_update_channel_encode(const struct Sv2SriUpdateChannel *m,
-                                      uint8_t *out,
-                                      uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_update_channel_decode(uint8_t *payload,
-                                      uint32_t len,
-                                      struct Sv2SriUpdateChannel *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_update_channel_error_encode(const struct Sv2SriUpdateChannelError *m,
-                                            uint8_t *out,
-                                            uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_update_channel_error_decode(uint8_t *payload,
-                                            uint32_t len,
-                                            struct Sv2SriUpdateChannelError *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_close_channel_encode(const struct Sv2SriCloseChannel *m,
-                                     uint8_t *out,
-                                     uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_close_channel_decode(uint8_t *payload,
-                                     uint32_t len,
-                                     struct Sv2SriCloseChannel *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_set_extranonce_prefix_encode(const struct Sv2SriSetExtranoncePrefix *m,
-                                             uint8_t *out,
-                                             uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_set_extranonce_prefix_decode(uint8_t *payload,
-                                             uint32_t len,
-                                             struct Sv2SriSetExtranoncePrefix *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_set_target_encode(const struct Sv2SriSetTarget *m, uint8_t *out, uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_set_target_decode(uint8_t *payload, uint32_t len, struct Sv2SriSetTarget *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_set_group_channel_encode(const struct Sv2SriSetGroupChannel *m,
-                                         uint8_t *out,
-                                         uint32_t cap);
-
-// `channel_ids` points at the ids inside `payload`; mining_sv2 decodes
-// them into its own vector, which does not outlive the call.
-//
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_set_group_channel_decode(uint8_t *payload,
-                                         uint32_t len,
-                                         struct Sv2SriSetGroupChannel *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_new_mining_job_encode(const struct Sv2SriNewMiningJob *m,
-                                      uint8_t *out,
-                                      uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_new_mining_job_decode(uint8_t *payload,
-                                      uint32_t len,
-                                      struct Sv2SriNewMiningJob *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_new_extended_mining_job_encode(const struct Sv2SriNewExtendedMiningJob *m,
-                                               uint8_t *out,
-                                               uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_new_extended_mining_job_decode(uint8_t *payload,
-                                               uint32_t len,
-                                               struct Sv2SriNewExtendedMiningJob *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_set_new_prev_hash_encode(const struct Sv2SriSetNewPrevHash *m,
-                                         uint8_t *out,
-                                         uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_set_new_prev_hash_decode(uint8_t *payload,
-                                         uint32_t len,
-                                         struct Sv2SriSetNewPrevHash *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_submit_shares_standard_encode(const struct Sv2SriSubmitSharesStandard *m,
-                                              uint8_t *out,
-                                              uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_submit_shares_standard_decode(uint8_t *payload,
-                                              uint32_t len,
-                                              struct Sv2SriSubmitSharesStandard *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_submit_shares_extended_encode(const struct Sv2SriSubmitSharesExtended *m,
-                                              uint8_t *out,
-                                              uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_submit_shares_extended_decode(uint8_t *payload,
-                                              uint32_t len,
-                                              struct Sv2SriSubmitSharesExtended *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_submit_shares_success_encode(const struct Sv2SriSubmitSharesSuccess *m,
-                                             uint8_t *out,
-                                             uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_submit_shares_success_decode(uint8_t *payload,
-                                             uint32_t len,
-                                             struct Sv2SriSubmitSharesSuccess *out);
-
-// # Safety
-// Encoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_submit_shares_error_encode(const struct Sv2SriSubmitSharesError *m,
-                                           uint8_t *out,
-                                           uint32_t cap);
-
-// # Safety
-// Decoder contract: see "Messages" at the top of sv2_sri.h.
-int32_t sv2_sri_submit_shares_error_decode(uint8_t *payload,
-                                           uint32_t len,
-                                           struct Sv2SriSubmitSharesError *out);
 
 // Create a responder from the authority key pair (x-only public key and
 // secret key, 32 bytes each).  Returns NULL when they do not match.
@@ -695,11 +482,12 @@ uint32_t sv2_sri_noise_encrypted_payload_size(uint32_t payload_len);
 // or 0 when `frame_len` is shorter than a header.
 uint32_t sv2_sri_noise_encrypted_frame_size(uint32_t frame_len);
 
-// Encrypt one complete plaintext frame (header and payload, as the
-// `_encode` functions write it) into `out`: the header becomes 22 bytes,
-// the payload is encrypted in chunks of at most 65519 bytes, each with
-// its own tag.  Returns the bytes written.  Any failure after the first
-// nonce is used ends the session.
+// Encrypt one complete plaintext frame (header and payload, as
+// `sv2_sri_message_encode()` writes it) into `out`: the header becomes 22
+// bytes, the payload is encrypted in chunks of at most 65519 bytes, each
+// with its own tag.  Returns the bytes written.  A buffer too small for the
+// result fails before any nonce is used; any failure after that ends the
+// session.
 //
 // # Safety
 // `n` must be a live session, `frame` must point at `frame_len` readable
@@ -714,13 +502,14 @@ int32_t sv2_sri_noise_encrypt_frame(struct Sv2SriNoise *n,
 //
 // - `SV2_SRI_OK`: one plaintext frame (header and payload) is in `out`,
 //   `*out_len` bytes long, and `*consumed` input bytes were used;
-// - `SV2_SRI_NEED_MORE`: `*consumed` bytes were used (the decrypted header
-//   is kept in the session) and the caller should drop them and wait;
+// - `SV2_SRI_NEED_MORE`: `*consumed` bytes were used (the decoder keeps
+//   them) and the caller should drop them and wait;
 // - negative: fatal, the session is dead.
 //
-// A header announcing more than `out_cap` bytes of frame fails with
-// `SV2_SRI_ERR_OVERFLOW` before any of the payload is read, which is how a
-// caller bounds what one connection can make it buffer.
+// `out_cap` bounds the frame: a header announcing more than fits fails
+// with `SV2_SRI_ERR_OVERFLOW` as soon as the header is decrypted, before
+// the payload is read, when the bound is under one chunk (65519 bytes of
+// payload); a larger bound is enforced a chunk at a time.
 //
 // # Safety
 // `n` must be a live session, `input_buf` must point at `in_len` readable
@@ -733,6 +522,89 @@ int32_t sv2_sri_noise_read_frame(struct Sv2SriNoise *n,
                                  uint32_t out_cap,
                                  uint32_t *out_len,
                                  uint32_t *consumed);
+
+// Parse the first 6 bytes of `buf`.
+//
+// # Safety
+// `buf` must point at `len` readable bytes and `out` at a writable header.
+int32_t sv2_sri_frame_header_decode(const uint8_t *buf,
+                                    uint32_t len,
+                                    struct Sv2SriFrameHeader *out);
+
+// Write a header into `buf`.  Returns 6, or an error when `msg_length`
+// does not fit 24 bits or `cap` is too small.
+//
+// # Safety
+// `h` must point at a header and `buf` at `cap` writable bytes.
+int32_t sv2_sri_frame_header_encode(const struct Sv2SriFrameHeader *h, uint8_t *buf, uint32_t cap);
+
+// Whether a base protocol message type travels with the channel_msg bit
+// set, according to the subprotocol crates.  Unknown types return false.
+bool sv2_sri_msg_has_channel_bit(uint8_t msg_type);
+
+// Generate a new authority key: a 32 byte secret key and its 32 byte
+// x-only public key, which is what miners pin.
+//
+// # Safety
+// `sk_out` and `pk_out` must each point at 32 writable bytes.
+int32_t sv2_sri_authority_keypair_generate(uint8_t *sk_out, uint8_t *pk_out);
+
+// Check an authority secret key and derive its x-only public key.
+//
+// # Safety
+// `sk` must point at 32 readable bytes and `pk_out` at 32 writable bytes.
+int32_t sv2_sri_authority_pubkey(const uint8_t *sk, uint8_t *pk_out);
+
+// Write the base58check text form of an x-only authority public key into
+// `out`, NUL terminated.  Returns the string length without the NUL.
+//
+// # Safety
+// `pk` must point at 32 readable bytes and `out` at `cap` writable bytes.
+int32_t sv2_sri_authority_pubkey_to_base58(const uint8_t *pk, char *out, size_t cap);
+
+// Parse the base58check text form back into the 32 byte x-only key.
+//
+// # Safety
+// `text` must be a NUL terminated string and `pk_out` must point at 32
+// writable bytes.
+int32_t sv2_sri_authority_pubkey_from_base58(const char *text, uint8_t *pk_out);
+
+// Decode the payload of a frame whose header carries `extension_type`
+// (channel_msg bit included) and `msg_type`.  On `SV2_SRI_OK` the record
+// in `out` is the message, with its byte fields pointing into `payload`,
+// which must outlive it.
+//
+// `SV2_SRI_ERR_UNSUPPORTED` is a well-formed frame of a message or an
+// extension this API has no record for (an unknown type, an extension's
+// messages, job declaration, template distribution); the caller decides
+// whether to ignore it.  `SV2_SRI_ERR_TRAILING` is bytes after the message
+// that are not TLV fields; TLV fields are accepted and ignored.
+// `SV2_SRI_ERR_INVALID` includes a channel_msg bit that does not match the
+// message.
+//
+// binary_sv2 decodes from a mutable slice, hence the non-const pointer;
+// the bytes are never changed.
+//
+// # Safety
+// `payload` must point at `len` readable and writable bytes and `out` at
+// a writable record.
+int32_t sv2_sri_message_decode(uint16_t extension_type,
+                               uint8_t msg_type,
+                               uint8_t *payload,
+                               uint32_t len,
+                               struct Sv2SriMessage *out);
+
+// Write one complete plaintext frame for the record in `m` into `out`:
+// the 6 byte header, with the message type and the channel_msg bit the
+// subprotocol crate assigns, then the payload.  Returns the frame length,
+// `SV2_SRI_ERR_OVERFLOW` when `cap` is too small, or `SV2_SRI_ERR_INVALID`
+// for a field out of range or a `msg_type` this API has no record for.
+// Byte fields of `m` are read only during the call.
+//
+// # Safety
+// `m` must point at a record whose byte fields are readable, and `out` at
+// `cap` writable bytes.
+int32_t sv2_sri_message_encode(const struct Sv2SriMessage *m, uint8_t *out, uint32_t cap);
 
 // Fill `buf` with `len` bytes from a CSPRNG seeded by the OS
 // (`rand::thread_rng`, the generator noise_sv2 uses for its keys).

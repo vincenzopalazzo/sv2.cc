@@ -2,16 +2,21 @@
 //!
 //! OCEAN's plan for Stratum V2 in DATUM Gateway asks for "a C library built
 //! and released by SRI from its Rust crates".  This is a prototype of that
-//! library, cut to what a pool-side SV2 server needs today:
+//! library, cut to what a pool-side SV2 server needs today, and laid out
+//! the way SRI's own bindings (sv2-uniffi) are:
 //!
-//! - the Noise NX handshake as responder (and as initiator, for tests and
-//!   benchmarks), with the authority key and certificate handling of
-//!   `noise_sv2`;
-//! - transport encryption and decryption of whole frames, chunked as the
-//!   spec requires, through `noise_sv2::NoiseEngine`;
-//! - frame headers through `framing_sv2`;
-//! - encoding and decoding of the common and mining messages through
-//!   `binary_sv2`, `common_messages_sv2` and `mining_sv2`.
+//! - `codec`: one Noise session per connection.  The handshake as responder
+//!   (and as initiator, for tests and benchmarks) and the encrypted
+//!   transport run through `codec_sv2`, which owns the chunking and the
+//!   receive side reassembly; the authority key and certificate come from
+//!   `noise_sv2`.
+//! - `messages`: the common and mining messages as plain C records.  One
+//!   decoder turns a frame into a record and one encoder turns a record
+//!   into a frame; which message a frame holds, whether it is addressed to
+//!   a channel and what to do with TLV fields are decided by `parsers_sv2`,
+//!   SRI's own dispatcher, not here.
+//! - `frame`: frame headers through `framing_sv2`.
+//! - `keys`: the authority key and its base58 text form.
 //!
 //! Memory rules, which hold for every function here:
 //!
@@ -31,19 +36,18 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-mod aead_buf;
+mod codec;
 mod ffi;
 mod frame;
 mod keys;
-mod msg;
-mod noise;
+mod messages;
 mod util;
 
+pub use codec::*;
 pub use ffi::Sv2SriBytes;
 pub use frame::*;
 pub use keys::*;
-pub use msg::*;
-pub use noise::*;
+pub use messages::*;
 pub use util::*;
 
 /// Success
@@ -62,8 +66,10 @@ pub const SV2_SRI_ERR_CRYPTO: i32 = -4;
 pub const SV2_SRI_ERR_STATE: i32 = -5;
 /// The responder's certificate did not verify against the pinned authority key
 pub const SV2_SRI_ERR_CERT: i32 = -7;
-/// Bytes left over after the last field of a message
+/// Bytes left over after the last field of a message that are not TLV fields
 pub const SV2_SRI_ERR_TRAILING: i32 = -8;
+/// A well-formed frame of a message or extension this API has no record for
+pub const SV2_SRI_ERR_UNSUPPORTED: i32 = -9;
 
 /// Plain SV2 frame header: extension_type (u16), msg_type (u8), msg_length (u24)
 pub const SV2_SRI_FRAME_HEADER_SIZE: usize = 6;
@@ -84,7 +90,7 @@ pub const SV2_SRI_AUTHORITY_BASE58_MAX: usize = 64;
 const _: () = {
     assert!(SV2_SRI_FRAME_HEADER_SIZE == framing_sv2::SV2_FRAME_HEADER_SIZE);
     assert!(SV2_SRI_AEAD_MAC_SIZE == noise_sv2::AEAD_MAC_LEN);
-    assert!(SV2_SRI_ENCRYPTED_HEADER_SIZE == framing_sv2::SV2_FRAME_HEADER_SIZE + noise_sv2::AEAD_MAC_LEN);
+    assert!(SV2_SRI_ENCRYPTED_HEADER_SIZE == codec_sv2::ENCRYPTED_SV2_FRAME_HEADER_SIZE);
     assert!(SV2_SRI_MAX_ENCRYPTED_CHUNK == framing_sv2::SV2_FRAME_CHUNK_SIZE);
     assert!(SV2_SRI_ACT1_SIZE == noise_sv2::ELLSWIFT_ENCODING_SIZE);
     assert!(SV2_SRI_ACT2_SIZE == noise_sv2::INITIATOR_EXPECTED_HANDSHAKE_MESSAGE_SIZE);
