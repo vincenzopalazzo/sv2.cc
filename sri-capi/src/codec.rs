@@ -441,11 +441,12 @@ pub unsafe extern "C" fn sv2_sri_noise_read_frame(
                     *out_len = bytes.len() as u32;
                     return Ok(SV2_SRI_OK);
                 }
-                Ok(Decrypted::Incomplete(next, state)) => {
+                Ok(Decrypted::Incomplete(state)) => {
                     *decrypt = Some(state);
-                    // Right after the header, `next` is the whole encrypted
-                    // payload when that fits one chunk; past that point the
-                    // bytes taken so far tell.
+                    // Right after the header, the decoder asks for the whole
+                    // encrypted payload when that fits one chunk; past that
+                    // point the bytes taken so far tell.
+                    let next = n.decoder.read_len();
                     let past_header = n.fed.saturating_sub(SV2_SRI_ENCRYPTED_HEADER_SIZE);
                     if (n.fed == SV2_SRI_ENCRYPTED_HEADER_SIZE && next > max_encrypted) || past_header > max_encrypted {
                         return Err(n.kill(SV2_SRI_ERR_OVERFLOW));

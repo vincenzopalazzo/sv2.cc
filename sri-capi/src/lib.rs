@@ -17,6 +17,9 @@
 //!   SRI's own dispatcher, not here.
 //! - `frame`: frame headers through `framing_sv2`.
 //! - `keys`: the authority key and its base58 text form.
+//! - `channels`: server-side mining channels through `channels_sv2`: an
+//!   extranonce allocator, and extended and standard channels that take
+//!   their jobs as the bytes the server sends and validate the shares.
 //!
 //! Memory rules, which hold for every function here:
 //!
@@ -24,10 +27,11 @@
 //!   of a given capacity, decoders read a caller buffer.
 //! - Decoded variable length fields (`Sv2SriBytes`) point into the payload
 //!   the caller passed in and are valid as long as that buffer is.
-//! - The only Rust allocation a caller ever holds is a `Sv2SriNoise`, from
-//!   `sv2_sri_noise_responder_new()` or `sv2_sri_noise_initiator_new()`,
-//!   released with `sv2_sri_noise_free()`.  The crates allocate internally
-//!   while they work; none of it outlives a call.
+//! - The Rust allocations a caller holds are the objects of the `_new()`
+//!   functions, each released with its `_free()`: a `Sv2SriNoise` per
+//!   connection, and in `channels` an allocator and a channel object per
+//!   channel, which keeps the jobs it was given.  The crates allocate
+//!   internally while they work; nothing else outlives a call.
 //!
 //! Every function returns `SV2_SRI_OK` (0), a positive byte count where the
 //! documentation says so, or one of the negative `SV2_SRI_ERR_*` codes.  The
@@ -36,6 +40,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod channels;
 mod codec;
 mod ffi;
 mod frame;
@@ -43,6 +48,7 @@ mod keys;
 mod messages;
 mod util;
 
+pub use channels::*;
 pub use codec::*;
 pub use ffi::Sv2SriBytes;
 pub use frame::*;

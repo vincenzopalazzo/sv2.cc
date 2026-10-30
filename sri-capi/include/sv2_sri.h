@@ -14,9 +14,10 @@
 #include <stdint.h>
 /*
  * Memory
- *   Buffers belong to the caller.  The only Rust allocation a caller holds
- *   is a Sv2SriNoise, from sv2_sri_noise_responder_new() or
- *   sv2_sri_noise_initiator_new(), released with sv2_sri_noise_free().
+ *   Buffers belong to the caller.  The Rust allocations a caller holds are
+ *   the objects of the _new() functions, each released with its _free():
+ *   a Sv2SriNoise per connection, and in the channels API an allocator
+ *   and a channel object per channel, which keeps the jobs it is given.
  *   Nothing here keeps a pointer the caller passed in after returning.
  *
  * Return values
@@ -94,6 +95,73 @@
 // Size of the base58 text form of an authority public key, NUL included
 #define SV2_SRI_AUTHORITY_BASE58_MAX 64
 
+// A share that passes
+#define SV2_SRI_SHARE_VALID 1
+
+// A share that passes and meets the network target
+#define SV2_SRI_SHARE_BLOCK 2
+
+// `max_target` is zero: "max-target-out-of-range"
+#define SV2_SRI_ERR_CH_MAX_TARGET -20
+
+// The nominal hashrate gives no target: "invalid-nominal-hashrate"
+#define SV2_SRI_ERR_CH_NOMINAL_HASHRATE -21
+
+// More rollable bytes asked for than the allocator leaves:
+// "min-extranonce-size-too-large"
+#define SV2_SRI_ERR_CH_EXTRANONCE_SIZE -22
+
+// The allocator has no prefix left: "channel-capacity-exhausted"
+#define SV2_SRI_ERR_CH_CAPACITY -23
+
+// No future job with that id
+#define SV2_SRI_ERR_CH_JOB_ID -24
+
+// A non-future job before the channel has a chain tip
+#define SV2_SRI_ERR_CH_CHAIN_TIP -25
+
+// The job's bytes do not form a coinbase around the extranonce slot
+#define SV2_SRI_ERR_CH_COINBASE -26
+
+// A zero target
+#define SV2_SRI_ERR_CH_TARGET -27
+
+// Another channel error, one of the crate's own invariants
+#define SV2_SRI_ERR_CH_OTHER -28
+
+// The share is invalid for another reason: "invalid-share"
+#define SV2_SRI_ERR_SHARE_INVALID -30
+
+// The share is on a job of a previous chain tip: "stale-share"
+#define SV2_SRI_ERR_SHARE_STALE -31
+
+// The channel never had that job, or no longer does: "invalid-job-id"
+#define SV2_SRI_ERR_SHARE_JOB_ID -32
+
+// The hash is above the job's target: "difficulty-too-low"
+#define SV2_SRI_ERR_SHARE_TARGET -33
+
+// The version differs where the job allows no rolling:
+// "version-rolling-not-allowed"
+#define SV2_SRI_ERR_SHARE_VERSION -34
+
+// A rolled bit outside the general-purpose ones:
+// "invalid-non-rollable-version-bit"
+#define SV2_SRI_ERR_SHARE_VERSION_BIT -35
+
+// The hash was accepted before under this chain tip: "duplicate-share"
+#define SV2_SRI_ERR_SHARE_DUPLICATE -36
+
+// The extranonce is not the channel's rollable size: "bad-extranonce-size"
+#define SV2_SRI_ERR_SHARE_EXTRANONCE_SIZE -37
+
+// The channel has no chain tip yet, so no job can be active
+#define SV2_SRI_ERR_SHARE_NO_CHAIN_TIP -38
+
+// The accepted-share set is full for this chain tip: forgetting a hash
+// would let a share be credited twice, so the channel has to be closed
+#define SV2_SRI_ERR_SHARE_BUDGET -39
+
 // Bit 15 of extension_type: the payload starts with a channel_id
 #define SV2_SRI_CHANNEL_MSG_BIT 32768
 
@@ -166,15 +234,17 @@
 // SetGroupChannel
 #define SV2_SRI_MSG_SET_GROUP_CHANNEL 37
 
+// One extended channel.  Opaque to C.
+typedef struct Sv2SriExtendedChannel Sv2SriExtendedChannel;
+
+// One extranonce allocator.  Opaque to C.
+typedef struct Sv2SriExtranonceAllocator Sv2SriExtranonceAllocator;
+
 // One Noise session.  Opaque to C.
 typedef struct Sv2SriNoise Sv2SriNoise;
 
-// A decoded frame header.  `extension_type` keeps the channel_msg bit.
-typedef struct Sv2SriFrameHeader {
-  uint16_t extension_type;
-  uint8_t msg_type;
-  uint32_t msg_length;
-} Sv2SriFrameHeader;
+// One standard channel.  Opaque to C.
+typedef struct Sv2SriStandardChannel Sv2SriStandardChannel;
 
 // A borrowed byte range.  Encoders read from it; decoders point it into
 // the payload they were given.  `data` may be NULL when `len` is 0.
@@ -182,6 +252,70 @@ typedef struct Sv2SriBytes {
   const uint8_t *data;
   uint32_t len;
 } Sv2SriBytes;
+
+// What OpenStandardMiningChannel or OpenExtendedMiningChannel asked for,
+// and the server's policy for the channel
+typedef struct Sv2SriChannelOpen {
+  // The server's id for the channel
+  uint32_t channel_id;
+  // `user_identity` as sent; UTF-8
+  struct Sv2SriBytes user_identity;
+  // `nominal_hash_rate` as sent.  It has to give a target: zero does not.
+  float nominal_hash_rate;
+  // `max_target` as sent: 32 bytes as on the wire
+  const uint8_t *max_target;
+  // Extended channels: the rollable bytes asked for
+  // (`min_extranonce_size`); at most what the allocator leaves
+  uint16_t min_extranonce_size;
+  // How many accepted shares one SubmitShares.Success acknowledges
+  uint32_t share_batch_size;
+  // The share rate the server's vardiff aims at, which sizes the set of
+  // accepted hashes kept for the duplicate check
+  float expected_shares_per_minute;
+} Sv2SriChannelOpen;
+
+// A job as the bytes of the NewExtendedMiningJob the server sends, used as
+// given: no tag is added, nothing is parsed out of them.  The extranonce
+// slot between prefix and suffix is the channel's full extranonce size,
+// and the bytes around it must form a coinbase transaction.
+typedef struct Sv2SriPrebuiltJob {
+  // Block header version
+  uint32_t version;
+  // Coinbase bytes before the extranonce
+  struct Sv2SriBytes coinbase_tx_prefix;
+  // Coinbase bytes after the extranonce
+  struct Sv2SriBytes coinbase_tx_suffix;
+  // The merkle path, deepest first: a multiple of 32 bytes
+  struct Sv2SriBytes merkle_path;
+} Sv2SriPrebuiltJob;
+
+// SubmitSharesExtended (0x1b)
+typedef struct Sv2SriSubmitSharesExtended {
+  uint32_t channel_id;
+  uint32_t sequence_number;
+  uint32_t job_id;
+  uint32_t nonce;
+  uint32_t ntime;
+  uint32_t version;
+  struct Sv2SriBytes extranonce;
+} Sv2SriSubmitSharesExtended;
+
+// SubmitSharesStandard (0x1a)
+typedef struct Sv2SriSubmitSharesStandard {
+  uint32_t channel_id;
+  uint32_t sequence_number;
+  uint32_t job_id;
+  uint32_t nonce;
+  uint32_t ntime;
+  uint32_t version;
+} Sv2SriSubmitSharesStandard;
+
+// A decoded frame header.  `extension_type` keeps the channel_msg bit.
+typedef struct Sv2SriFrameHeader {
+  uint16_t extension_type;
+  uint8_t msg_type;
+  uint32_t msg_length;
+} Sv2SriFrameHeader;
 
 // SetupConnection (0x00)
 typedef struct Sv2SriSetupConnection {
@@ -335,27 +469,6 @@ typedef struct Sv2SriSetNewPrevHash {
   uint32_t nbits;
 } Sv2SriSetNewPrevHash;
 
-// SubmitSharesStandard (0x1a)
-typedef struct Sv2SriSubmitSharesStandard {
-  uint32_t channel_id;
-  uint32_t sequence_number;
-  uint32_t job_id;
-  uint32_t nonce;
-  uint32_t ntime;
-  uint32_t version;
-} Sv2SriSubmitSharesStandard;
-
-// SubmitSharesExtended (0x1b)
-typedef struct Sv2SriSubmitSharesExtended {
-  uint32_t channel_id;
-  uint32_t sequence_number;
-  uint32_t job_id;
-  uint32_t nonce;
-  uint32_t ntime;
-  uint32_t version;
-  struct Sv2SriBytes extranonce;
-} Sv2SriSubmitSharesExtended;
-
 // SubmitShares.Success (0x1c)
 typedef struct Sv2SriSubmitSharesSuccess {
   uint32_t channel_id;
@@ -409,6 +522,201 @@ typedef struct Sv2SriMessage {
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
+
+// The spec's error code for a status, as the crate defines it: what goes
+// in OpenMiningChannel.Error, UpdateChannel.Error or SubmitShares.Error.
+// Empty for a status that has none.
+struct Sv2SriBytes sv2_sri_channel_error_code(int32_t status);
+
+// Create an allocator for extranonces of `total_extranonce_len` bytes
+// (at most 32) that start with the `local_prefix_len` bytes at
+// `local_prefix` and have room for `max_channels` channels at once.
+// Returns NULL when the prefix and the index do not fit, or
+// `max_channels` is 0.  Free with `sv2_sri_extranonce_allocator_free()`
+// after every channel opened through it.
+//
+// # Safety
+// `local_prefix` must point at `local_prefix_len` readable bytes, or be
+// NULL when that is 0.
+struct Sv2SriExtranonceAllocator *sv2_sri_extranonce_allocator_new(const uint8_t *local_prefix,
+                                                                   uint32_t local_prefix_len,
+                                                                   uint8_t total_extranonce_len,
+                                                                   uint32_t max_channels);
+
+// # Safety
+// `a` must be NULL or a pointer from `sv2_sri_extranonce_allocator_new()`,
+// not freed before, with no channel opened through it still alive.
+void sv2_sri_extranonce_allocator_free(struct Sv2SriExtranonceAllocator *a);
+
+// The rollable bytes an extended channel of this allocator gets, or
+// `SV2_SRI_ERR_INVALID`.
+//
+// # Safety
+// `a` must be a live allocator.
+int32_t sv2_sri_extranonce_allocator_rollable_size(const struct Sv2SriExtranonceAllocator *a);
+
+// Open an extended channel with a prefix from `allocator`; the miner rolls
+// the allocator's rollable bytes (`sv2_sri_extranonce_allocator_rollable_size()`).
+// Version rolling is allowed.  Returns NULL with `*status` set when the
+// request is refused.  Free with `sv2_sri_extended_channel_free()`.
+//
+// # Safety
+// `allocator` must be a live allocator, `o` must point at a record whose
+// byte fields describe readable memory and whose `max_target` points at 32
+// bytes, and `status` must be NULL or writable.
+struct Sv2SriExtendedChannel *sv2_sri_extended_channel_new(struct Sv2SriExtranonceAllocator *allocator,
+                                                           const struct Sv2SriChannelOpen *o,
+                                                           int32_t *status);
+
+// # Safety
+// `ch` must be NULL or a pointer from `sv2_sri_extended_channel_new()`,
+// not freed before.
+void sv2_sri_extended_channel_free(struct Sv2SriExtendedChannel *ch);
+
+// The channel's extranonce prefix, written to `out` (capacity `cap`).
+// Returns its length, or `SV2_SRI_ERR_OVERFLOW`.
+//
+// # Safety
+// `ch` must be a live channel and `out` must point at `cap` writable bytes.
+int32_t sv2_sri_extended_channel_extranonce_prefix(const struct Sv2SriExtendedChannel *ch,
+                                                   uint8_t *out,
+                                                   uint32_t cap);
+
+// The target of the jobs that follow: what SetTarget tells the miner.
+// Jobs already created keep theirs.  A zero target is refused.
+//
+// # Safety
+// `ch` must be a live channel and `target` must point at 32 readable bytes.
+int32_t sv2_sri_extended_channel_set_target(struct Sv2SriExtendedChannel *ch,
+                                            const uint8_t *target_);
+
+// UpdateChannel: the new nominal hashrate and `maximum_target`.  The
+// crate derives a target from them, which `sv2_sri_extended_channel_set_target()`
+// overrides.
+//
+// # Safety
+// `ch` must be a live channel and `max_target` must point at 32 readable
+// bytes.
+int32_t sv2_sri_extended_channel_update(struct Sv2SriExtendedChannel *ch,
+                                        float nominal_hash_rate,
+                                        const uint8_t *max_target);
+
+// A job for the channel, as the bytes the server sends it.  With `future`
+// the job waits for `sv2_sri_extended_channel_activate_job()`; without it
+// the job is active under the channel's chain tip and the previous one
+// retires to the past jobs, still accepting shares.  `*job_id` is the id
+// the miner is told.
+//
+// # Safety
+// `ch` must be a live channel, `job` must point at a record whose byte
+// fields describe readable memory, and `job_id` must be writable.
+int32_t sv2_sri_extended_channel_prebuilt_job(struct Sv2SriExtendedChannel *ch,
+                                              const struct Sv2SriPrebuiltJob *job,
+                                              bool future,
+                                              uint32_t *job_id);
+
+// SetNewPrevHash: the future job `job_id` is the active job under the tip
+// `prev_hash` (32 bytes as on the wire), `nbits`, `ntime_start`.  Every
+// other job goes stale.
+//
+// # Safety
+// `ch` must be a live channel and `prev_hash` must point at 32 readable
+// bytes.
+int32_t sv2_sri_extended_channel_activate_job(struct Sv2SriExtendedChannel *ch,
+                                              uint32_t job_id,
+                                              const uint8_t *prev_hash,
+                                              uint32_t nbits,
+                                              uint32_t ntime_start);
+
+// Validate a SubmitSharesExtended.  Returns `SV2_SRI_SHARE_VALID` or
+// `SV2_SRI_SHARE_BLOCK` with the share hash in `hash` (32 bytes), or a
+// `SV2_SRI_ERR_SHARE_*` code.
+//
+// # Safety
+// `ch` must be a live channel, `share` must point at a record whose
+// `extranonce` describes readable memory, and `hash` must point at 32
+// writable bytes.
+int32_t sv2_sri_extended_channel_validate_share(struct Sv2SriExtendedChannel *ch,
+                                                const struct Sv2SriSubmitSharesExtended *share,
+                                                uint8_t *hash);
+
+// Open a standard channel with a prefix from `allocator`: the whole
+// extranonce, with the rollable part zero.  Returns NULL with `*status`
+// set when the request is refused.  Free with
+// `sv2_sri_standard_channel_free()`.
+//
+// # Safety
+// `allocator` must be a live allocator, `o` must point at a record whose
+// byte fields describe readable memory and whose `max_target` points at 32
+// bytes, and `status` must be NULL or writable.
+struct Sv2SriStandardChannel *sv2_sri_standard_channel_new(struct Sv2SriExtranonceAllocator *allocator,
+                                                           const struct Sv2SriChannelOpen *o,
+                                                           int32_t *status);
+
+// # Safety
+// `ch` must be NULL or a pointer from `sv2_sri_standard_channel_new()`,
+// not freed before.
+void sv2_sri_standard_channel_free(struct Sv2SriStandardChannel *ch);
+
+// The channel's extranonce prefix, written to `out` (capacity `cap`).
+// Returns its length, or `SV2_SRI_ERR_OVERFLOW`.
+//
+// # Safety
+// `ch` must be a live channel and `out` must point at `cap` writable bytes.
+int32_t sv2_sri_standard_channel_extranonce_prefix(const struct Sv2SriStandardChannel *ch,
+                                                   uint8_t *out,
+                                                   uint32_t cap);
+
+// As `sv2_sri_extended_channel_set_target()`.
+//
+// # Safety
+// `ch` must be a live channel and `target` must point at 32 readable bytes.
+int32_t sv2_sri_standard_channel_set_target(struct Sv2SriStandardChannel *ch,
+                                            const uint8_t *target_);
+
+// As `sv2_sri_extended_channel_update()`.
+//
+// # Safety
+// `ch` must be a live channel and `max_target` must point at 32 readable
+// bytes.
+int32_t sv2_sri_standard_channel_update(struct Sv2SriStandardChannel *ch,
+                                        float nominal_hash_rate,
+                                        const uint8_t *max_target);
+
+// As `sv2_sri_extended_channel_prebuilt_job()`, with the merkle root of
+// the job's NewMiningJob, computed by the crate from the bytes and the
+// channel's extranonce, written to `merkle_root` (32 bytes).
+//
+// # Safety
+// `ch` must be a live channel, `job` must point at a record whose byte
+// fields describe readable memory, `job_id` must be writable and
+// `merkle_root` must point at 32 writable bytes.
+int32_t sv2_sri_standard_channel_prebuilt_job(struct Sv2SriStandardChannel *ch,
+                                              const struct Sv2SriPrebuiltJob *job,
+                                              bool future,
+                                              uint32_t *job_id,
+                                              uint8_t *merkle_root);
+
+// As `sv2_sri_extended_channel_activate_job()`.
+//
+// # Safety
+// `ch` must be a live channel and `prev_hash` must point at 32 readable
+// bytes.
+int32_t sv2_sri_standard_channel_activate_job(struct Sv2SriStandardChannel *ch,
+                                              uint32_t job_id,
+                                              const uint8_t *prev_hash,
+                                              uint32_t nbits,
+                                              uint32_t ntime_start);
+
+// Validate a SubmitSharesStandard, as
+// `sv2_sri_extended_channel_validate_share()`.
+//
+// # Safety
+// `ch` must be a live channel, `share` must be readable and `hash` must
+// point at 32 writable bytes.
+int32_t sv2_sri_standard_channel_validate_share(struct Sv2SriStandardChannel *ch,
+                                                const struct Sv2SriSubmitSharesStandard *share,
+                                                uint8_t *hash);
 
 // Create a responder from the authority key pair (x-only public key and
 // secret key, 32 bytes each).  Returns NULL when they do not match.
