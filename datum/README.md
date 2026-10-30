@@ -154,7 +154,9 @@ threads, and all of a connection's channels live on its thread.
   dozens of channels in one burst) the gateway stops consuming the
   connection's requests, which wait in its read buffer, and carries on
   with them once its answers have been flushed, rather than drop a reply. The end-to-end test opens 200
-  channels in one burst to go through both.
+  channels in one burst to go through both, with the simulator's receive
+  buffer too small for the answers and a pause before it reads them, so
+  the write buffer fills however the kernel splits the burst into reads.
 - `CloseChannel` closes that channel only. A connection that never opens
   a channel is dropped after `idle_timeout_no_subscribe`, as before; one
   whose channels have all closed is dropped after `idle_timeout_no_shares`
@@ -174,6 +176,19 @@ threads, and all of a connection's channels live on its thread.
   without locks, as it does for V1. The channel tables take `max_threads *
   max_clients_per_thread * max_channels_per_connection` pointers, 256 KB
   with the defaults.
+
+**The channel layer.** What the protocol keeps per channel and decides
+about it, the prefix, the job ids, the target each job was sent at and the
+checks on a share, sits behind `datum_sv2_channel.h`, a seam like the
+transport's. The default build's implementation
+(`datum_sv2_channel.c`) is what is described above. The SRI build's
+(`sri-capi/shim/datum_sv2_channel_sri.c`) is `channels_sv2`'s server
+channels: the prefix comes from the crate's allocator, one per server
+thread, as a 2-byte thread tag (the start of the session id the default
+build would give that thread, so the layout and the uniqueness above
+hold) followed by 2 bytes of index, and the channel id stays the session
+id. [`doc/SRI_BACKEND.md`](../doc/SRI_BACKEND.md), "The channel layer",
+has the rest.
 
 ## Testing
 
@@ -312,10 +327,12 @@ reason.
     SV2_BACKEND=sri datum/build.sh build/datum-sri
 
 builds the same gateway with its protocol layer (Noise, framing, message
-encoding) from the Stratum V2 Reference Implementation's Rust crates
-instead of `src/`. `sri-capi/` wraps the crates in a static library with a
-C header, and a shim implements sv2.cc's functions on top of it, so
-`datum_sv2.c` compiles unchanged; only the backend differs. The default
+encoding) and its channel layer (extranonce prefixes, job ids, share
+checks) from the Stratum V2 Reference Implementation's Rust crates
+instead of `src/` and `datum_sv2_channel.c`. `sri-capi/` wraps the crates
+in a static library with a C header, and two shims implement sv2.cc's
+protocol functions and the gateway's channel-layer interface on top of
+it, so `datum_sv2.c` compiles unchanged; only the backend differs. The default
 build is not affected: without `SV2_BACKEND` the script produces the same
 binary as before. The SRI build needs cargo and, the first time, network
 access for the pinned crates; it does not need libsecp256k1. Both pass
