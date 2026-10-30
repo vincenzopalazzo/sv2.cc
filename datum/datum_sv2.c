@@ -45,6 +45,7 @@
 #include "datum_stratum.h"
 #include "datum_stratum_dupes.h"
 #include "datum_sv2.h"
+#include "datum_sv2_channel.h"
 #include "datum_utils.h"
 
 #include "sv2_msg_common.h"
@@ -88,9 +89,6 @@ bool datum_sv2_job_id_unpack(uint32_t job_id, unsigned int *gidx, unsigned int *
 	}
 	return true;
 }
-
-// General purpose version bits a miner may roll (BIP 320)
-#define SV2_VERSION_ROLLING_MASK 0x1fffe000u
 
 /////////////////////////////////
 // Authority key
@@ -314,6 +312,8 @@ static int sv2_send_set_target(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch) 
 	t.channel_id = ch->channel_id;
 	get_target_from_diff(t.maximum_target, m->current_diff);
 	m->last_sent_diff = m->current_diff;
+	// the jobs that follow are checked against it
+	if (sv2_server_channel_set_target(ch->proto, t.maximum_target) < 0) return -1;
 	return sv2_queue_frame(c, sv2_msg_set_target_encode(td->frame, sizeof(td->frame), &t));
 }
 
@@ -413,6 +413,8 @@ static void sv2_channel_close(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch) {
 	cl->channels[sv2_session_id_slot(ch->channel_id)] = NULL;
 	cl->channel_count--;
 	if (!cl->channel_count) cl->no_channel_since_tsms = td->sdata.loop_tsms;
+	sv2_server_channel_close(ch->proto);
+	ch->proto = NULL;
 	sv2_channel_release(cl, ch);
 }
 
@@ -548,6 +550,8 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	T_DATUM_MINER_DATA *m = &ch->m;
 	T_DATUM_STRATUM_COINBASE *cb;
 	static __thread unsigned char prefix[STRATUM_COINBASE1_MAX_LEN / 2 + 16];
+	unsigned char merkle_root[32];
+	T_SV2_SERVER_JOB job;
 	unsigned int cbselect;
 	unsigned int flags = 0;
 	uint32_t job_id;
@@ -607,19 +611,34 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	}
 	
 	if (!quickdiff) {
-		get_target_from_diff(m->stratum_job_targets[j->global_index], m->last_sent_diff);
 		m->stratum_job_diffs[j->global_index] = m->last_sent_diff;
 		m->quickdiff_active = false;
 	} else {
 		m->quickdiff_active = true;
 		m->quickdiff_value = m->last_sent_diff;
-		get_target_from_diff(m->quickdiff_target, m->quickdiff_value);
 		flags |= SV2_JOB_FLAG_QUICKDIFF;
 	}
 	
-	job_id = SV2_JOB_ID(j->global_index, cbselect, flags);
 	prefix_len = sv2_build_prefix(j, cb, m->last_sent_diff, quickdiff, prefix);
 	ch->job_tsms_sent[j->global_index] = j->tsms;
+	
+	// The channel layer issues the job id and keeps the job under the
+	// channel's current target; the gateway's reference to the DATUM job
+	// comes back with every share on it.  A standard channel's merkle root
+	// is the layer's too: the whole extranonce is fixed.
+	job.future = activate_prev_hash;
+	job.version = j->version_uint;
+	job.coinbase_prefix = prefix;
+	job.coinbase_prefix_len = (unsigned int)prefix_len;
+	job.coinbase_suffix = cb->coinb2_bin;
+	job.coinbase_suffix_len = cb->coinb2_len;
+	job.merkle_path = (const unsigned char *)j->merklebranches_bin;
+	job.merkle_path_count = new_block ? 0 : (unsigned int)j->merklebranch_count;
+	job.ref = SV2_JOB_ID(j->global_index, cbselect, flags);
+	if (sv2_server_channel_new_job(ch->proto, &job, &job_id, merkle_root) < 0) {
+		DLOG_ERROR("SV2 channel %08x of client %s: the channel layer refused job %u/%u", ch->channel_id, c->rem_host, j->global_index, cbselect);
+		return -1;
+	}
 	
 	if (ch->extended) {
 		T_SV2_MSG_NEW_EXTENDED_MINING_JOB msg;
@@ -629,31 +648,19 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 		msg.min_ntime = (uint32_t)j->block_template->curtime;
 		msg.version = j->version_uint;
 		msg.version_rolling_allowed = true;
-		msg.merkle_path_count = new_block ? 0 : j->merklebranch_count;
+		msg.merkle_path_count = job.merkle_path_count;
 		msg.merkle_path = sv2_bytes(j->merklebranches_bin, (uint32_t)msg.merkle_path_count * 32);
 		msg.coinbase_tx_prefix = sv2_bytes(prefix, (uint32_t)prefix_len);
 		msg.coinbase_tx_suffix = sv2_bytes(cb->coinb2_bin, (uint32_t)cb->coinb2_len);
 		len = sv2_msg_new_extended_mining_job_encode(td->frame, sizeof(td->frame), &msg);
 	} else {
-		// Standard channel: the whole extranonce is fixed, so the merkle
-		// root is ours to compute.
 		T_SV2_MSG_NEW_MINING_JOB msg;
-		static __thread unsigned char full_cb[MAX_COINBASE_TXN_SIZE_BYTES];
-		unsigned char cb_hash[32];
-		memcpy(full_cb, prefix, prefix_len);
-		memcpy(full_cb + prefix_len, ch->extranonce_prefix, 12);
-		memcpy(full_cb + prefix_len + 12, cb->coinb2_bin, cb->coinb2_len);
-		double_sha256(cb_hash, full_cb, prefix_len + 12 + cb->coinb2_len);
 		msg.channel_id = ch->channel_id;
 		msg.job_id = job_id;
 		msg.has_min_ntime = !activate_prev_hash;
 		msg.min_ntime = (uint32_t)j->block_template->curtime;
 		msg.version = j->version_uint;
-		if (j->merklebranch_count && !new_block) {
-			stratum_job_merkle_root_calc(j, cb_hash, msg.merkle_root);
-		} else {
-			memcpy(msg.merkle_root, cb_hash, 32);
-		}
+		memcpy(msg.merkle_root, merkle_root, 32);
 		len = sv2_msg_new_mining_job_encode(td->frame, sizeof(td->frame), &msg);
 	}
 	if (sv2_queue_frame(c, len) < 0) return -1;
@@ -665,6 +672,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 		memcpy(p.prev_hash, j->prevhash_bin, 32);
 		p.min_ntime = (uint32_t)j->block_template->curtime;
 		p.nbits = j->nbits_uint;
+		if (sv2_server_channel_activate_job(ch->proto, job_id, p.prev_hash, p.nbits, p.min_ntime) < 0) return -1;
 		if (sv2_queue_frame(c, sv2_msg_set_new_prev_hash_encode(td->frame, sizeof(td->frame), &p)) < 0) return -1;
 		memcpy(ch->active_prevhash, j->prevhash_bin, 32);
 		ch->active_nbits = j->nbits_uint;
@@ -687,20 +695,23 @@ static int sv2_reject_share(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, uin
 	return sv2_send_share_error(c, ch->channel_id, seq, code);
 }
 
-// The SV2 twin of client_mining_submit(): same checks in the same order,
-// same helpers, binary inputs instead of JSON strings.
+// The SV2 twin of client_mining_submit().  The channel layer checks the
+// share against the job it names and the target that job was sent at
+// (datum_sv2_channel.h); what follows is DATUM's: the coinbase and header
+// the pool submission is made from, the block, the template's stale and
+// time rules, and the stats.
 static int sv2_handle_share(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, uint32_t seq, uint32_t job_id, uint32_t nonce_val, uint32_t ntime_val, uint32_t bver, T_SV2_BYTES extranonce) {
 	T_DATUM_SV2_THREAD_DATA *td = (T_DATUM_SV2_THREAD_DATA *)c->datum_thread->app_thread_data;
 	T_DATUM_MINER_DATA *m = &ch->m;
+	T_SV2_SERVER_SHARE s;
+	T_SV2_SERVER_SHARE_RESULT r;
 	T_DATUM_STRATUM_JOB *job;
 	T_DATUM_STRATUM_COINBASE *cb;
 	unsigned int g_job_index, coinbase_index, flags;
 	bool quickdiff, empty_work;
 	bool was_block = false;
-	unsigned char extranonce_bin[12];
 	unsigned char block_header[80];
 	unsigned char digest_temp[32];
-	unsigned char share_hash[32];
 	static __thread unsigned char full_cb_txn[MAX_COINBASE_TXN_SIZE_BYTES];
 	char new_notify_blockhash[65];
 	char username_buf[0x100];
@@ -709,7 +720,28 @@ static int sv2_handle_share(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, uin
 	size_t cb_len;
 	int i;
 	
-	if (!datum_sv2_job_id_unpack(job_id, &g_job_index, &coinbase_index, &flags)) {
+	s.sequence_number = seq;
+	s.job_id = job_id;
+	s.nonce = nonce_val;
+	s.ntime = ntime_val;
+	s.version = bver;
+	s.extranonce = extranonce.data;
+	s.extranonce_len = extranonce.len;
+	sv2_server_channel_check_share(ch->proto, &s, &r);
+	
+	if (r.close) {
+		// the layer can no longer tell a repeated share from a new one
+		DLOG_WARN("SV2 channel %08x of client %s can take no more shares under this block (%s); closing it", ch->channel_id, c->rem_host, r.error_code);
+		if (sv2_reject_share(c, ch, seq, m->last_sent_diff, r.error_code) < 0) return -1;
+		if (sv2_send_close_channel(c, ch->channel_id, r.error_code) < 0) return -1;
+		sv2_channel_close(c, ch);
+		return 0;
+	}
+	
+	if (!r.known_job) return sv2_reject_share(c, ch, seq, m->last_sent_diff, r.error_code);
+	
+	// the job the reference names, unless its index has been recycled since
+	if (!datum_sv2_job_id_unpack(r.ref, &g_job_index, &coinbase_index, &flags)) {
 		return sv2_reject_share(c, ch, seq, m->last_sent_diff, SV2_ERROR_INVALID_JOB_ID);
 	}
 	quickdiff = (flags & SV2_JOB_FLAG_QUICKDIFF) != 0;
@@ -718,126 +750,89 @@ static int sv2_handle_share(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, uin
 	if (!job || ch->job_tsms_sent[g_job_index] != job->tsms) {
 		return sv2_reject_share(c, ch, seq, m->last_sent_diff, SV2_ERROR_INVALID_JOB_ID);
 	}
-	
 	job_diff = quickdiff ? m->quickdiff_value : m->stratum_job_diffs[g_job_index];
-	
-	if ((bver & ~SV2_VERSION_ROLLING_MASK) != (job->version_uint & ~SV2_VERSION_ROLLING_MASK)) {
-		return sv2_reject_share(c, ch, seq, job_diff, "invalid-version");
-	}
-	
-	// extranonce: session id prefix, then the miner's rollable bytes
-	if (ch->extended) {
-		if (extranonce.len != ch->extranonce_size) return sv2_reject_share(c, ch, seq, job_diff, "invalid-extranonce-size");
-		memcpy(extranonce_bin, ch->extranonce_prefix, 4);
-		memcpy(extranonce_bin + 4, extranonce.data, 8);
-	} else {
-		memcpy(extranonce_bin, ch->extranonce_prefix, 12);
-	}
-	
 	cb = empty_work ? &job->subsidy_only_coinbase : &job->coinbase[coinbase_index];
-
-	// Mirrors client_mining_submit(): never-generated coinbase slots have
-	// coinb1_len == 0, and quickdiff patches at coinb1_len - 2, so a share
-	// against an empty slot would read before the buffer.
-	if (cb->coinb1_len < 2) {
-		return sv2_reject_share(c, ch, seq, job_diff, SV2_ERROR_INVALID_JOB_ID);
-	}
-
-	pk_u32le(block_header, 0, bver);
-	memcpy(&block_header[4], job->prevhash_bin, 32);
+	if (cb->coinb1_len < 2) return sv2_reject_share(c, ch, seq, job_diff, SV2_ERROR_INVALID_JOB_ID);
 	
+	// The coinbase and the header the pool submission is made from: the
+	// layer's hash is of these bytes.  The merkle root is computed only for
+	// a block; the submission needs the fields.
 	memcpy(&full_cb_txn[0], cb->coinb1_bin, cb->coinb1_len);
-	memcpy(&full_cb_txn[cb->coinb1_len], extranonce_bin, 12);
+	memcpy(&full_cb_txn[cb->coinb1_len], r.extranonce, 12);
 	memcpy(&full_cb_txn[cb->coinb1_len + 12], cb->coinb2_bin, cb->coinb2_len);
 	cb_len = cb->coinb1_len + 12 + cb->coinb2_len;
-	
 	if (quickdiff) {
 		if (upk_u16le(full_cb_txn, cb->coinb1_len - 2) != 0x5144) {
 			pk_u16le(full_cb_txn, cb->coinb1_len - 2, 0x5144);
 		} else {
 			pk_u16le(full_cb_txn, cb->coinb1_len - 2, 0xAEBB);
 		}
-		full_cb_txn[job->target_pot_index] = floorPoT(m->quickdiff_value);
-	} else {
-		full_cb_txn[job->target_pot_index] = floorPoT(m->stratum_job_diffs[g_job_index]);
 	}
+	full_cb_txn[job->target_pot_index] = floorPoT(job_diff);
 	
-	if (job->merklebranch_count && !empty_work) {
-		double_sha256(digest_temp, full_cb_txn, cb_len);
-		stratum_job_merkle_root_calc(job, digest_temp, &block_header[36]);
-	} else {
-		double_sha256(&block_header[36], full_cb_txn, cb_len);
-	}
-	
+	pk_u32le(block_header, 0, bver);
+	memcpy(&block_header[4], job->prevhash_bin, 32);
+	memset(&block_header[36], 0, 32);
 	pk_u32le(block_header, 68, ntime_val);
 	memcpy(&block_header[72], &job->nbits_bin[0], sizeof(uint32_t));
 	pk_u32le(block_header, 76, nonce_val);
-	
-	my_sha256(digest_temp, block_header, 80);
-	my_sha256(share_hash, digest_temp, 32);
-	
-	if (upk_u32le(share_hash, 28) != 0) {
-		return sv2_reject_share(c, ch, seq, job_diff, SV2_ERROR_DIFFICULTY_TOO_LOW);
-	}
 	
 	if (datum_config.stratum_username_mod) {
 		const char *tilde = strchr(username_s, '~');
 		if (tilde) {
 			const char *modname = &tilde[1];
 			const size_t modname_len = strlen(modname);
-			const uint16_t share_rnd = upk_u16le(share_hash, 0);
+			const uint16_t share_rnd = upk_u16le(r.hash, 0);
 			username_s = datum_stratum_mod_username(username_s, username_buf, sizeof(username_buf), share_rnd, modname, modname_len);
 		}
 	}
 	
-	if (compare_hashes(share_hash, job->block_target) <= 0) {
+	if (r.block) {
 		was_block = true;
+		if (job->merklebranch_count && !empty_work) {
+			double_sha256(digest_temp, full_cb_txn, cb_len);
+			stratum_job_merkle_root_calc(job, digest_temp, &block_header[36]);
+		} else {
+			double_sha256(&block_header[36], full_cb_txn, cb_len);
+		}
 		new_notify_blockhash[64] = 0;
 		for (i = 0; i < 32; i++) {
-			uchar_to_hex((char *)&new_notify_blockhash[(31 - i) << 1], share_hash[i]);
+			uchar_to_hex((char *)&new_notify_blockhash[(31 - i) << 1], r.hash[i]);
 		}
 		DLOG_WARN("************************************************************************************************");
 		DLOG_WARN("******** BLOCK FOUND (SV2) - %s ********", new_notify_blockhash);
 		DLOG_WARN("************************************************************************************************");
-		
+	
 		i = assembleBlockAndSubmit(block_header, full_cb_txn, cb_len, job, &td->sdata, new_notify_blockhash, empty_work);
 		if (i) {
 			datum_blocktemplates_notifynew(new_notify_blockhash, job->height + 1);
 		}
 		if (job->is_datum_job) {
-			datum_protocol_pow_submit(c, job, username_s, was_block, empty_work, quickdiff, block_header, job_diff, full_cb_txn, cb, extranonce_bin, (unsigned char)coinbase_index);
+			datum_protocol_pow_submit(c, job, username_s, was_block, empty_work, quickdiff, block_header, job_diff, full_cb_txn, cb, r.extranonce, (unsigned char)coinbase_index);
 		}
 	}
+	
+	if (!r.accepted) return sv2_reject_share(c, ch, seq, job_diff, r.error_code);
 	
 	if (job->is_stale_prevblock) return sv2_reject_share(c, ch, seq, job_diff, SV2_ERROR_STALE_SHARE);
 	if (ntime_val < job->block_template->mintime) return sv2_reject_share(c, ch, seq, job_diff, "time-too-old");
 	if (ntime_val > (job->block_template->curtime + 7200)) return sv2_reject_share(c, ch, seq, job_diff, "time-too-new");
 	
-	if (!quickdiff) {
-		if (compare_hashes(share_hash, m->stratum_job_targets[g_job_index]) > 0) return sv2_reject_share(c, ch, seq, job_diff, SV2_ERROR_DIFFICULTY_TOO_LOW);
-	} else {
-		if (compare_hashes(share_hash, m->quickdiff_target) > 0) return sv2_reject_share(c, ch, seq, job_diff, SV2_ERROR_DIFFICULTY_TOO_LOW);
-	}
-	
 	if (m->sdata->loop_tsms > (job->tsms + ((datum_config.stratum_v1_share_stale_seconds + datum_config.bitcoind_work_update_seconds) * 1000))) {
 		return sv2_reject_share(c, ch, seq, job_diff, SV2_ERROR_STALE_SHARE);
 	}
 	
-	if (datum_stratum_check_for_dupe(m->sdata, nonce_val, (unsigned short)g_job_index, quickdiff ? (~ntime_val) : ntime_val, bver, &extranonce_bin[0])) {
-		return sv2_reject_share(c, ch, seq, job_diff, "duplicate-share");
-	}
-	
 	if (!was_block && job->is_datum_job) {
-		datum_protocol_pow_submit(c, job, username_s, was_block, empty_work, quickdiff, block_header, job_diff, full_cb_txn, cb, extranonce_bin, (unsigned char)coinbase_index);
+		datum_protocol_pow_submit(c, job, username_s, was_block, empty_work, quickdiff, block_header, job_diff, full_cb_txn, cb, r.extranonce, (unsigned char)coinbase_index);
 	}
 	
 	{
-		T_SV2_MSG_SUBMIT_SHARES_SUCCESS s;
-		s.channel_id = ch->channel_id;
-		s.last_sequence_number = seq;
-		s.new_submits_accepted_count = 1;
-		s.new_shares_sum = job_diff;
-		if (sv2_queue_frame(c, sv2_msg_submit_shares_success_encode(td->frame, sizeof(td->frame), &s)) < 0) return -1;
+		T_SV2_MSG_SUBMIT_SHARES_SUCCESS ok;
+		ok.channel_id = ch->channel_id;
+		ok.last_sequence_number = seq;
+		ok.new_submits_accepted_count = 1;
+		ok.new_shares_sum = job_diff;
+		if (sv2_queue_frame(c, sv2_msg_submit_shares_success_encode(td->frame, sizeof(td->frame), &ok)) < 0) return -1;
 	}
 	
 	m->share_diff_accepted += job_diff;
@@ -1007,22 +1002,11 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 	memcpy(m->last_auth_username, username, sizeof(m->last_auth_username));
 	m->authorized = true;
 	
-	// session id doubles as channel id and as the extranonce prefix, laid
-	// out exactly like V1's extranonce1
+	// the session id is the channel id; the channel layer derives the
+	// extranonce prefix from it (default build) or allocates one (SRI)
 	sid = datum_sv2_session_id(c->datum_thread->thread_id, c->cid, slot);
 	m->sid = sid;
 	m->sid_inv = ((sid >> 24) & 0xff) | (((sid >> 16) & 0xff) << 8) | (((sid >> 8) & 0xff) << 16) | ((sid & 0xff) << 24);
-	pk_u32le(ch->extranonce_prefix, 0, m->sid_inv);
-	if (extended) {
-		ch->extranonce_prefix_len = 4;
-		ch->extranonce_size = 8;
-	} else {
-		// the fixed half of a standard channel's extranonce is random so two
-		// channels in the same slot never repeat work
-		sv2_crypto_random(ch->extranonce_prefix + 4, 8);
-		ch->extranonce_prefix_len = 12;
-		ch->extranonce_size = 0;
-	}
 	ch->channel_id = sid;
 	ch->extended = extended;
 	
@@ -1042,6 +1026,28 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 		}
 	}
 	
+	// the channel layer's side: the extranonce prefix, and the rules of the
+	// protocol on the request
+	{
+		T_SV2_SERVER_CHANNEL_OPEN o;
+		unsigned char target[32];
+		char error_code[SV2_SERVER_ERROR_CODE_MAX];
+		get_target_from_diff(target, m->current_diff);
+		o.extended = extended;
+		o.channel_id = sid;
+		o.user_identity = username;
+		o.nominal_hash_rate = nominal_hash_rate;
+		o.max_target = max_target;
+		o.min_extranonce_size = min_extranonce_size;
+		o.target = target;
+		ch->proto = sv2_server_channel_open(c->datum_thread->thread_id, m, &o, error_code);
+		if (!ch->proto) {
+			DLOG_INFO("SV2 client %s: channel refused by the channel layer (%s)", c->rem_host, error_code);
+			sv2_channel_release(cl, ch);
+			return sv2_send_open_channel_error(c, request_id, error_code);
+		}
+	}
+	
 	m->subscribed = true;
 	m->subscribe_tsms = td->sdata.loop_tsms;
 	
@@ -1056,23 +1062,27 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 	if (slot >= cl->slots_used) cl->slots_used = slot + 1;
 	cl->next_slot = (slot + 1) % max_channels;
 	
-	if (extended) {
-		T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS ok;
-		ok.request_id = request_id;
-		ok.channel_id = ch->channel_id;
-		get_target_from_diff(ok.target, m->current_diff);
-		ok.extranonce_size = ch->extranonce_size;
-		ok.extranonce_prefix = sv2_bytes(ch->extranonce_prefix, ch->extranonce_prefix_len);
-		ok.group_channel_id = 0; // no group channels: nothing is ever sent to one
-		len = sv2_msg_open_extended_mining_channel_success_encode(td->frame, sizeof(td->frame), &ok);
-	} else {
-		T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS ok;
-		ok.request_id = request_id;
-		ok.channel_id = ch->channel_id;
-		get_target_from_diff(ok.target, m->current_diff);
-		ok.extranonce_prefix = sv2_bytes(ch->extranonce_prefix, ch->extranonce_prefix_len);
-		ok.group_channel_id = 0; // no group channels: nothing is ever sent to one
-		len = sv2_msg_open_standard_mining_channel_success_encode(td->frame, sizeof(td->frame), &ok);
+	{
+		unsigned int prefix_len;
+		const unsigned char *prefix = sv2_server_channel_extranonce_prefix(ch->proto, &prefix_len);
+		if (extended) {
+			T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS ok;
+			ok.request_id = request_id;
+			ok.channel_id = ch->channel_id;
+			get_target_from_diff(ok.target, m->current_diff);
+			ok.extranonce_size = sv2_server_channel_extranonce_size(ch->proto);
+			ok.extranonce_prefix = sv2_bytes(prefix, prefix_len);
+			ok.group_channel_id = 0; // no group channels: nothing is ever sent to one
+			len = sv2_msg_open_extended_mining_channel_success_encode(td->frame, sizeof(td->frame), &ok);
+		} else {
+			T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS ok;
+			ok.request_id = request_id;
+			ok.channel_id = ch->channel_id;
+			get_target_from_diff(ok.target, m->current_diff);
+			ok.extranonce_prefix = sv2_bytes(prefix, prefix_len);
+			ok.group_channel_id = 0; // no group channels: nothing is ever sent to one
+			len = sv2_msg_open_standard_mining_channel_success_encode(td->frame, sizeof(td->frame), &ok);
+		}
 	}
 	m->last_sent_diff = m->current_diff;
 	if (sv2_queue_frame(c, len) < 0) return -1;
@@ -1142,6 +1152,12 @@ static int sv2_handle_frame(T_DATUM_CLIENT_DATA *c, const unsigned char *frame, 
 			if (!ch) return sv2_send_update_channel_error(c, u->channel_id, SV2_ERROR_INVALID_CHANNEL_ID);
 			d = datum_sv2_diff_from_max_target(u->maximum_target);
 			if (d == DATUM_SV2_DIFF_UNREACHABLE) return sv2_send_update_channel_error(c, u->channel_id, SV2_ERROR_MAX_TARGET_OUT_OF_RANGE);
+			{
+				char error_code[SV2_SERVER_ERROR_CODE_MAX];
+				if (sv2_server_channel_update(ch->proto, u->nominal_hash_rate, u->maximum_target, error_code) < 0) {
+					return sv2_send_update_channel_error(c, u->channel_id, error_code);
+				}
+			}
 			ch->m.forced_high_min_diff = (d > cl->fingerprint_min_diff) ? d : cl->fingerprint_min_diff;
 			if (ch->m.current_diff < ch->m.forced_high_min_diff) {
 				ch->m.current_diff = ch->m.forced_high_min_diff;
@@ -1267,6 +1283,12 @@ void datum_sv2_socket_thread_init(T_DATUM_THREAD_DATA *my) {
 	td->sdata.next_kick_check_tsms = current_time_millis() + 10000;
 	
 	datum_stratum_dupes_init(&td->sdata);
+	
+	if (sv2_server_channel_thread_init(my->thread_id) != 0) {
+		DLOG_FATAL("Could not set up the SV2 channel layer for thread %d", my->thread_id);
+		panic_from_thread(__LINE__);
+		return;
+	}
 	
 	td->secp = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
 	sv2_crypto_random(seed, sizeof(seed));
@@ -1738,6 +1760,11 @@ void *datum_sv2_socket_server(void *arg) {
 	for (i = datum_config.stratum_v2_max_clients - 1; i >= 0; i--) {
 		channel_pool[i].next_free = sv2_channel_free;
 		sv2_channel_free = &channel_pool[i];
+	}
+	if (sv2_server_channel_layer_init(app->max_threads, datum_config.stratum_v2_max_clients) != 0) {
+		DLOG_FATAL("Could not allocate memory for the Stratum V2 channel layer!");
+		panic_from_thread(__LINE__);
+		return NULL;
 	}
 	
 	for (i = 0; i < app->max_threads; i++) {

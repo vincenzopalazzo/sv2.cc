@@ -47,11 +47,14 @@ if [ "$BACKEND" = sri ]; then
 	# the shim's sv2_noise.h replaces src/'s
 	cp "$HERE"/src/sv2_*.h "$SRC/src/"
 	cp "$HERE"/sri-capi/shim/sv2_backend_sri.c "$HERE"/sri-capi/shim/sv2_noise.h "$HERE"/sri-capi/shim/secp256k1.h "$SRC/src/"
+	# and the channel layer on channels_sv2 in place of datum/'s
+	cp "$HERE"/sri-capi/shim/datum_sv2_channel_sri.c "$SRC/src/datum_sv2_channel.c"
 else
 	cp "$HERE"/src/sv2_*.c "$HERE"/src/sv2_*.h "$SRC/src/"
+	cp "$HERE"/datum/datum_sv2_channel.c "$SRC/src/"
 	rm -f "$SRC/src/sv2_tests.c"
 fi
-cp "$HERE"/datum/datum_sv2.c "$HERE"/datum/datum_sv2.h "$SRC/src/"
+cp "$HERE"/datum/datum_sv2.c "$HERE"/datum/datum_sv2.h "$HERE"/datum/datum_sv2_channel.h "$SRC/src/"
 
 cmake -S "$SRC" -B "$OUT/build" ${DATUM_CMAKE_ARGS:-} > /dev/null
 cmake --build "$OUT/build" -j"$(nproc 2>/dev/null || echo 4)"
