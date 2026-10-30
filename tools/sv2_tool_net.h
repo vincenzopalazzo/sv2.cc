@@ -47,6 +47,9 @@ typedef struct {
 int sv2_tool_listen(const char *addr, uint16_t port);
 int sv2_tool_accept(int listen_fd);
 int sv2_tool_connect(const char *host, uint16_t port);
+// When set, sv2_tool_connect() asks for this receive buffer size before
+// connecting, so the peer's sends back up once the tool stops reading.
+extern int sv2_tool_connect_rcvbuf;
 int sv2_tool_read_exact(int fd, unsigned char *buf, size_t len);
 int sv2_tool_write_all(int fd, const unsigned char *buf, size_t len);
 

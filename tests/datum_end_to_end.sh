@@ -16,7 +16,10 @@
 # Last, MANY (200) channels on one connection that only take work: the
 # answers to their opening burst, and every round of jobs for them, are
 # larger than a connection's write buffer, so the gateway has to hold jobs
-# back and send them once the buffer drains.  Each channel must get its
+# back and send them once the buffer drains.  The miner sends the burst
+# with a receive buffer too small for the answers and reads none of them
+# for a while (--hold-answers), so the buffer fills however many reads the
+# kernel splits the burst into.  Each channel must get its
 # first job and then, after the test changes nbits on the same tip, a
 # SetNewPrevHash.  One channel more than stratum_v2.max_channels_per_connection
 # is refused with channel-limit-reached.
@@ -93,7 +96,7 @@ if [ "$CHANNELS" -gt 0 ]; then
 fi
 
 if [ "$MANY" -gt 0 ]; then
-	"$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.many --channels "$MANY" --jobs 2 > "$W/many.log" 2>&1 &
+	"$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.many --channels "$MANY" --jobs 2 --hold-answers 500 > "$W/many.log" 2>&1 &
 	MANY_PID=$!
 	i=0; while ! grep -q "channels open on one connection" "$W/many.log"; do
 		kill -0 $MANY_PID 2>/dev/null || { echo "the $MANY-channel miner exited before its channels were open"; tail -20 "$W/many.log"; exit 1; }

@@ -37,6 +37,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "sv2_msg_common.h"
@@ -651,11 +652,15 @@ static void usage(void) {
 		"  --channels   open N channels on the one connection (default 1)\n"
 		"  --mixed      with --channels, every other channel is a standard one\n"
 		"  --churn      with --channels, once every channel has a share: close the\n"
-		"               last one, check a share on it is refused, open a replacement\n");
+		"               last one, check a share on it is refused, open a replacement\n"
+		"  --hold-answers MS  with --channels, send the opens with a receive buffer too\n"
+		"               small for the answers and read nothing for MS ms, so the\n"
+		"               pool's write buffer fills however the opens arrive\n");
 }
 
 int main(int argc, char **argv) {
 	static T_SV2_TOOL_CONN conn;
+	int hold_ms = 0;
 	static const struct option opts[] = {
 		{ "host", required_argument, NULL, 'H' },
 		{ "port", required_argument, NULL, 'p' },
@@ -669,6 +674,7 @@ int main(int argc, char **argv) {
 		{ "channels", required_argument, NULL, 'n' },
 		{ "mixed", no_argument, NULL, 'M' },
 		{ "churn", no_argument, NULL, 'C' },
+		{ "hold-answers", required_argument, NULL, 'A' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0, 0, 0, 0 }
 	};
@@ -685,7 +691,7 @@ int main(int argc, char **argv) {
 	int ch, r, i;
 	
 	nminers = 1;
-	while ((ch = getopt_long(argc, argv, "H:p:a:x:u:s:j:t:Sn:MCh", opts, NULL)) != -1) {
+	while ((ch = getopt_long(argc, argv, "H:p:a:x:u:s:j:t:Sn:MChA:", opts, NULL)) != -1) {
 		switch (ch) {
 			case 'H': host = optarg; break;
 			case 'p': port = (uint16_t)atoi(optarg); break;
@@ -715,6 +721,7 @@ int main(int argc, char **argv) {
 			case 'n': nminers = atoi(optarg); break;
 			case 'M': mixed = true; break;
 			case 'C': churn = true; break;
+			case 'A': hold_ms = atoi(optarg); break;
 			default: usage(); return 2;
 		}
 	}
@@ -755,6 +762,10 @@ int main(int argc, char **argv) {
 		}
 	}
 	
+	// a receive buffer that cannot take the answers to a burst of opens:
+	// with nothing read for a while, the pool's sends back up and its own
+	// write buffer has to hold its jobs back
+	if (hold_ms > 0) sv2_tool_connect_rcvbuf = 4096;
 	conn.fd = sv2_tool_connect(host, port);
 	if (conn.fd < 0) {
 		sv2_tool_log("connect to %s:%u failed", host, (unsigned)port);
@@ -813,6 +824,10 @@ int main(int argc, char **argv) {
 		if (request_channel(&conn, &miners[i], (uint32_t)i + 1) != SV2_OK) return 1;
 	}
 	if (sv2_tool_uncork(&conn) != SV2_OK) return 1;
+	if (hold_ms > 0) {
+		struct timespec hold = { hold_ms / 1000, (hold_ms % 1000) * 1000000L };
+		nanosleep(&hold, NULL);
+	}
 	if (open_channels(&conn)) return 1;
 	if (nminers > 1) sv2_tool_log("%d channels open on one connection", nminers);
 	
