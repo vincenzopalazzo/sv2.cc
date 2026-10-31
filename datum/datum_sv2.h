@@ -70,9 +70,6 @@
 #define DATUM_SV2_STATE_READY 2     // SetupConnection done
 #define DATUM_SV2_STATE_CLOSING 3   // an error reply is queued; drop the client once it is flushed
 
-// The channel's slot on its connection lives in 10 bits of the session id,
-// so this is the most stratum_v2.max_channels_per_connection can be.
-
 // Per thread data.  T_DATUM_MINER_DATA.sdata points at the first member,
 // so everything that works on a V1 thread's data works here too.
 typedef struct {
@@ -112,7 +109,7 @@ typedef struct T_DATUM_SV2_CHANNEL {
 	
 	// the channel layer's side of the channel: extranonce prefix, job ids,
 	// share checks (datum_sv2_channel.h)
-	T_SV2_SERVER_CHANNEL *proto;
+	T_DATUM_SV2_CHANNEL_PROTO *proto;
 	
 	// a job could not be queued because the write buffer was full; the
 	// thread loop sends the channel the current job once there is room

@@ -1182,7 +1182,7 @@ new file mode 100644
 index 0000000..097f04d
 --- /dev/null
 +++ b/src/datum_sv2_tests.c
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,113 @@
 +/*
 + *
 + * sv2.cc
@@ -1211,6 +1211,7 @@ index 0000000..097f04d
 +#include "datum_sockets.h"
 +#include "datum_stratum.h"
 +#include "datum_sv2.h"
++#include "datum_sv2_channel.h"
 +#include "datum_utils.h"
 +
 +void datum_sv2_tests(void) {
@@ -1291,6 +1292,9 @@ index 0000000..097f04d
 +	// zero cannot be met
 +	memset(target, 0, 32);
 +	datum_test(datum_sv2_diff_from_max_target(target) == DATUM_SV2_DIFF_UNREACHABLE);
++	
++	// the channel layer this build has
++	datum_sv2_channel_tests();
 +}
 diff --git a/www/home.html b/www/home.html
 index 0a333d0..d572418 100644
