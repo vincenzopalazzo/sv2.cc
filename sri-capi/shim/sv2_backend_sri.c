@@ -87,8 +87,11 @@ _Static_assert(SV2_SRI_MSG_SET_NEW_PREV_HASH == SV2_MSG_SET_NEW_PREV_HASH, "mess
 _Static_assert(SV2_SRI_MSG_SET_TARGET == SV2_MSG_SET_TARGET, "message types");
 _Static_assert(SV2_SRI_MSG_SET_GROUP_CHANNEL == SV2_MSG_SET_GROUP_CHANNEL, "message types");
 
-// binary_sv2 decodes from a mutable slice and never writes to it; sv2.cc's
-// decoders take a const payload.
+// binary_sv2 decodes from a mutable slice; sv2.cc's decoders take a const
+// payload.  The bytes are left as they were, but not untouched: on a
+// SetupConnection with an unknown protocol the C API masks the protocol
+// byte for a second attempt and puts it back, so the payload must be
+// writable memory (the gateway's receive buffer is).
 #define PAYLOAD(p) ((uint8_t *)(uintptr_t)(p))
 
 /////////////////////////////////

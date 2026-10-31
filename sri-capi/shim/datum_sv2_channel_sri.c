@@ -48,6 +48,7 @@
 #include "datum_logger.h"
 #include "datum_sv2.h"
 #include "datum_sv2_channel.h"
+#include "datum_utils.h"
 
 #include "sv2_msg_mining.h"
 
@@ -145,7 +146,7 @@ static void datum_sv2_channel_release(T_DATUM_SV2_CHANNEL_PROTO *ch) {
 T_DATUM_SV2_CHANNEL_PROTO *datum_sv2_channel_open(int thread_id, T_DATUM_MINER_DATA *m, const T_DATUM_SV2_CHANNEL_OPEN *o, char error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX]) {
 	T_DATUM_SV2_CHANNEL_PROTO *ch;
 	Sv2SriChannelOpen so;
-	int status = SV2_SRI_OK, len = 0;
+	int status = SV2_SRI_OK, len = 0, past;
 	
 	(void)m;
 	if (thread_id < 0 || thread_id >= sv2_allocator_count || !sv2_allocators[thread_id]) {
@@ -173,6 +174,16 @@ T_DATUM_SV2_CHANNEL_PROTO *datum_sv2_channel_open(int thread_id, T_DATUM_MINER_D
 	so.share_batch_size = 1;
 	// the share rate vardiff aims at sizes the crate's duplicate check
 	so.expected_shares_per_minute = (float)datum_config.stratum_v1_vardiff_target_shares_min;
+	// The crate keeps past jobs, each with its coinbase bytes, for shares
+	// still coming on them.  DATUM takes a share on any job younger than
+	// share_stale_seconds + work_update_seconds: twice the routine jobs of
+	// that window is kept (quick diff and vardiff send more), at most the
+	// crate's 16.
+	past = 16;
+	if (datum_config.bitcoind_work_update_seconds > 0) {
+		past = 2 * ((datum_config.stratum_v1_share_stale_seconds + datum_config.bitcoind_work_update_seconds) / datum_config.bitcoind_work_update_seconds + 1);
+	}
+	so.max_past_jobs = (uint32_t)(past < 4 ? 4 : (past > 16 ? 16 : past));
 	
 	if (o->extended) {
 		ch->ext = sv2_sri_extended_channel_new(sv2_allocators[thread_id], &so, &status);
@@ -188,7 +199,14 @@ T_DATUM_SV2_CHANNEL_PROTO *datum_sv2_channel_open(int thread_id, T_DATUM_MINER_D
 		}
 	}
 	if (!ch->ext && !ch->std) {
-		datum_sv2_channel_error(error_code, status, "channel-limit-reached");
+		// the crate refuses a user identity that is not UTF-8 as an invalid
+		// argument; anything else it refuses has an error code of its own
+		if (status == SV2_SRI_ERR_INVALID) {
+			strncpy(error_code, "unknown-user", DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1);
+			error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1] = 0;
+		} else {
+			datum_sv2_channel_error(error_code, status, "channel-limit-reached");
+		}
 		DLOG_DEBUG("channels_sv2 refused the channel (%d: %s)", status, error_code);
 		datum_sv2_channel_release(ch);
 		return NULL;
@@ -289,6 +307,7 @@ int datum_sv2_channel_activate_job(T_DATUM_SV2_CHANNEL_PROTO *ch, uint32_t job_i
 }
 
 void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_SV2_CHANNEL_SHARE *s, T_DATUM_SV2_CHANNEL_SHARE_RESULT *r) {
+	unsigned char job_target[32];
 	int status;
 	unsigned int slot = s->job_id % SV2_SRI_JOB_REFS;
 	
@@ -338,8 +357,27 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 	}
 	
 	if (status == SV2_SRI_SHARE_VALID || status == SV2_SRI_SHARE_BLOCK) {
-		r->accepted = true;
+		// the gateway needs the job's reference to credit or submit a share;
+		// the ring always names the crate's live jobs, so this is defensive
+		if (!r->known_job) {
+			strncpy(r->error_code, SV2_ERROR_INVALID_JOB_ID, DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1);
+			r->error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1] = 0;
+			return;
+		}
 		r->block = status == SV2_SRI_SHARE_BLOCK;
+		// The crate checks the network target before the job's, so on a
+		// test network's easy target a block need not meet the job's.  The
+		// block goes to the node either way; the share is credited only if it
+		// meets its job's target, as in the default layer.
+		if (r->block) {
+			get_target_from_diff(job_target, r->diff);
+			if (compare_hashes(r->hash, job_target) > 0) {
+				strncpy(r->error_code, SV2_ERROR_DIFFICULTY_TOO_LOW, DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1);
+				r->error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1] = 0;
+				return;
+			}
+		}
+		r->accepted = true;
 		return;
 	}
 	datum_sv2_channel_error(r->error_code, status, "invalid-share");
