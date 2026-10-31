@@ -206,13 +206,17 @@ transport's: what the mining protocol keeps per channel and decides about
 it, apart from the DATUM job pipeline that feeds it. Per channel, the
 gateway opens it (the layer picks the extranonce prefix; the gateway's
 starting difficulty goes in as the first target), tells it every target
-change (`sv2_server_channel_set_target()`, next to the `SetTarget` it
+change (`datum_sv2_channel_set_target()`, next to the `SetTarget` it
 sends), hands it every job as the bytes of the `NewExtendedMiningJob` it
-sends (`T_SV2_SERVER_JOB`, with the gateway's packed job reference), has
-it activate a future job with the chain tip (next to `SetNewPrevHash`),
-and asks it about every share. The answer to a share is accepted or an
-error code, the job's reference, the share hash, the full 12 byte
-extranonce and whether the hash meets the network target. What follows is
+sends (`T_DATUM_SV2_CHANNEL_JOB`, with the gateway's packed job reference and
+the difficulty it was sent at), has it activate a future job with the
+chain tip (next to `SetNewPrevHash`), and asks it about every share. The
+answer to a share is accepted or an error code, the job's reference and
+difficulty, the share hash, the full 12 byte extranonce and whether the
+hash meets the network target. The gateway credits and submits a share at
+its job's difficulty: quick diff and vardiff send a job index again at
+another difficulty, and the difficulty byte in the pool submission has to
+be the one the miner hashed. What follows is
 DATUM's in both builds: the coinbase and header the pool submission is
 made from (the merkle root is computed only for a block, since the
 submission needs the fields and the layer has checked the hash), the
@@ -222,9 +226,13 @@ the quick-diff tail stay in `datum_sv2.c` too.
 
 The default build's implementation (`datum/datum_sv2_channel.c`) is the
 code that was in `datum_sv2.c`, behind the interface: the prefix is the
-session id, the job id is the gateway's reference itself, a share is
-hashed from DATUM's job tables and checked against the target the job
-was sent at and `datum_stratum_check_for_dupe()`.
+session id, the job id is the gateway's reference itself, good only for
+the variants of its job index (coinbase, empty coinbase, quick diff) the
+channel was sent, and a share is hashed from DATUM's job tables and put
+through `client_mining_submit()`'s checks in its order: the template's
+rules before the target, the job age, and `datum_stratum_check_for_dupe()`
+last, so a refused share never enters the duplicate table (whose cleanup
+stops at the first entry with `ntime` 0).
 
 The SRI build's (`sri-capi/shim/datum_sv2_channel_sri.c`):
 
@@ -246,12 +254,17 @@ The SRI build's (`sri-capi/shim/datum_sv2_channel_sri.c`):
 - **Targets.** DATUM's vardiff decides; `set_target` tells the crate,
   which keeps the target each job was created under. `UpdateChannel` goes
   through the crate after DATUM's own `max_target` check: the crate refuses
-  a zero `max_target` and recomputes a target from the hashrate, which the
-  gateway's next `set_target` overrides.
+  a zero `max_target` and sets a target of its own from the hashrate, and
+  the shim puts the gateway's last target straight back, so the jobs that
+  follow keep the target the miner was sent.
 - **Shares.** `validate_share` hashes the share and applies the crate's
   rules. The gateway does not hash it again: `datum_protocol_pow_submit()`
   needs `ntime`, `nonce`, `version` and the difficulty byte, which the
-  gateway has, and the merkle root only for a block.
+  gateway has, and the merkle root only for a block. The ring hands back
+  the difficulty each job was sent at, since the crate keeps validating
+  an earlier sending of a job index. A hash easier than difficulty 1 is
+  refused as DATUM refuses it: the crate calls any hash under the network
+  target a block, and only regtest's target is that easy.
 - **Accounting.** `share_batch_size` 1, as the gateway answers every share;
   `expected_shares_per_minute` is the vardiff target, which sizes the
   crate's set of accepted hashes per `prev_hash`. When that set is full
@@ -328,9 +341,13 @@ What still differs, and may show up in a side by side run:
    keeps under a tip is `invalid-job-id`, where the default build accepts
    any job younger than `stale_seconds + work_update_seconds`.
 8. **Allocation while serving.** The default build allocates nothing after
-   startup; the SRI build's crate allocates a channel object per channel
-   and a copy of each job's bytes per job, next to the per-frame buffers
-   of the transport.
+   startup except when DATUM's per-thread duplicate table fills: it is
+   sized from the V1 settings (`max_clients_per_thread` times the vardiff
+   target times the stale minutes times 16 entries), and a thread whose
+   channels outrun that grows it by a quarter, as a V1 thread would. The
+   SRI build's crate allocates a channel object per channel and a copy of
+   each job's bytes per job, next to the per-frame buffers of the
+   transport.
 
 ## Binary size and dependencies
 

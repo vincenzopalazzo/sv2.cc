@@ -52,7 +52,8 @@ submodule.
   packs the DATUM job index, the coinbase index and the quick-diff/empty
   flags, mirroring the V1 job id string.
 - **Shares.** `SubmitShares{Extended,Standard}` go through the same checks
-  as `mining.submit`, in the same order, with the same helpers: version
+  as `mining.submit`, in the same order, with the same helpers, on a job id
+  the channel was sent (its index and that exact coinbase and flags): version
   rolling mask, coinbase assembly with the PoT difficulty byte, merkle
   root, H-not-zero, block detection with `assembleBlockAndSubmit`, stale
   and time checks, per-job target, duplicate detection, DATUM pool
@@ -368,7 +369,7 @@ does, and a `channels` list with every open channel.
   many extended channels receive one job for all of them.
 - Pre-staging the next height's empty job before the block arrives.
 - A real Bitaxe on the bench. The firmware's SV2 code itself has been run
-  against the gateway and a real regtest node (`tests/bitaxe/`); what is
-  left is the hardware, the network and the device's real hashrate. The
-  Bitaxe firmware reads SV2 frames into an 8 KB buffer, so its channels get
-  the 2.25 KB coinbase.
+  against the gateway and a real regtest node (`tests/bitaxe/`, pinned to
+  an ESP-Miner commit with an 8 KB receive buffer). A Bitaxe Ultra on
+  AxeOS 2.14.2, whose buffer is 2 KB, mined on OCEAN through the gateway
+  and found that limit: its channels now get DATUM's 755 byte coinbase.
