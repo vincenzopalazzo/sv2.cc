@@ -206,6 +206,33 @@ authenticated end to end, so it needs no TLS proxy, but the dashboard and
 the V1 port are as exposed as any other service and belong on a trusted
 network.
 
+### On a host short of memory
+
+DATUM keeps the last 32 templates in a ring, about 17 MB each with full
+blocks. Every new template, one every `work_update_seconds`, goes into the
+oldest slot, which nothing has touched for about 20 minutes. When the host is
+short of memory, the kernel swaps those slots out, and each new template
+waits for them to be read back. On a box with a busy spinning disk, a parse
+that takes 4 ms took up to 70 s. The gateway sends the pool no new work in
+the meantime, so the pool sends nothing back either. After 60 s DATUM drops
+the pool connection and reconnects.
+
+The log shows it as `calling datum_gbt_parser` followed, seconds later, by
+the template's `height:` line, then `No data received from server in over
+60 seconds`. `tools/monitor` alerts on both, and on the process's major page
+faults.
+
+Under systemd, keep the gateway out of swap and protect its memory from
+reclaim:
+
+```ini
+[Service]
+MemorySwapMax=0
+MemoryLow=768M
+```
+
+The gateway uses about 500 MB once the ring is full, so 768M covers it.
+
 ## 5. Point miners at it
 
 **A Bitaxe on Stratum V2** is the case this repository was built for and has

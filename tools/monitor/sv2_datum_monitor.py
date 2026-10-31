@@ -68,8 +68,16 @@ LOG_EVENTS = {
 	"pool_share_rejected": re.compile(r"Share rejected|share was rejected", re.I),
 	"new_block": re.compile(r"NEW NETWORK BLOCK:"),
 	"template_fail": re.compile(r"Could not fetch new template"),
+	"pool_timeout": re.compile(r"No data received from server in over"),
 	"block_found": re.compile(r"BLOCK FOUND"),
 }
+# a template parse is the log's "calling datum_gbt_parser" up to its
+# "height:" line, a few ms when the gateway's memory is in RAM
+PARSE_START = re.compile(r"calling datum_gbt_parser")
+PARSE_END = re.compile(r"\] DEBUG: height: ")
+LOG_TIME = re.compile(r"^\d{4}-\d\d-\d\d (\d\d):(\d\d):(\d\d\.\d+)")
+SLOW_PARSE_S = 5
+EVENT_KINDS = tuple(LOG_EVENTS) + ("slow_template",)
 
 
 def now():
@@ -121,7 +129,8 @@ class Gateway:
 		self.log_pos = None
 		self.events = collections.deque(maxlen=5000)   # (t, kind)
 		self.recent_lines = collections.deque(maxlen=30)
-		self.last_cpu = None                            # (t, cpu seconds, pid)
+		self.last_cpu = None                            # (t, cpu seconds, major faults, pid)
+		self.parse_start = None                         # a template parse's start, seconds into the log's day
 		self.job_key = None
 		self.job_since = None
 		self.state = {}
@@ -142,6 +151,7 @@ class Gateway:
 			return p
 		try:
 			st = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+			majflt = int(st[9])
 			cpu_s = (int(st[11]) + int(st[12])) / TICK
 			start_ticks = int(st[19])
 			status = open(f"/proc/{pid}/status").read()
@@ -155,9 +165,12 @@ class Gateway:
 				fds=len(os.listdir(f"/proc/{pid}/fd")),
 				uptime_s=round(uptime - start_ticks / TICK),
 			)
-			if self.last_cpu and self.last_cpu[2] == pid and t > self.last_cpu[0]:
-				p["cpu_pct"] = round(100.0 * (cpu_s - self.last_cpu[1]) / (t - self.last_cpu[0]), 2)
-			self.last_cpu = (t, cpu_s, pid)
+			if self.last_cpu and self.last_cpu[3] == pid and t > self.last_cpu[0]:
+				dt = t - self.last_cpu[0]
+				p["cpu_pct"] = round(100.0 * (cpu_s - self.last_cpu[1]) / dt, 2)
+				# pages read back from swap or evicted files: each one waits on the disk
+				p["major_faults_per_min"] = round(60.0 * (majflt - self.last_cpu[2]) / dt)
+			self.last_cpu = (t, cpu_s, majflt, pid)
 		except (OSError, AttributeError, ValueError, IndexError):
 			p["running"] = False
 		return p
@@ -179,12 +192,28 @@ class Gateway:
 						self.events.append((t, kind))
 						if kind in ("warn", "error", "block_found", "template_fail"):
 							self.recent_lines.append(mask(line.rstrip())[:240])
+				self.time_parse(t, line)
 			self.log_pos = f.tell()
+
+	def time_parse(self, t, line):
+		m = LOG_TIME.match(line)
+		if not m:
+			return
+		if PARSE_START.search(line):
+			self.parse_start = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+		elif self.parse_start is not None and PARSE_END.search(line):
+			took = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) - self.parse_start
+			if took < 0:
+				took += 86400
+			self.parse_start = None
+			if took >= SLOW_PARSE_S:
+				self.events.append((t, "slow_template"))
+				self.recent_lines.append(f"{line[:23]} template parse took {took:.1f} s")
 
 	def counts(self, window_s):
 		t0 = now() - window_s
 		c = collections.Counter(k for (t, k) in self.events if t >= t0)
-		return {k: c.get(k, 0) for k in LOG_EVENTS}
+		return {k: c.get(k, 0) for k in EVENT_KINDS}
 
 	def sample(self, t):
 		api = self.cfg["api"].rstrip("/")
@@ -450,6 +479,13 @@ class Monitor:
 				add("alert", n, f"{c['reset']} miner connection resets in 15 min (reconnect loop)")
 			if c["template_fail"]:
 				add("warn", n, f"{c['template_fail']} failed template fetches in 15 min")
+			if c["slow_template"]:
+				add("warn", n, f"{c['slow_template']} template parses over {SLOW_PARSE_S} s in 15 min (the host is short of memory or disk)")
+			if c["pool_timeout"]:
+				add("warn", n, f"{c['pool_timeout']} pool connections dropped after 60 s without data in 15 min")
+			pr = g["process"]
+			if (pr.get("uptime_s") or 0) > 600 and (pr.get("major_faults_per_min") or 0) > 100:
+				add("warn", n, f"{pr['major_faults_per_min']} major page faults a minute (memory read back from disk)")
 			if c["error"]:
 				add("warn", n, f"{c['error']} error lines in the log in 15 min")
 			if c["pool_share_rejected"]:
@@ -635,9 +671,9 @@ async function load(){
   ['Uptime',x=>age(x.process.uptime_s)],['SV2 connections / channels',x=>x.sv2?`${x.sv2.connections} / ${x.sv2.channels}`:'–'],
   ['Hashrate estimate (TH/s)',x=>fmt(x.sv2&&x.sv2.hashrate_ths,3)],['Pool shares accepted',x=>fmt(x.pool_accepted,0)],['Pool shares rejected',x=>fmt(x.pool_rejected,0)],
   ['Work height / txs',x=>x.job?`${x.job.height} / ${fmt(x.job.tx_count,0)}`:'–'],['Work unchanged for',x=>x.job?age(x.job.unchanged_s):'–'],
-  ['CPU (% of a core)',x=>fmt(x.process.cpu_pct,2)],['Memory RSS (MB)',x=>fmt(x.process.rss_mb,0)],['Memory trend (MB/min, 3 h, after 4 h up)',x=>fmt(x.rss_slope_mb_per_min_3h,2)],
+  ['CPU (% of a core)',x=>fmt(x.process.cpu_pct,2)],['Memory RSS / swap (MB)',x=>`${fmt(x.process.rss_mb,0)} / ${fmt(x.process.swap_mb,1)}`],['Major page faults a minute',x=>fmt(x.process.major_faults_per_min,0)],['Memory trend (MB/min, 3 h, after 4 h up)',x=>fmt(x.rss_slope_mb_per_min_3h,2)],
   ['Threads / open files',x=>`${fmt(x.process.threads,0)} / ${fmt(x.process.fds,0)}`],['Channel opens / resets (1 h)',x=>`${x.log_1h.channel_open} / ${x.log_1h.reset}`],
-  ['Warnings / errors (1 h)',x=>`${x.log_1h.warn} / ${x.log_1h.error}`],['Template fetch failures (1 h)',x=>x.log_1h.template_fail],['Pool share answers ok / rejected (1 h)',x=>`${x.log_1h.pool_share_ok} / ${x.log_1h.pool_share_rejected}`]];
+  ['Warnings / errors (1 h)',x=>`${x.log_1h.warn} / ${x.log_1h.error}`],['Template fetch failures / slow parses (1 h)',x=>`${x.log_1h.template_fail} / ${x.log_1h.slow_template}`],['Pool timeouts (1 h)',x=>x.log_1h.pool_timeout],['Pool share answers ok / rejected (1 h)',x=>`${x.log_1h.pool_share_ok} / ${x.log_1h.pool_share_rejected}`]];
  $('#cmp').innerHTML='<tr><th></th>'+g.map((x,i)=>`<th><span class="sw" style="background:${col[i%2]}"></span>${esc(x.label)}</th>`).join('')+'</tr>'+rows.map(r=>'<tr><td>'+r[0]+'</td>'+g.map(x=>'<td>'+(r[1](x)??'–')+'</td>').join('')+'</tr>').join('');
  $('#miners').innerHTML='<tr><th>Miner</th><th>Gateway</th><th>GH/s</th><th>°C</th><th>W</th><th>Shares ok/rej</th><th>Best</th><th>Up</th></tr>'+d.miners.map(m=>m.reachable?
   `<tr><td>${esc(m.name)} <span class="small mute">${esc(m.model||'')} ${esc(m.firmware||'')} ${esc(m.protocol||'')}</span></td><td class="${m.on_fallback?'warn':''}">${esc(m.gateway||'–')}</td><td>${fmt(m.hashrate_ghs,0)}</td><td>${fmt(m.temp_c,0)}</td><td>${fmt(m.power_w,1)}</td><td>${fmt(m.shares_accepted,0)} / ${fmt(m.shares_rejected,0)}</td><td>${fmt(m.best_session_diff,0)}</td><td>${age(m.uptime_s)}</td></tr>`:

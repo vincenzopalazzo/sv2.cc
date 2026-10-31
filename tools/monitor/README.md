@@ -7,12 +7,15 @@ dashboard and a JSON view of them.
 
 Every `interval_s` seconds it samples:
 
-- **each gateway:** its JSON API (ready, pool connection, shares the pool
-  accepted and rejected, SV2 connections, channels and hashrate estimate,
-  the current work), its process through the systemd unit's main PID (CPU,
-  resident and swapped memory, threads, open files, uptime), and the lines
-  its log grew by (warnings, errors, channel opens, connection resets,
-  pool share answers, new blocks, failed template fetches, blocks found);
+- **each gateway:**
+  - its JSON API: ready, pool connection, shares the pool accepted and
+    rejected, SV2 connections, channels and hashrate estimate, the current
+    work;
+  - its process, through the systemd unit's main PID: CPU, resident and
+    swapped memory, major page faults a minute, threads, open files, uptime;
+  - the lines its log grew by: warnings, errors, channel opens, connection
+    resets, pool share answers, new blocks, failed template fetches, pool
+    timeouts, blocks found, and template parses that took 5 s or more;
 - **each miner:** AxeOS's `/api/system/info` (hashrate, temperature, power,
   shares, fallback flag, which gateway it is on, by SV2 port);
 - **the pool:** OCEAN's public API for the payout address, every
@@ -34,15 +37,28 @@ With `history_file` set, every sample is appended to it as a JSON line and the
 last `history_hours` are loaded again at start, so the charts survive a
 restart; the file is trimmed back to the window as it grows.
 
-Alerts: a gateway not running, its API down or not ready; ten or more
-miner connection resets in 15 minutes (a reconnect loop); failed template
-fetches, error lines or pool rejections in 15 minutes; no new work for 5
-minutes; memory growing more than 1 MB a minute over the last 3 hours, once a
-gateway has run 4 (DATUM's template store fills for the first hours); a block found;
-a miner unreachable, on its fallback pool or at zero hashrate for 5
-minutes; the node's RPC failing, `getblocktemplate` over 2 s (warning) or
-5 s (alert), no peers, or blocks behind headers; no share accepted by OCEAN
-for `ocean_share_age_warn_s`.
+Alerts:
+
+- **gateways:**
+  - not running, API down or not ready;
+  - ten or more miner connection resets in 15 minutes (a reconnect loop);
+  - in 15 minutes: failed template fetches, error lines, pool rejections,
+    slow template parses, or pool connections dropped after 60 s without
+    data;
+  - no new work for 5 minutes;
+  - more than 100 major page faults a minute;
+  - memory growing more than 1 MB a minute over the last 3 hours, once a
+    gateway has run 4 (DATUM's template store fills for the first hours);
+  - a block found.
+- **miners:** unreachable, on the fallback pool, or at zero hashrate for 5
+  minutes.
+- **the node:** RPC failing, `getblocktemplate` over 2 s (warning) or 5 s
+  (alert), no peers, or blocks behind headers.
+- **OCEAN:** no share accepted for `ocean_share_age_warn_s`.
+
+Slow parses, pool timeouts and page faults usually come together and mean the
+host is short of memory: see "On a host short of memory" in
+`doc/RUNNING.md`.
 
 Nothing published carries a secret: no RPC credentials (the password is
 read from `rpcpassword_file`), no admin password, no miner URL, and LAN
