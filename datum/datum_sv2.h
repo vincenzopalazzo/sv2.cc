@@ -112,8 +112,11 @@ typedef struct T_DATUM_SV2_CHANNEL {
 	T_DATUM_SV2_CHANNEL_PROTO *proto;
 	
 	// a job could not be queued because the write buffer was full; the
-	// thread loop sends the channel the current job once there is room
+	// thread loop sends the channel the current job once there is room,
+	// as a quick diff job if that is what waited (a plain one would repeat
+	// the job id the channel already has, with another difficulty)
 	bool job_pending;
+	bool job_pending_quickdiff;
 	
 	// job->tsms at the time each job index was sent, so the reference a
 	// share comes back with is never resolved to a job that has recycled
@@ -127,6 +130,7 @@ typedef struct T_DATUM_SV2_CHANNEL {
 	// testnet minimum-difficulty rule does exactly that after 20 minutes.
 	unsigned char active_prevhash[32];
 	uint32_t active_nbits;
+	uint32_t active_min_ntime; // the min_ntime the tip was last activated with
 	bool has_active_prevhash;
 	
 	struct T_DATUM_SV2_CHANNEL *next_free; // channel pool free list

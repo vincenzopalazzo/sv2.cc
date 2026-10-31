@@ -321,6 +321,10 @@ static int sv2_send_set_target(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch) 
 
 #define SV2_SESSION_ID_XOR 0xB10CF00Du
 
+// How long after its min_ntime a channel's tip is activated again when no
+// block has come (see sv2_send_job())
+#define SV2_TIP_RENEW_SECONDS 3600u
+
 // The channel slot sits in bits 12..21 of the session id, next to a client
 // slot that has to fit in bits 0..11.
 #if MAX_CLIENTS_THREAD > 4096 || MAX_THREADS + 512 > 1024
@@ -571,7 +575,12 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	// miner would keep hashing on the old prev hash and every share would be
 	// rejected.  The same holds for nbits alone, which testnet's
 	// minimum-difficulty rule changes without a new block.
-	if (!ch->has_active_prevhash || memcmp(ch->active_prevhash, j->prevhash_bin, 32) != 0 || ch->active_nbits != j->nbits_uint) {
+	// The tip is also activated again an hour after its min_ntime: the SRI
+	// crate refuses shares more than two hours past the min_ntime of the
+	// tip a job was activated under, and with no block for that long every
+	// share, a block among them, would be refused.
+	if (!ch->has_active_prevhash || memcmp(ch->active_prevhash, j->prevhash_bin, 32) != 0 || ch->active_nbits != j->nbits_uint
+		|| (uint32_t)j->block_template->curtime > ch->active_min_ntime + SV2_TIP_RENEW_SECONDS) {
 		quickdiff = false;
 		activate_prev_hash = true;
 	}
@@ -595,6 +604,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	// connection, and is then sent as whatever job is current.  Nothing has
 	// changed for the channel yet, so a later send starts from scratch.
 	if (c->out_buf + sv2_job_wire_size(j, cb, ch->extended, new_block) >= CLIENT_BUFFER - SV2_JOB_RESERVE) {
+		ch->job_pending_quickdiff = quickdiff;
 		sv2_set_job_pending(c, ch, true);
 		return 0;
 	}
@@ -677,6 +687,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 		if (sv2_queue_frame(c, sv2_msg_set_new_prev_hash_encode(td->frame, sizeof(td->frame), &p)) < 0) return -1;
 		memcpy(ch->active_prevhash, j->prevhash_bin, 32);
 		ch->active_nbits = j->nbits_uint;
+		ch->active_min_ntime = p.min_ntime;
 		ch->has_active_prevhash = true;
 	}
 	
@@ -1391,7 +1402,7 @@ static void sv2_send_pending_jobs(T_DATUM_THREAD_DATA *my) {
 		for (slot = 0; slot < cl->slots_used && cl->pending_jobs; slot++) {
 			T_DATUM_SV2_CHANNEL *ch = cl->channels[slot];
 			if (!ch || !ch->job_pending) continue;
-			if (sv2_send_job(c, ch, false, false, td->last_broadcast_new_block) < 0) {
+			if (sv2_send_job(c, ch, false, ch->job_pending_quickdiff, td->last_broadcast_new_block) < 0) {
 				sv2_kill(c);
 				break;
 			}
@@ -1411,10 +1422,13 @@ static const char *sv2_channel_idle_reason(const T_DATUM_SV2_CHANNEL *ch, uint64
 // V1's idle rules, per channel.  A channel V1 would kick is closed; a
 // connection whose every channel would be kicked is dropped, which for a
 // connection with one channel is exactly what V1 does.  A connection that
-// never opened a channel is V1's client that never subscribes.  One whose
-// channels have all closed, a proxy whose miners have left, is treated as
-// a subscribed V1 client that sends no shares: dropped
-// idle_timeout_no_shares seconds after its last channel closed.
+// has not finished SetupConnection is V1's client that never subscribes.
+// One that has but holds no channel, a proxy waiting for its first miner
+// or whose miners have left, is treated as a subscribed V1 client that
+// sends no shares: dropped idle_timeout_no_shares seconds after it
+// connected or its last channel closed.  Closing idle channels stops at
+// the reply headroom and goes on at the next check, so a burst of them
+// cannot cost a proxy its connection.
 static void sv2_idle_kicks(T_DATUM_THREAD_DATA *my, uint64_t tsms, uint64_t tsms2, uint64_t tsms3) {
 	int i, slot, idle;
 	
@@ -1423,11 +1437,11 @@ static void sv2_idle_kicks(T_DATUM_THREAD_DATA *my, uint64_t tsms, uint64_t tsms
 		T_DATUM_SV2_CLIENT *cl = c->app_client_data;
 		if (!c->fd) continue;
 		if (!cl->channel_count) {
-			if (!cl->slots_used && cl->no_channel_since_tsms < tsms) {
-				DLOG_DEBUG("Kicking SV2 client %d/%d (%s) for being idle > %d seconds without opening a channel.", my->thread_id, i, c->rem_host, datum_config.stratum_v1_idle_timeout_no_subscribe);
+			if (cl->state != DATUM_SV2_STATE_READY && cl->no_channel_since_tsms < tsms) {
+				DLOG_DEBUG("Kicking SV2 client %d/%d (%s) for being idle > %d seconds without finishing SetupConnection.", my->thread_id, i, c->rem_host, datum_config.stratum_v1_idle_timeout_no_subscribe);
 				sv2_kill(c);
-			} else if (cl->slots_used && cl->no_channel_since_tsms < tsms2) {
-				DLOG_DEBUG("Kicking SV2 client %d/%d (%s) for being idle > %d seconds since its last channel closed.", my->thread_id, i, c->rem_host, datum_config.stratum_v1_idle_timeout_no_share);
+			} else if (cl->state == DATUM_SV2_STATE_READY && cl->no_channel_since_tsms < tsms2) {
+				DLOG_DEBUG("Kicking SV2 client %d/%d (%s) for being idle > %d seconds without a channel.", my->thread_id, i, c->rem_host, datum_config.stratum_v1_idle_timeout_no_share);
 				sv2_kill(c);
 			}
 			continue;
@@ -1447,6 +1461,7 @@ static void sv2_idle_kicks(T_DATUM_THREAD_DATA *my, uint64_t tsms, uint64_t tsms
 			T_DATUM_SV2_CHANNEL *ch = cl->channels[slot];
 			const char *why = ch ? sv2_channel_idle_reason(ch, tsms2, tsms3) : NULL;
 			if (!why) continue;
+			if (c->out_buf >= CLIENT_BUFFER - SV2_REPLY_HEADROOM) break;
 			DLOG_DEBUG("Closing SV2 channel %08x of client %d/%d (%s): %s", ch->channel_id, my->thread_id, i, c->rem_host, why);
 			if (sv2_send_close_channel(c, ch->channel_id, why) < 0) {
 				sv2_kill(c);
@@ -1455,6 +1470,13 @@ static void sv2_idle_kicks(T_DATUM_THREAD_DATA *my, uint64_t tsms, uint64_t tsms
 			sv2_channel_close(c, ch);
 		}
 	}
+}
+
+// How many Stratum V2 socket threads run.  The V1 server waits for each
+// of them, as for its own, to send empty work on a new block before the
+// template thread publishes the full job.
+int datum_sv2_active_threads(void) {
+	return global_sv2_app ? global_sv2_app->datum_active_threads : 0;
 }
 
 // The V1 thread loop, with SV2 sends.  The job state machine and the pacing
@@ -1500,6 +1522,7 @@ void datum_sv2_socket_thread_loop(T_DATUM_THREAD_DATA *my) {
 			case JOB_STATE_EMPTY_ONLY: {
 				sdata->full_coinbase_ready = false;
 				sv2_send_job_to_all(my, true, true);
+				stratum_latest_empty_increment_complete(sdata->latest_stratum_job_index, sv2_thread_channel_count(my));
 				sdata->new_job = false;
 				sdata->last_was_empty = true;
 				sdata->last_sent_job_state = JOB_STATE_EMPTY_ONLY;
@@ -1509,6 +1532,11 @@ void datum_sv2_socket_thread_loop(T_DATUM_THREAD_DATA *my) {
 				sdata->full_coinbase_ready = false;
 				if (!sdata->last_was_empty) {
 					sv2_send_job_to_all(my, true, true);
+					// the template thread holds the full job until every thread,
+					// V1's and these, has sent the empty one: otherwise this thread
+					// can miss it and leave its miners on the old tip while the
+					// full job waits for the coinbaser
+					stratum_latest_empty_increment_complete(sdata->latest_stratum_job_index, sv2_thread_channel_count(my));
 					sdata->last_was_empty = true;
 					sdata->last_sent_job_state = JOB_STATE_EMPTY_PLUS;
 					break;
