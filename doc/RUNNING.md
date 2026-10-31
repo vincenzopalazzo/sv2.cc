@@ -235,6 +235,14 @@ MemoryLow=768M
 
 The gateway uses about 500 MB once the ring is full, so 768M covers it.
 
+Do the same for whatever carries the gateway's traffic to the node or the
+pool. On the live host the node was reached over Tailscale, and the host
+resolved names through it too. Swapped out, tailscaled froze for 23 s to
+2 minutes at a time (its log says `time jump detected (slept 43s)`). Each
+freeze cut the template fetches and DNS together, and a freeze over a
+minute cost the pool connection. `MemorySwapMax=0` and `MemoryLow=256M` on
+`tailscaled.service` keep it in RAM.
+
 ## 5. Point miners at it
 
 **A Bitaxe on Stratum V2** is the case this repository was built for and has
