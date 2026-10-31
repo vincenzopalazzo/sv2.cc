@@ -526,10 +526,13 @@ class Monitor:
 					add("warn", "node", f"node {node['headers'] - node['blocks']} blocks behind its headers")
 				if node.get("peers") == 0:
 					add("alert", "node", "node has no peers")
+		# a worker switched off on purpose stays on the address's stats for
+		# days; ocean_ignore_workers leaves it out
+		ignore = set(self.cfg.get("ocean_ignore_workers", []))
 		for w in (ocean.get("workers") or []):
 			age = w.get("last_share_age_s")
 			limit = int(self.cfg.get("ocean_share_age_warn_s", 7200))
-			if age is not None and age > limit:
+			if w["name"] not in ignore and age is not None and age > limit:
 				add("warn", "ocean", f"worker {w['name']}: no share accepted by OCEAN for {age // 60} min")
 		return out
 

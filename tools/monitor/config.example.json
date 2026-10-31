@@ -32,6 +32,7 @@
 	"ocean_address": "bc1q...",
 	"ocean_interval_s": 300,
 	"ocean_share_age_warn_s": 7200,
+	"ocean_ignore_workers": [],
 	"node": {
 		"label": "Bitcoin Core",
 		"rpcurl": "http://127.0.0.1:8332",

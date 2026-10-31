@@ -50,11 +50,13 @@ Alerts:
   - memory growing more than 1 MB a minute over the last 3 hours, once a
     gateway has run 4 (DATUM's template store fills for the first hours);
   - a block found.
-- **miners:** unreachable, on the fallback pool, or at zero hashrate for 5
-  minutes.
+- **miners:** unreachable, on the fallback pool, at zero hashrate for 5
+  minutes, or reporting a power fault from the core regulator.
 - **the node:** RPC failing, `getblocktemplate` over 2 s (warning) or 5 s
   (alert), no peers, or blocks behind headers.
-- **OCEAN:** no share accepted for `ocean_share_age_warn_s`.
+- **OCEAN:** no share accepted for `ocean_share_age_warn_s`, for any worker
+  of the address except those in `ocean_ignore_workers` (a miner switched off
+  on purpose).
 
 Slow parses, pool timeouts and page faults usually come together and mean the
 host is short of memory: see "On a host short of memory" in
