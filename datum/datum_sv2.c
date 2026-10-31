@@ -1066,7 +1066,13 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 	
 	m->subscribed = true;
 	m->subscribe_tsms = td->sdata.loop_tsms;
-	
+
+	// the hashrate estimate's first window starts now; from 0, as a V1
+	// client's does, it spans the epoch and reads about zero until a share
+	// comes a minute after the first, about 20 minutes for a Bitaxe at
+	// OCEAN's minimum difficulty
+	m->stats.last_swap_tsms = td->sdata.loop_tsms;
+
 	// fresh vardiff window before the first job, or the "no shares for a
 	// minute" rule would halve the starting difficulty immediately
 	m->share_count_since_snap = 0;
