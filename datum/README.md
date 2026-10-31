@@ -229,6 +229,12 @@ that no other worker's do, and the JSON API must list the three channels.
 With `POOL_MIN_DIFF=131072` the test instead checks that the pool's minimum
 difficulty reaches every SV2 channel.
 
+`tests/datum_rpc_reset.sh` puts `tests/rpc_reset_proxy.py` between the
+gateway and the fake node. The proxy keeps connections alive and resets
+each one on its second request, as a node does that closed an idle
+connection whose FIN never arrived. Templates come every 5 s for 30 s, and
+not one fetch may fail (`datum/patches/0002-jsonrpc-rewind-request.patch`).
+
 `tests/datum_sri_interop.sh` is the SRI interoperability suite: SRI's
 protocol crates (through `interop/`'s `sri_peer`), the Mining Protocol
 Server scenarios of interoperability-tests-sv2, SRI's message generator,
