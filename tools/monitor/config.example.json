@@ -12,6 +12,7 @@
 			"unit": "datum-mainnet",
 			"log": "~/datum-mainnet/run/datum.log",
 			"sv2_port": 23365,
+			"v1_port": 23364,
 			"public_url": "https://sri.example.org"
 		},
 		{
@@ -21,6 +22,7 @@
 			"unit": "datum-mainnet-c",
 			"log": "~/datum-mainnet/run-c/datum.log",
 			"sv2_port": 23375,
+			"v1_port": 23374,
 			"public_url": "https://sv2cc.example.org"
 		}
 	],

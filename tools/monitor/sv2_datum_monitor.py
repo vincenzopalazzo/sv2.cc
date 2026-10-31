@@ -299,6 +299,10 @@ class Miner:
 			protocol=d.get("stratumProtocol", "SV1"), on_fallback=bool(d.get("isUsingFallbackStratum")),
 			gateway=self.ports.get(port) if not d.get("isUsingFallbackStratum") else "fallback",
 			uptime_s=d.get("uptimeSeconds"), wifi_rssi=d.get("wifiRSSI"),
+			# AxeOS reads these from the core regulator: a fault, or input
+			# that sags under load, means the supply or the regulator
+			power_fault=d.get("power_fault"),
+			input_v=round(float(d["voltage"]) / 1000, 2) if d.get("voltage") else None,
 		)
 		if s["hashrate_ghs"] == 0:
 			self.zero_since = self.zero_since or t
@@ -396,7 +400,9 @@ class Monitor:
 		self.interval = int(cfg.get("interval_s", 30))
 		maxlen = int(cfg.get("history_hours", 24) * 3600 / self.interval)
 		self.gateways = [Gateway(g, maxlen) for g in cfg["gateways"]]
-		ports = {g.get("sv2_port"): g["name"] for g in cfg["gateways"] if g.get("sv2_port")}
+		# a miner is on a gateway by the port it mines to: SV2, or V1 for
+		# firmware without SV2
+		ports = {g[k]: g["name"] for g in cfg["gateways"] for k in ("sv2_port", "v1_port") if g.get(k)}
 		self.miners = [Miner(m, ports, maxlen) for m in cfg.get("miners", [])]
 		self.ocean = Ocean(cfg.get("ocean_address"))
 		self.node = Node(cfg.get("node"), maxlen)
@@ -506,6 +512,8 @@ class Monitor:
 				add("warn", m["name"], "mining on its fallback pool, not through a gateway")
 			if m.get("zero_hashrate_s", 0) > 300:
 				add("warn", m["name"], f"hashrate 0 for {m['zero_hashrate_s']} s")
+			if m.get("power_fault"):
+				add("warn", m["name"], f"{m['power_fault']} (input {m.get('input_v')} V)")
 		if node:
 			if not node.get("ok"):
 				add("alert", "node", f"template node RPC failing ({node.get('error')})")
@@ -675,8 +683,8 @@ async function load(){
   ['Threads / open files',x=>`${fmt(x.process.threads,0)} / ${fmt(x.process.fds,0)}`],['Channel opens / resets (1 h)',x=>`${x.log_1h.channel_open} / ${x.log_1h.reset}`],
   ['Warnings / errors (1 h)',x=>`${x.log_1h.warn} / ${x.log_1h.error}`],['Template fetch failures / slow parses (1 h)',x=>`${x.log_1h.template_fail} / ${x.log_1h.slow_template}`],['Pool timeouts (1 h)',x=>x.log_1h.pool_timeout],['Pool share answers ok / rejected (1 h)',x=>`${x.log_1h.pool_share_ok} / ${x.log_1h.pool_share_rejected}`]];
  $('#cmp').innerHTML='<tr><th></th>'+g.map((x,i)=>`<th><span class="sw" style="background:${col[i%2]}"></span>${esc(x.label)}</th>`).join('')+'</tr>'+rows.map(r=>'<tr><td>'+r[0]+'</td>'+g.map(x=>'<td>'+(r[1](x)??'–')+'</td>').join('')+'</tr>').join('');
- $('#miners').innerHTML='<tr><th>Miner</th><th>Gateway</th><th>GH/s</th><th>°C</th><th>W</th><th>Shares ok/rej</th><th>Best</th><th>Up</th></tr>'+d.miners.map(m=>m.reachable?
-  `<tr><td>${esc(m.name)} <span class="small mute">${esc(m.model||'')} ${esc(m.firmware||'')} ${esc(m.protocol||'')}</span></td><td class="${m.on_fallback?'warn':''}">${esc(m.gateway||'–')}</td><td>${fmt(m.hashrate_ghs,0)}</td><td>${fmt(m.temp_c,0)}</td><td>${fmt(m.power_w,1)}</td><td>${fmt(m.shares_accepted,0)} / ${fmt(m.shares_rejected,0)}</td><td>${fmt(m.best_session_diff,0)}</td><td>${age(m.uptime_s)}</td></tr>`:
+ $('#miners').innerHTML='<tr><th>Miner</th><th>Gateway</th><th>GH/s</th><th>°C</th><th>W / input V</th><th>Shares ok/rej</th><th>Best</th><th>Up</th></tr>'+d.miners.map(m=>m.reachable?
+  `<tr><td>${esc(m.name)} <span class="small mute">${esc(m.model||'')} ${esc(m.firmware||'')} ${esc(m.protocol||'')}</span></td><td class="${m.on_fallback?'warn':''}">${esc(m.gateway||'–')}</td><td>${fmt(m.hashrate_ghs,0)}</td><td>${fmt(m.temp_c,0)}</td><td>${fmt(m.power_w,1)} / ${fmt(m.input_v,2)}</td><td>${fmt(m.shares_accepted,0)} / ${fmt(m.shares_rejected,0)}</td><td>${fmt(m.best_session_diff,0)}</td><td>${age(m.uptime_s)}</td></tr>`:
   `<tr><td>${esc(m.name)}</td><td colspan="7" class="warn">unreachable</td></tr>`).join('');
  const o=d.ocean||{};let oh='';
  if(o.address){oh+=`<div>Address</div><div><a href="${esc(o.stats_url)}"><code>${esc(o.address.slice(0,10))}…${esc(o.address.slice(-6))}</code></a></div>`;
