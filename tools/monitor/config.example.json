@@ -3,6 +3,7 @@
 	"listen": "127.0.0.1:7199",
 	"interval_s": 30,
 	"history_hours": 24,
+	"history_file": "~/sv2-datum-monitor-history.jsonl",
 	"gateways": [
 		{
 			"name": "sri",

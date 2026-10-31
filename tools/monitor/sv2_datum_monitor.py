@@ -97,7 +97,8 @@ class Series:
 			self.d.append((round(t), v))
 
 	def since(self, t0):
-		return [p for p in self.d if p[0] >= t0]
+		# a copy first: the web server reads while the sampler appends
+		return [p for p in list(self.d) if p[0] >= t0]
 
 	def slope_per_min(self, window_s):
 		"""Least-squares slope over the last window_s seconds, per minute."""
@@ -374,6 +375,64 @@ class Monitor:
 		self.snapshot = {"status": "starting", "alerts": [], "generated_ts": round(now())}
 		self.last_ocean = 0
 		self.last_gbt = 0
+		self.history_file = os.path.expanduser(cfg.get("history_file", "")) or None
+		self.history_lines = 0
+		self.load_history()
+
+	def series_map(self):
+		out = {}
+		for g in self.gateways:
+			for k, ser in g.hist.items():
+				out[("g", g.name, k)] = ser
+		for m in self.miners:
+			for k, ser in m.hist.items():
+				out[("m", m.cfg["name"], k)] = ser
+		for k, ser in self.node.hist.items():
+			out[("n", "node", k)] = ser
+		return out
+
+	def load_history(self):
+		"""Charts survive a restart: the samples of the last history_hours."""
+		if not self.history_file or not os.path.exists(self.history_file):
+			return
+		t0 = now() - float(self.cfg.get("history_hours", 24)) * 3600
+		smap = self.series_map()
+		with open(self.history_file, errors="replace") as f:
+			for line in f:
+				self.history_lines += 1
+				try:
+					rec = json.loads(line)
+				except ValueError:
+					continue
+				if rec.get("t", 0) < t0:
+					continue
+				for key, v in rec.get("v", {}).items():
+					kind, name, metric = key.split("|", 2)
+					ser = smap.get((kind, name, metric))
+					if ser is not None:
+						ser.add(rec["t"], v)
+
+	def save_sample(self, t):
+		if not self.history_file:
+			return
+		vals = {}
+		for (kind, name, metric), ser in self.series_map().items():
+			if ser.d and ser.d[-1][0] == round(t):
+				vals[f"{kind}|{name}|{metric}"] = ser.d[-1][1]
+		with open(self.history_file, "a") as f:
+			f.write(json.dumps({"t": round(t), "v": vals}) + "\n")
+		self.history_lines += 1
+		# keep the file near the window: rewrite it once it holds twice that
+		limit = 2 * int(float(self.cfg.get("history_hours", 24)) * 3600 / self.interval)
+		if self.history_lines > limit:
+			t0 = now() - float(self.cfg.get("history_hours", 24)) * 3600
+			with open(self.history_file, errors="replace") as f:
+				keep = [l for l in f if l.startswith("{") and json.loads(l).get("t", 0) >= t0]
+			tmp = self.history_file + ".tmp"
+			with open(tmp, "w") as f:
+				f.writelines(keep)
+			os.replace(tmp, self.history_file)
+			self.history_lines = len(keep)
 
 	def alerts(self, gws, miners, ocean, node):
 		out = []
@@ -455,6 +514,7 @@ class Monitor:
 		}
 		with self.lock:
 			self.snapshot = snap
+		self.save_sample(t)
 
 	@staticmethod
 	def _ago(series, s):

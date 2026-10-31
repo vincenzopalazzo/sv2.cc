@@ -30,6 +30,10 @@ It serves:
 | `/history.json?hours=N` | the samples behind the charts, up to `history_hours` |
 | `/healthz` | `ok` |
 
+With `history_file` set, every sample is appended to it as a JSON line and the
+last `history_hours` are loaded again at start, so the charts survive a
+restart; the file is trimmed back to the window as it grows.
+
 Alerts: a gateway not running, its API down or not ready; ten or more
 miner connection resets in 15 minutes (a reconnect loop); failed template
 fetches, error lines or pool rejections in 15 minutes; no new work for 5
