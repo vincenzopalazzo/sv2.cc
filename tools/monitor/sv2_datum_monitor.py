@@ -230,11 +230,14 @@ class Gateway:
 		self.hist["hashrate_ths"].add(t, (s.get("sv2") or {}).get("hashrate_ths"))
 		self.hist["channels"].add(t, (s.get("sv2") or {}).get("channels"))
 		self.hist["pool_accepted"].add(t, s.get("pool_accepted"))
+		# DATUM's template store is a ring of 32 slots, each touched up to the
+		# largest template it has held, so memory climbs for the first hours
+		# with the mempool; a trend means something only after that
 		up = pr.get("uptime_s") or 0
-		s["rss_slope_mb_per_min_6h"] = None
-		if up > 3600:
-			sl = self.hist["rss_mb"].slope_per_min(min(6 * 3600, up))
-			s["rss_slope_mb_per_min_6h"] = round(sl, 3) if sl is not None else None
+		s["rss_slope_mb_per_min_3h"] = None
+		if up > 4 * 3600:
+			sl = self.hist["rss_mb"].slope_per_min(3 * 3600)
+			s["rss_slope_mb_per_min_3h"] = round(sl, 3) if sl is not None else None
 		self.state = s
 		return s
 
@@ -397,9 +400,9 @@ class Monitor:
 			job = g.get("job") or {}
 			if job.get("unchanged_s", 0) > 300:
 				add("alert", n, f"no new work for {job['unchanged_s']} s")
-			sl = g.get("rss_slope_mb_per_min_6h")
-			if sl is not None and sl > 2:
-				add("warn", n, f"memory growing {sl} MB/min over the last hours")
+			sl = g.get("rss_slope_mb_per_min_3h")
+			if sl is not None and sl > 1:
+				add("warn", n, f"memory growing {sl} MB/min over the last 3 h")
 		for m in miners:
 			if not m.get("reachable"):
 				add("warn", m["name"], "miner unreachable")
@@ -572,7 +575,7 @@ async function load(){
   ['Uptime',x=>age(x.process.uptime_s)],['SV2 connections / channels',x=>x.sv2?`${x.sv2.connections} / ${x.sv2.channels}`:'–'],
   ['Hashrate estimate (TH/s)',x=>fmt(x.sv2&&x.sv2.hashrate_ths,3)],['Pool shares accepted',x=>fmt(x.pool_accepted,0)],['Pool shares rejected',x=>fmt(x.pool_rejected,0)],
   ['Work height / txs',x=>x.job?`${x.job.height} / ${fmt(x.job.tx_count,0)}`:'–'],['Work unchanged for',x=>x.job?age(x.job.unchanged_s):'–'],
-  ['CPU (% of a core)',x=>fmt(x.process.cpu_pct,2)],['Memory RSS (MB)',x=>fmt(x.process.rss_mb,0)],['Memory trend (MB/min, 6 h)',x=>fmt(x.rss_slope_mb_per_min_6h,2)],
+  ['CPU (% of a core)',x=>fmt(x.process.cpu_pct,2)],['Memory RSS (MB)',x=>fmt(x.process.rss_mb,0)],['Memory trend (MB/min, 3 h, after 4 h up)',x=>fmt(x.rss_slope_mb_per_min_3h,2)],
   ['Threads / open files',x=>`${fmt(x.process.threads,0)} / ${fmt(x.process.fds,0)}`],['Channel opens / resets (1 h)',x=>`${x.log_1h.channel_open} / ${x.log_1h.reset}`],
   ['Warnings / errors (1 h)',x=>`${x.log_1h.warn} / ${x.log_1h.error}`],['Template fetch failures (1 h)',x=>x.log_1h.template_fail],['Pool share answers ok / rejected (1 h)',x=>`${x.log_1h.pool_share_ok} / ${x.log_1h.pool_share_rejected}`]];
  $('#cmp').innerHTML='<tr><th></th>'+g.map((x,i)=>`<th><span class="sw" style="background:${col[i%2]}"></span>${esc(x.label)}</th>`).join('')+'</tr>'+rows.map(r=>'<tr><td>'+r[0]+'</td>'+g.map(x=>'<td>'+(r[1](x)??'–')+'</td>').join('')+'</tr>').join('');

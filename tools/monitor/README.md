@@ -33,7 +33,8 @@ It serves:
 Alerts: a gateway not running, its API down or not ready; ten or more
 miner connection resets in 15 minutes (a reconnect loop); failed template
 fetches, error lines or pool rejections in 15 minutes; no new work for 5
-minutes; memory growing more than 2 MB a minute over hours; a block found;
+minutes; memory growing more than 1 MB a minute over the last 3 hours, once a
+gateway has run 4 (DATUM's template store fills for the first hours); a block found;
 a miner unreachable, on its fallback pool or at zero hashrate for 5
 minutes; the node's RPC failing, `getblocktemplate` over 2 s (warning) or
 5 s (alert), no peers, or blocks behind headers; no share accepted by OCEAN
