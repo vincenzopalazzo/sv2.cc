@@ -178,6 +178,8 @@ are credited by difficulty, so fewer, harder shares earn the same.
 With `pooled_mining_only: true`, the gateway drops its V1 and V2 miners
 while it cannot reach OCEAN, so they fail over to their backup pool instead
 of mining blocks that would pay only `mining.pool_address`.
+Some firmware stays on the backup pool once it has failed over; a Bitaxe on
+AxeOS 2.14 does until it restarts (`doc/BITAXE.md`, Troubleshooting).
 
 ## 4. Start it
 
