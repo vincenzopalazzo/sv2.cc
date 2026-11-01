@@ -98,6 +98,12 @@ jobs:
         run: tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim 2 1
       - name: Templates keep coming when the node resets a kept-alive connection
         run: tests/datum_rpc_reset.sh build/datum/build/datum_gateway
+      - name: The gateway under ASan and UBSan mines a block over SV2
+        run: |
+          PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig DATUM_CMAKE_ARGS="-DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_FLAGS=-fsanitize=address,undefined -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined" \
+            datum/build.sh build/datum-san
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 CHANNELS=0 MANY=0 \
+            tests/datum_end_to_end.sh build/datum-san/build/datum_gateway build/sv2_miner_sim 1
 
   datum-sri:
     # The same gateway with its protocol layer from the SRI crates
@@ -148,6 +154,12 @@ jobs:
         run: tests/datum_pooled_end_to_end.sh build/datum-sri/build/datum_gateway build/sv2_miner_sim 2 1
       - name: Templates keep coming when the node resets a kept-alive connection
         run: tests/datum_rpc_reset.sh build/datum-sri/build/datum_gateway
+      - name: The gateway under ASan and UBSan mines a block over SV2
+        run: |
+          SV2_BACKEND=sri SV2_SRI_PREFIX=$PWD/build/sri-capi DATUM_CMAKE_ARGS="-DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_FLAGS=-fsanitize=address,undefined -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined" \
+            datum/build.sh build/datum-sri-san
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 CHANNELS=0 MANY=0 \
+            tests/datum_end_to_end.sh build/datum-sri-san/build/datum_gateway build/sv2_miner_sim 1
 
   sri-interop:
     # tests/datum_sri_interop.sh: the SRI protocol crates, conformance
