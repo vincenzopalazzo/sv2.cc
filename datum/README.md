@@ -387,4 +387,5 @@ does, and a `channels` list with every open channel.
   against the gateway and a real regtest node (`tests/bitaxe/`, pinned to
   an ESP-Miner commit with an 8 KB receive buffer). A Bitaxe Ultra on
   AxeOS 2.14.2, whose buffer is 2 KB, mined on OCEAN through the gateway
-  and found that limit: its channels now get DATUM's 755 byte coinbase.
+  and found that limit: its channels now get DATUM's 500 byte coinbase,
+  whose extranonce ends the scriptSig, where AxeOS looks for it.

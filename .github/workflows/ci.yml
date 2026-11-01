@@ -94,6 +94,8 @@ jobs:
         run: tests/datum_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim 1
       - name: Pool minimum difficulty reaches every SV2 channel
         run: POOL_MIN_DIFF=131072 tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim
+      - name: A Bitaxe gets a coinbase whose extranonce ends the scriptSig
+        run: POOL_MIN_DIFF=131072 CHANNELS=1 VENDOR=bitaxe tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim
       - name: Mine pool shares and blocks over SV2 through a DATUM pool, three channels on one connection
         run: tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim 2 1
       - name: Templates keep coming when the node resets a kept-alive connection
@@ -150,6 +152,8 @@ jobs:
         run: tests/datum_end_to_end.sh build/datum-sri/build/datum_gateway build/sv2_miner_sim 1
       - name: Pool minimum difficulty reaches the SV2 channel
         run: POOL_MIN_DIFF=131072 tests/datum_pooled_end_to_end.sh build/datum-sri/build/datum_gateway build/sv2_miner_sim
+      - name: A Bitaxe gets a coinbase whose extranonce ends the scriptSig
+        run: POOL_MIN_DIFF=131072 CHANNELS=1 VENDOR=bitaxe tests/datum_pooled_end_to_end.sh build/datum-sri/build/datum_gateway build/sv2_miner_sim
       - name: Mine pool shares and blocks over SV2 through a DATUM pool
         run: tests/datum_pooled_end_to_end.sh build/datum-sri/build/datum_gateway build/sv2_miner_sim 2 1
       - name: Templates keep coming when the node resets a kept-alive connection

@@ -354,7 +354,7 @@ What still differs, and may show up in a side by side run:
    SRI build's crate allocates a channel object per channel and keeps each
    job's coinbase twice, for the active job, the past ones (10 at the
    defaults) and the stale ones until the next tip: about 50 KB a channel
-   with the Bitaxe's 755 byte coinbase, about 0.7 MB with DATUM's 16 KB
+   with DATUM's 755 byte default coinbase, about 0.7 MB with its 16 KB
    one, next to the per-frame buffers of the transport.
 
 ## Binary size and dependencies

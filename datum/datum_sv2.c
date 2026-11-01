@@ -934,10 +934,13 @@ static int sv2_handle_setup_connection(T_DATUM_CLIENT_DATA *c, const T_SV2_MSG_S
 		if (strncasecmp(vendor, "bitaxe", 6) == 0) {
 			// ESP-Miner drops the connection on any SV2 frame larger than
 			// its receive buffer: 2 KB up to 2.14, 8 KB from 2.15.  It sends
-			// no firmware version, so every Bitaxe gets the 755 byte
+			// no firmware version, so every Bitaxe gets the 500 byte
 			// coinbase, whose largest job (24 merkle branches) stays under
 			// 2 KB.  The 2.25 KB one made OCEAN's jobs 2237 bytes on 2.14.2.
-			fm->coinbase_selection = 2;
+			// Not the 755 byte one: it carries the extranonce in an OP_RETURN
+			// output, and ESP-Miner reads the payouts it shows right after
+			// an extranonce that ends the scriptSig, as SV2 lays it out.
+			fm->coinbase_selection = 1;
 		} else {
 			datum_stratum_fingerprint_by_UA(fm);
 		}

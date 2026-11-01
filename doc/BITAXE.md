@@ -213,9 +213,12 @@ Two limits of the Bitaxe firmware are handled on the gateway side and need
 no configuration: ESP-Miner drops the connection on any frame larger than
 its receive buffer, 2 KB up to version 2.14 and 8 KB from 2.15, and does not
 say which version it runs, so the gateway gives any client announcing itself
-as `bitaxe` DATUM's 755 byte coinbase, whose largest job stays under 2 KB
+as `bitaxe` DATUM's 500 byte coinbase, whose largest job stays under 2 KB
 (with the 2.25 KB coinbase, OCEAN's jobs reached 2237 bytes and a Bitaxe on
-2.14.2 reconnected every two seconds); and the Bitaxe's
+2.14.2 reconnected every two seconds). It is also laid out the way AxeOS
+reads the payouts it shows: DATUM's 755 byte coinbase, the V1 default,
+carries the extranonce in an output, and AxeOS showed no payouts on it
+(`Coinbase outputs: 0` in its log). And the Bitaxe's
 extended channel asks for at least 2 bytes of rollable extranonce, which
 the gateway's 8 bytes cover.
 
