@@ -254,6 +254,7 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 	unsigned char block_header[80];
 	unsigned char digest_temp[32];
 	unsigned char full_cb_txn[MAX_COINBASE_TXN_SIZE_BYTES];
+	uint64_t extranonce_aligned[2];
 	size_t cb_len;
 	
 	memset(r, 0, sizeof(*r));
@@ -370,7 +371,10 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 		return;
 	}
 	
-	if (datum_stratum_check_for_dupe(m->sdata, s->nonce, (unsigned short)gidx, quickdiff ? (~s->ntime) : s->ntime, s->version, r->extranonce)) {
+	// the dupe table reads the extranonce as a uint64_t and a uint32_t;
+	// r->extranonce sits at no 8 byte boundary in the result
+	memcpy(extranonce_aligned, r->extranonce, 12);
+	if (datum_stratum_check_for_dupe(m->sdata, s->nonce, (unsigned short)gidx, quickdiff ? (~s->ntime) : s->ntime, s->version, (unsigned char *)extranonce_aligned)) {
 		datum_sv2_channel_error(r->error_code, "duplicate-share");
 		return;
 	}
