@@ -601,7 +601,10 @@ def make_handler(mon):
 			self.send_header("Cache-Control", "no-store")
 			self.send_header("Access-Control-Allow-Origin", "*")
 			self.end_headers()
-			self.wfile.write(data)
+			try:
+				self.wfile.write(data)
+			except (BrokenPipeError, ConnectionResetError):
+				pass  # the client gave up waiting; nothing to report
 
 		def do_GET(self):
 			path = self.path.split("?", 1)[0].rstrip("/") or "/"
