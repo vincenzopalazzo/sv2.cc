@@ -582,7 +582,7 @@ index 142f8f2..96f4a64 100644
  	// mining settings
  	{ .var_type = DATUM_CONF_STRING, 	.category = "mining", 		.name = "pool_address",				.description = "Bitcoin address used for mining rewards.",
  		.example = "\"put your own Bitcoin invoice address here\"",
-@@ -543,6 +563,36 @@ int datum_read_config(const char *conffile) {
+@@ -543,6 +563,41 @@ int datum_read_config(const char *conffile) {
  	}
  #endif
  	
@@ -610,6 +610,11 @@ index 142f8f2..96f4a64 100644
 +	if (datum_config.stratum_v2_certificate_validity_hours < 1) {
 +		DLOG_WARN("stratum_v2.certificate_validity_hours must be at least 1; using 1");
 +		datum_config.stratum_v2_certificate_validity_hours = 1;
++	}
++	// the validity is counted in seconds in 32 bits; a year is plenty
++	if (datum_config.stratum_v2_certificate_validity_hours > 8760) {
++		DLOG_WARN("stratum_v2.certificate_validity_hours must be at most 8760 (a year); using 8760");
++		datum_config.stratum_v2_certificate_validity_hours = 8760;
 +	}
 +	if (datum_config.stratum_v2_listen_port && datum_config.stratum_v2_listen_port == datum_config.stratum_v1_listen_port) {
 +		DLOG_ERROR("stratum_v2.listen_port must differ from stratum.listen_port");
