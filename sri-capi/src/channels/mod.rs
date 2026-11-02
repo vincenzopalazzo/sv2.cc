@@ -77,7 +77,11 @@ pub const SV2_SRI_ERR_SHARE_NO_CHAIN_TIP: i32 = -38;
 pub const SV2_SRI_ERR_SHARE_BUDGET: i32 = -39;
 
 /// What OpenStandardMiningChannel or OpenExtendedMiningChannel asked for,
-/// and the server's policy for the channel
+/// and the server's policy for the channel.  The crate's pool tag is left
+/// out on purpose: the crate adds it
+/// only to the coinbases it builds from templates, and the jobs here are
+/// prebuilt ones it uses as given, so a tag would only take scriptSig room
+/// from the extranonce at open.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Sv2SriChannelOpen {
@@ -101,6 +105,11 @@ pub struct Sv2SriChannelOpen {
     /// coming on them, each with its coinbase bytes; 0 for the crate's
     /// default (16)
     pub max_past_jobs: u32,
+    /// Extended channels: refuse shares that roll the header version
+    /// (`version-rolling-not-allowed`); false allows rolling the
+    /// general-purpose bits.  Standard channels always allow it: the crate
+    /// has no such setting for them.
+    pub no_version_rolling: bool,
 }
 
 /// A job as the bytes of the NewExtendedMiningJob the server sends, used as
@@ -149,6 +158,7 @@ mod tests {
     use super::*;
     use crate::messages::{Sv2SriSubmitSharesExtended, Sv2SriSubmitSharesStandard};
     use crate::SV2_SRI_OK;
+    use core::ptr::null_mut;
 
     // A coinbase around a 12 byte extranonce slot in its scriptSig, split
     // as the gateway splits DATUM's: the bytes before the slot and after.
@@ -176,6 +186,7 @@ mod tests {
             share_batch_size: 1,
             expected_shares_per_minute: 8.0,
             max_past_jobs: 4,
+            no_version_rolling: false,
         }
     }
 
@@ -186,6 +197,23 @@ mod tests {
             coinbase_tx_suffix: Sv2SriBytes::from_slice(suffix),
             merkle_path: Sv2SriBytes::EMPTY,
         }
+    }
+
+    // Validate a share without asking for a block's coinbase
+    unsafe fn validate_ext(
+        ch: *mut Sv2SriExtendedChannel,
+        share: &Sv2SriSubmitSharesExtended,
+        hash: &mut [u8; 32],
+    ) -> i32 {
+        unsafe { sv2_sri_extended_channel_validate_share(ch, share, hash.as_mut_ptr(), null_mut(), 0, null_mut()) }
+    }
+
+    unsafe fn validate_std(
+        ch: *mut Sv2SriStandardChannel,
+        share: &Sv2SriSubmitSharesStandard,
+        hash: &mut [u8; 32],
+    ) -> i32 {
+        unsafe { sv2_sri_standard_channel_validate_share(ch, share, hash.as_mut_ptr(), null_mut(), 0, null_mut()) }
     }
 
     #[test]
@@ -224,14 +252,14 @@ mod tests {
             };
             let mut hash = [0u8; 32];
             // the all-ones target takes any hash
-            assert_eq!(sv2_sri_extended_channel_validate_share(ch, &share, hash.as_mut_ptr()), SV2_SRI_SHARE_VALID);
+            assert_eq!(validate_ext(ch, &share, &mut hash), SV2_SRI_SHARE_VALID);
             assert_ne!(hash, [0u8; 32]);
-            assert_eq!(sv2_sri_extended_channel_validate_share(ch, &share, hash.as_mut_ptr()), SV2_SRI_ERR_SHARE_DUPLICATE);
+            assert_eq!(validate_ext(ch, &share, &mut hash), SV2_SRI_ERR_SHARE_DUPLICATE);
             share.job_id += 1;
-            assert_eq!(sv2_sri_extended_channel_validate_share(ch, &share, hash.as_mut_ptr()), SV2_SRI_ERR_SHARE_JOB_ID);
+            assert_eq!(validate_ext(ch, &share, &mut hash), SV2_SRI_ERR_SHARE_JOB_ID);
             share.job_id = job_id;
             share.extranonce = Sv2SriBytes::from_slice(&extranonce[..4]);
-            assert_eq!(sv2_sri_extended_channel_validate_share(ch, &share, hash.as_mut_ptr()), SV2_SRI_ERR_SHARE_EXTRANONCE_SIZE);
+            assert_eq!(validate_ext(ch, &share, &mut hash), SV2_SRI_ERR_SHARE_EXTRANONCE_SIZE);
             assert_eq!(
                 sv2_sri_channel_error_code(SV2_SRI_ERR_SHARE_EXTRANONCE_SIZE).as_slice().unwrap(),
                 b"bad-extranonce-size"
@@ -279,7 +307,7 @@ mod tests {
                 version: 0x20000000,
             };
             let mut hash = [0u8; 32];
-            assert_eq!(sv2_sri_standard_channel_validate_share(ch, &share, hash.as_mut_ptr()), SV2_SRI_SHARE_VALID);
+            assert_eq!(validate_std(ch, &share, &mut hash), SV2_SRI_SHARE_VALID);
 
             // a zero max_target is refused at open
             let mut status = 0;
@@ -288,6 +316,147 @@ mod tests {
             assert_eq!(sv2_sri_channel_error_code(status).as_slice().unwrap(), b"max-target-out-of-range");
 
             sv2_sri_standard_channel_free(ch);
+            sv2_sri_extranonce_allocator_free(a);
+        }
+    }
+
+    #[test]
+    fn a_block_hands_back_its_coinbase() {
+        let easy = [0xffu8; 32];
+        let (prefix, suffix) = coinbase();
+        unsafe {
+            let a = sv2_sri_extranonce_allocator_new([0xaa, 0xbb].as_ptr(), 2, 12, 65535);
+            let mut status = 99;
+            let ch = sv2_sri_extended_channel_new(a, &open(7, &easy), &mut status);
+            assert!(!ch.is_null(), "{status}");
+            let mut channel_prefix = [0u8; 12];
+            let n = sv2_sri_extended_channel_extranonce_prefix(ch, channel_prefix.as_mut_ptr(), 12) as usize;
+            assert_eq!(sv2_sri_extended_channel_set_target(ch, easy.as_ptr()), SV2_SRI_OK);
+            let mut job_id = 0;
+            assert_eq!(
+                sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix, &suffix), true, &mut job_id),
+                SV2_SRI_OK
+            );
+            // regtest's network target takes about half of all hashes
+            assert_eq!(
+                sv2_sri_extended_channel_activate_job(ch, job_id, [0u8; 32].as_ptr(), 0x207fffff, 1_700_000_000),
+                SV2_SRI_OK
+            );
+
+            let extranonce = [1u8, 2, 3, 4, 5, 6, 7, 8];
+            let mut expected = prefix.clone();
+            expected.extend_from_slice(&channel_prefix[..n]);
+            expected.extend_from_slice(&extranonce);
+            expected.extend_from_slice(&suffix);
+
+            let mut hash = [0u8; 32];
+            let (mut valid, mut blocks) = (0, 0);
+            for nonce in 0..64 {
+                let share = Sv2SriSubmitSharesExtended {
+                    channel_id: 7,
+                    sequence_number: nonce,
+                    job_id,
+                    nonce,
+                    ntime: 1_700_000_001,
+                    version: 0x20000000,
+                    extranonce: Sv2SriBytes::from_slice(&extranonce),
+                };
+                let mut out = [0xeeu8; 256];
+                let mut len = 99u32;
+                // the first block gets a buffer that fits, the next one a short one
+                let cap = if blocks == 0 { out.len() as u32 } else { 8 };
+                let s = sv2_sri_extended_channel_validate_share(
+                    ch,
+                    &share,
+                    hash.as_mut_ptr(),
+                    out.as_mut_ptr(),
+                    cap,
+                    &mut len,
+                );
+                match s {
+                    SV2_SRI_SHARE_VALID => {
+                        assert_eq!(len, 0);
+                        assert!(out.iter().all(|&b| b == 0xee));
+                        valid += 1;
+                    }
+                    SV2_SRI_SHARE_BLOCK => {
+                        assert_eq!(len as usize, expected.len());
+                        if blocks == 0 {
+                            assert_eq!(&out[..expected.len()], &expected[..]);
+                        } else {
+                            // a coinbase that does not fit is not written
+                            assert!(out.iter().all(|&b| b == 0xee));
+                        }
+                        blocks += 1;
+                    }
+                    s => panic!("unexpected status {s}"),
+                }
+                // NULL skips the coinbase
+                let again = Sv2SriSubmitSharesExtended {
+                    nonce: nonce + 1000,
+                    sequence_number: nonce + 1000,
+                    ..share
+                };
+                let s = validate_ext(ch, &again, &mut hash);
+                assert!(s == SV2_SRI_SHARE_VALID || s == SV2_SRI_SHARE_BLOCK);
+            }
+            assert!(valid > 0 && blocks > 1, "{valid} valid, {blocks} blocks");
+
+            sv2_sri_extended_channel_free(ch);
+            sv2_sri_extranonce_allocator_free(a);
+        }
+    }
+
+    #[test]
+    fn an_extended_channel_can_refuse_version_rolling() {
+        let easy = [0xffu8; 32];
+        let (prefix, suffix) = coinbase();
+        unsafe {
+            let a = sv2_sri_extranonce_allocator_new([0xaa, 0xbb].as_ptr(), 2, 12, 65535);
+            let mut status = 99;
+            let o = Sv2SriChannelOpen {
+                no_version_rolling: true,
+                ..open(7, &easy)
+            };
+            let ch = sv2_sri_extended_channel_new(a, &o, &mut status);
+            assert!(!ch.is_null(), "{status}");
+            assert_eq!(sv2_sri_extended_channel_set_target(ch, easy.as_ptr()), SV2_SRI_OK);
+            let mut job_id = 0;
+            assert_eq!(
+                sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix, &suffix), true, &mut job_id),
+                SV2_SRI_OK
+            );
+            assert_eq!(
+                sv2_sri_extended_channel_activate_job(ch, job_id, [0u8; 32].as_ptr(), 0x1d00ffff, 1_700_000_000),
+                SV2_SRI_OK
+            );
+
+            let extranonce = [1u8, 2, 3, 4, 5, 6, 7, 8];
+            let mut share = Sv2SriSubmitSharesExtended {
+                channel_id: 7,
+                sequence_number: 1,
+                job_id,
+                nonce: 42,
+                ntime: 1_700_000_001,
+                version: 0x20000000 | 0x2000, // a BIP 320 bit rolled
+                extranonce: Sv2SriBytes::from_slice(&extranonce),
+            };
+            let mut hash = [0u8; 32];
+            assert_eq!(
+                validate_ext(ch, &share, &mut hash),
+                SV2_SRI_ERR_SHARE_VERSION
+            );
+            assert_eq!(
+                sv2_sri_channel_error_code(SV2_SRI_ERR_SHARE_VERSION).as_slice().unwrap(),
+                b"version-rolling-not-allowed"
+            );
+            share.version = 0x20000000;
+            assert_eq!(
+                validate_ext(ch, &share, &mut hash),
+                SV2_SRI_SHARE_VALID
+            );
+
+            sv2_sri_extended_channel_free(ch);
             sv2_sri_extranonce_allocator_free(a);
         }
     }
