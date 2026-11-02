@@ -1233,6 +1233,12 @@ void datum_sv2_socket_thread_client_new(T_DATUM_CLIENT_DATA *c) {
 	T_DATUM_SV2_CLIENT *cl = c->app_client_data;
 	static uint64_t unique_id_ctr = 0;
 	
+	// A kill asked for the slot's previous connection is still set when that
+	// connection closed on its own first: the socket layer only clears the
+	// flag of slots it kills.  It would hold this connection's input and
+	// drop it at the thread's next kill.
+	c->kill_request = false;
+	
 	// all but the channel table, which belongs to the client slot
 	memset(cl, 0, offsetof(T_DATUM_SV2_CLIENT, channels));
 	memset(cl->channels, 0, sizeof(*cl->channels) * (size_t)datum_config.stratum_v2_max_channels_per_connection);
@@ -1262,6 +1268,17 @@ void datum_sv2_socket_thread_client_closed(T_DATUM_CLIENT_DATA *c, const char *m
 	for (slot = 0; slot < cl->slots_used; slot++) {
 		if (cl->channels[slot]) sv2_channel_close(c, cl->channels[slot]);
 	}
+	
+	// The listener can hand the slot to a new connection before this
+	// thread's next pass sets it up, and the loop's scans run in between:
+	// they must find nothing to act on, not a closing connection to drop
+	// or an idle one to kick.
+	cl->state = DATUM_SV2_STATE_HANDSHAKE;
+	cl->slots_used = 0;
+	cl->channel_count = 0;
+	cl->pending_jobs = 0;
+	cl->input_held = false;
+	cl->no_channel_since_tsms = UINT64_MAX;
 	DLOG_DEBUG("SV2 client connection closed. (%s)", msg);
 }
 
