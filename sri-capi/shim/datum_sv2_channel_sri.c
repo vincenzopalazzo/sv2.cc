@@ -67,6 +67,11 @@ struct T_DATUM_SV2_CHANNEL_PROTO {
 	unsigned char extranonce_prefix_len;
 	uint16_t extranonce_size;
 	
+	// the target the gateway last set: the crate's UpdateChannel derives its
+	// own from the nominal hashrate, and the jobs that follow must keep the
+	// one the miner was sent
+	unsigned char target[32];
+	
 	// the crate's job ids to the gateway's references, and the difficulty
 	// each job was sent at
 	struct {
@@ -225,13 +230,22 @@ int datum_sv2_channel_set_target(T_DATUM_SV2_CHANNEL_PROTO *ch, const unsigned c
 		DLOG_ERROR("channels_sv2 refused the target (%d)", status);
 		return -1;
 	}
+	memcpy(ch->target, target, 32);
 	return 0;
 }
 
+// The crate checks the hashrate and max_target, then sets a target of its
+// own from the hashrate; the gateway's vardiff decides the target, so the
+// last one it set goes back.  A max_target that raises the floor reaches
+// the layer through the gateway's next SetTarget.
 int datum_sv2_channel_update(T_DATUM_SV2_CHANNEL_PROTO *ch, float nominal_hash_rate, const unsigned char max_target[32], char error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX]) {
 	int status = ch->extended ? sv2_sri_extended_channel_update(ch->ext, nominal_hash_rate, max_target) : sv2_sri_standard_channel_update(ch->std, nominal_hash_rate, max_target);
 	if (status != SV2_SRI_OK) {
 		datum_sv2_channel_error(error_code, status, SV2_ERROR_MAX_TARGET_OUT_OF_RANGE);
+		return -1;
+	}
+	if (datum_sv2_channel_set_target(ch, ch->target) < 0) {
+		datum_sv2_channel_error(error_code, SV2_SRI_ERR_CH_TARGET, SV2_ERROR_MAX_TARGET_OUT_OF_RANGE);
 		return -1;
 	}
 	return 0;

@@ -254,8 +254,9 @@ The SRI build's (`sri-capi/shim/datum_sv2_channel_sri.c`):
 - **Targets.** DATUM's vardiff decides; `set_target` tells the crate,
   which keeps the target each job was created under. `UpdateChannel` goes
   through the crate after DATUM's own `max_target` check: the crate refuses
-  a zero `max_target` and recomputes a target from the hashrate, which the
-  gateway's next `set_target` overrides.
+  a zero `max_target` and sets a target of its own from the hashrate, and
+  the shim puts the gateway's last target straight back, so the jobs that
+  follow keep the target the miner was sent.
 - **Shares.** `validate_share` hashes the share and applies the crate's
   rules. The gateway does not hash it again: `datum_protocol_pow_submit()`
   needs `ntime`, `nonce`, `version` and the difficulty byte, which the
