@@ -8,8 +8,12 @@ reviewer there will want to know.
 New, dropped into `src/`:
 
 - `datum_sv2.c`, `datum_sv2.h`: the Stratum V2 server (from `datum/`).
+- `datum_sv2_channel.c`, `datum_sv2_channel.h`: the channel layer the
+  server asks about every channel's prefix, jobs and shares (from
+  `datum/`; `doc/SRI_BACKEND.md` describes the seam).
 - `datum_sv2_tests.c`: `--test` coverage for job id packing, session ids
-  and the max_target to difficulty conversion (in the patch).
+  and the max_target to difficulty conversion (in the patch), and the
+  channel layer's own tests: which job ids a channel takes.
 - `sv2_codec.[ch]`, `sv2_frame.[ch]`, `sv2_msg_common.[ch]`,
   `sv2_msg_mining.[ch]`, `sv2_noise.[ch]`, `sv2_crypto.h`,
   `sv2_crypto_sodium.c`: the protocol core (from `src/`).
