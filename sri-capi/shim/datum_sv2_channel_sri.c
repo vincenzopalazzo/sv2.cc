@@ -199,7 +199,14 @@ T_DATUM_SV2_CHANNEL_PROTO *datum_sv2_channel_open(int thread_id, T_DATUM_MINER_D
 		}
 	}
 	if (!ch->ext && !ch->std) {
-		datum_sv2_channel_error(error_code, status, "channel-limit-reached");
+		// the crate refuses a user identity that is not UTF-8 as an invalid
+		// argument; anything else it refuses has an error code of its own
+		if (status == SV2_SRI_ERR_INVALID) {
+			strncpy(error_code, "unknown-user", DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1);
+			error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1] = 0;
+		} else {
+			datum_sv2_channel_error(error_code, status, "channel-limit-reached");
+		}
 		DLOG_DEBUG("channels_sv2 refused the channel (%d: %s)", status, error_code);
 		datum_sv2_channel_release(ch);
 		return NULL;
