@@ -78,6 +78,8 @@ typedef struct {
 	secp256k1_context *secp;
 	T_SV2_NOISE_RESPONDER_KEYS keys;
 	uint64_t next_cert_check_tsms;
+	// the certificate bundle reload the keys come from (certificate_file)
+	uint32_t keys_generation;
 	
 	// the routine job spread goes channel by channel (V1's goes client by
 	// client); it carries on from this client and channel slot

@@ -6,9 +6,13 @@
 # the gateway in another; the gateway starts from the bundle with no
 # authority secret on its side and must not create one. A miner pinning
 # the authority key completes the handshake and takes a job; one pinning
-# another key is refused. The gateway refuses to start on a certificate
-# over another key and on a file that is not a bundle, and warns when an
-# authority key file is still next to it.
+# another key is refused. A renewed bundle dropped in while it runs is
+# taken within a minute, with no restart: a bad one is refused and the old
+# certificate stays, a good one (here from another authority, so the switch
+# shows) serves the next handshakes, and a miner connected before keeps its
+# session and gets the next tip. The gateway refuses to start on a
+# certificate over another key and on a file that is not a bundle, and
+# warns when an authority key file is still next to it.
 #
 # The SRI build cannot serve a pre-issued certificate until noise_sv2 can
 # (stratum#2437); with SRI=1 the test checks that it refuses to start and
@@ -73,6 +77,12 @@ down() {
 	DATUM_PID=""
 }
 stop() { kill $DATUM_PID 2>/dev/null; wait $DATUM_PID 2>/dev/null || true; DATUM_PID=""; }
+# log_wait <log> <pattern> <seconds>: the certificate tick runs every minute
+log_wait() {
+	i=0; while ! grep -q "$2" "$1" 2>/dev/null; do i=$((i+1)); [ $i -lt $(($3 * 10)) ] || { tail -20 "$1"; fail "no \"$2\" in $1 after $3 s"; }; sleep 0.1; done
+}
+# install <bundle>: replace the gateway's bundle in one rename, as an operator would
+install_bundle() { cp "$1" "$W/gw/next.bundle"; chmod 600 "$W/gw/next.bundle"; mv "$W/gw/next.bundle" "$W/gw/server.bundle"; }
 
 if [ "${SRI:-0}" = 1 ]; then
 	start sri "$W/gw/server.bundle"
@@ -81,6 +91,11 @@ if [ "${SRI:-0}" = 1 ]; then
 	echo "PASS: the SRI build refuses a pre-issued certificate and says why"
 	exit 0
 fi
+
+# a bundle whose certificate is over another static key, from another authority
+sed "s/^certificate .*/$(grep '^certificate ' "$W/offline/other.bundle")/" "$W/gw/server.bundle" > "$W/gw/swapped.bundle"
+chmod 600 "$W/gw/swapped.bundle"
+cp -p "$W/gw/server.bundle" "$W/offline/first.bundle"
 
 start good "$W/gw/server.bundle"
 up good
@@ -94,11 +109,36 @@ if grep -q "is still on this host" "$W/good.log"; then fail "warned about an aut
 if "$MINER" --port $V2 --authority "$OTHER" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.other --jobs 1 > "$W/other-miner.log" 2>&1; then
 	fail "a miner pinning another authority key was accepted"
 fi
+
+# renewal while running: a miner connected before stays connected throughout
+"$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.stays --jobs 2 > "$W/stays.log" 2>&1 &
+STAYS_PID=$!
+log_wait "$W/good.log" "sv2_open_channel.*stays" 30
+
+# a bad bundle is refused and the certificate in use stays
+install_bundle "$W/gw/swapped.bundle"
+log_wait "$W/good.log" "Refusing the new Stratum V2 certificate bundle in $W/gw/server.bundle: the certificate is not the authority's signature" 130
+"$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.still --jobs 1 > "$W/still.log" 2>&1 || { tail -5 "$W/still.log"; fail "the gateway stopped serving its certificate after refusing a bad bundle"; }
+
+# a good one from another authority takes over without a restart
+install_bundle "$W/offline/other.bundle"
+log_wait "$W/good.log" "Stratum V2 certificate renewed from $W/gw/server.bundle" 130
+log_wait "$W/good.log" "authority public key changed from $AUTH to $OTHER" 5
+kill -0 $DATUM_PID 2>/dev/null || fail "the gateway exited during the renewal"
+"$MINER" --port $V2 --authority "$OTHER" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.renewed --jobs 1 > "$W/renewed.log" 2>&1 || { tail -5 "$W/renewed.log"; fail "a miner pinning the new authority was refused after the renewal"; }
+if "$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.old --jobs 1 > "$W/old.log" 2>&1; then
+	fail "the old certificate is still served after the renewal"
+fi
+
+# the connection from before the renewal gets the next tip
+kill -0 $STAYS_PID 2>/dev/null || { tail -5 "$W/stays.log"; fail "the miner connected before the renewal lost its connection"; }
+curl -s -o /dev/null --data-binary '{"method":"setnbits","params":["207ffff0"],"id":1}' "http://127.0.0.1:$RPC/"
+i=0; while kill -0 $STAYS_PID 2>/dev/null; do i=$((i+1)); [ $i -lt 300 ] || { kill $STAYS_PID; tail -5 "$W/stays.log"; fail "the miner connected before the renewal got no new tip"; }; sleep 0.1; done
+wait $STAYS_PID || { tail -5 "$W/stays.log"; fail "the miner connected before the renewal failed"; }
 stop
+install_bundle "$W/offline/first.bundle"
 
 # a certificate over another static key, from another authority
-sed "s/^certificate .*/$(grep '^certificate ' "$W/offline/other.bundle")/" "$W/gw/server.bundle" > "$W/gw/swapped.bundle"
-chmod 600 "$W/gw/swapped.bundle"
 start swapped "$W/gw/swapped.bundle"
 down swapped
 grep -q "not the authority's signature" "$W/swapped.log" || { tail -5 "$W/swapped.log"; fail "no reason given for a swapped certificate"; }
