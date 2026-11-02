@@ -262,7 +262,9 @@ The SRI build's (`sri-capi/shim/datum_sv2_channel_sri.c`):
   needs `ntime`, `nonce`, `version` and the difficulty byte, which the
   gateway has, and the merkle root only for a block. The ring hands back
   the difficulty each job was sent at, since the crate keeps validating
-  an earlier sending of a job index.
+  an earlier sending of a job index. A hash easier than difficulty 1 is
+  refused as DATUM refuses it: the crate calls any hash under the network
+  target a block, and only regtest's target is that easy.
 - **Accounting.** `share_batch_size` 1, as the gateway answers every share;
   `expected_shares_per_minute` is the vardiff target, which sizes the
   crate's set of accepted hashes per `prev_hash`. When that set is full
