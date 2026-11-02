@@ -90,6 +90,10 @@ typedef struct {
 	uint32_t cert_valid_from;
 	uint32_t cert_not_valid_after;
 	unsigned char cert[SV2_NOISE_CERT_SIZE];
+	
+	// The certificate was issued elsewhere (sv2_noise_responder_keys_load()):
+	// authority_sk is zero and nothing here can sign a new one
+	bool preissued;
 } T_SV2_NOISE_RESPONDER_KEYS;
 
 // Certificate details the initiator learned during the handshake
@@ -149,8 +153,36 @@ typedef struct {
 int sv2_noise_responder_keys_init(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char *authority_sk, uint32_t cert_validity_seconds, uint32_t now);
 
 // Re-sign the certificate when it is past half of its validity.  Returns
-// SV2_OK and sets *renewed accordingly.
+// SV2_OK and sets *renewed accordingly.  Keys with a pre-issued certificate
+// are never re-signed: the caller loads a new static key and certificate.
 int sv2_noise_responder_keys_refresh(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, uint32_t now, bool *renewed);
+
+// Pre-issued certificates (sv2-spec#234, section 4.8): the authority signs
+// a certificate over a server's static key where the authority secret is
+// kept, and the server holds only its static key and that certificate.
+// Nothing changes on the wire.
+
+// A fresh secret key and its x-only public key, for an authority or for a
+// server's static key.
+int sv2_noise_keygen(secp256k1_context *secp, unsigned char sk[32], unsigned char xonly[32]);
+
+// The x-only public key of a secret key; SV2_ERR_INVALID if it is not one.
+int sv2_noise_pubkey(secp256k1_context *secp, const unsigned char sk[32], unsigned char xonly[32]);
+
+// Sign a certificate over a static x-only key with the authority's secret
+// key, valid from valid_from to not_valid_after (seconds since the epoch).
+// Writes SV2_NOISE_CERT_SIZE bytes.
+int sv2_noise_cert_issue(secp256k1_context *secp, const unsigned char authority_sk[32], const unsigned char static_xonly[32], uint32_t valid_from, uint32_t not_valid_after, unsigned char cert[SV2_NOISE_CERT_SIZE]);
+
+// The check an initiator makes, without the time window: cert is a
+// certificate of this version over static_xonly, signed by authority_pk.
+// Returns SV2_OK or SV2_ERR_CERT.
+int sv2_noise_cert_verify(secp256k1_context *secp, const unsigned char authority_pk[32], const unsigned char static_xonly[32], const unsigned char cert[SV2_NOISE_CERT_SIZE]);
+
+// Responder keys from a static secret key and a certificate issued for it.
+// The certificate must verify against authority_pk and its window must
+// cover now, with the initiator's leeway; otherwise SV2_ERR_CERT.
+int sv2_noise_responder_keys_load(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char authority_pk[32], const unsigned char static_sk[32], const unsigned char cert[SV2_NOISE_CERT_SIZE], uint32_t now);
 
 // Text form of the authority public key in the format SRI tools and the
 // Bitaxe UI expect: base58check of (version 0x0001 LE || x-only key) with a

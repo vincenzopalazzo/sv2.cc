@@ -173,28 +173,55 @@ static void cert_digest(const unsigned char cert_head[10], const unsigned char s
 	sv2_crypto_sha256_2(cert_head, 10, static_xonly, 32, out);
 }
 
-static int sign_certificate(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, uint32_t now) {
+int sv2_noise_cert_issue(secp256k1_context *secp, const unsigned char authority_sk[32], const unsigned char static_xonly[32], uint32_t valid_from, uint32_t not_valid_after, unsigned char cert[SV2_NOISE_CERT_SIZE]) {
 	secp256k1_keypair kp;
 	unsigned char digest[32];
 	unsigned char aux[32];
 	int ok;
 	
-	keys->cert_valid_from = now;
-	keys->cert_not_valid_after = (now > UINT32_MAX - keys->cert_validity_seconds) ? UINT32_MAX : now + keys->cert_validity_seconds;
+	if (not_valid_after < valid_from) return SV2_ERR_INVALID;
 	
-	sv2_put_u16(keys->cert, SV2_NOISE_CERTIFICATE_VERSION);
-	sv2_put_u32(keys->cert + 2, keys->cert_valid_from);
-	sv2_put_u32(keys->cert + 6, keys->cert_not_valid_after);
+	sv2_put_u16(cert, SV2_NOISE_CERTIFICATE_VERSION);
+	sv2_put_u32(cert + 2, valid_from);
+	sv2_put_u32(cert + 6, not_valid_after);
 	
-	cert_digest(keys->cert, keys->static_xonly, digest);
+	cert_digest(cert, static_xonly, digest);
 	sv2_crypto_random(aux, sizeof(aux));
 	
-	ok = secp256k1_keypair_create(secp, &kp, keys->authority_sk);
-	if (ok) ok = secp256k1_schnorrsig_sign32(secp, keys->cert + 10, digest, &kp, aux);
+	ok = secp256k1_keypair_create(secp, &kp, authority_sk);
+	if (ok) ok = secp256k1_schnorrsig_sign32(secp, cert + 10, digest, &kp, aux);
 	
 	sv2_crypto_memzero(&kp, sizeof(kp));
 	sv2_crypto_memzero(aux, sizeof(aux));
 	return ok ? SV2_OK : SV2_ERR_CRYPTO;
+}
+
+int sv2_noise_cert_verify(secp256k1_context *secp, const unsigned char authority_pk[32], const unsigned char static_xonly[32], const unsigned char cert[SV2_NOISE_CERT_SIZE]) {
+	secp256k1_xonly_pubkey auth;
+	unsigned char digest[32];
+	
+	if (sv2_get_u16(cert) != SV2_NOISE_CERTIFICATE_VERSION) return SV2_ERR_CERT;
+	if (!secp256k1_xonly_pubkey_parse(secp, &auth, authority_pk)) return SV2_ERR_CERT;
+	cert_digest(cert, static_xonly, digest);
+	if (!secp256k1_schnorrsig_verify(secp, cert + 10, digest, 32, &auth)) return SV2_ERR_CERT;
+	return SV2_OK;
+}
+
+static int sign_certificate(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, uint32_t now) {
+	keys->cert_valid_from = now;
+	keys->cert_not_valid_after = (now > UINT32_MAX - keys->cert_validity_seconds) ? UINT32_MAX : now + keys->cert_validity_seconds;
+	return sv2_noise_cert_issue(secp, keys->authority_sk, keys->static_xonly, keys->cert_valid_from, keys->cert_not_valid_after, keys->cert);
+}
+
+int sv2_noise_keygen(secp256k1_context *secp, unsigned char sk[32], unsigned char xonly[32]) {
+	int r = generate_secret_key(secp, sk);
+	if (r != SV2_OK) return r;
+	return xonly_from_secret(secp, sk, xonly);
+}
+
+int sv2_noise_pubkey(secp256k1_context *secp, const unsigned char sk[32], unsigned char xonly[32]) {
+	if (!secp256k1_ec_seckey_verify(secp, sk)) return SV2_ERR_INVALID;
+	return xonly_from_secret(secp, sk, xonly);
 }
 
 int sv2_noise_responder_keys_init(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char *authority_sk, uint32_t cert_validity_seconds, uint32_t now) {
@@ -227,9 +254,40 @@ int sv2_noise_responder_keys_init(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_co
 int sv2_noise_responder_keys_refresh(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, uint32_t now, bool *renewed) {
 	uint32_t half = keys->cert_validity_seconds / 2;
 	*renewed = false;
+	if (keys->preissued) return SV2_OK;
 	if (now < keys->cert_valid_from + half && now >= keys->cert_valid_from) return SV2_OK;
 	*renewed = true;
 	return sign_certificate(keys, secp, now);
+}
+
+int sv2_noise_responder_keys_load(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char authority_pk[32], const unsigned char static_sk[32], const unsigned char cert[SV2_NOISE_CERT_SIZE], uint32_t now) {
+	uint32_t valid_from = sv2_get_u32(cert + 2), not_valid_after = sv2_get_u32(cert + 6);
+	int r;
+	
+	memset(keys, 0, sizeof(*keys));
+	if (!secp256k1_ec_seckey_verify(secp, static_sk)) return SV2_ERR_INVALID;
+	memcpy(keys->static_sk, static_sk, 32);
+	r = ellswift_from_secret(secp, keys->static_sk, keys->static_ellswift);
+	if (r == SV2_OK) r = xonly_from_secret(secp, keys->static_sk, keys->static_xonly);
+	if (r != SV2_OK) {
+		sv2_crypto_memzero(keys, sizeof(*keys));
+		return r;
+	}
+	
+	// the same window the initiator will accept, so a certificate that
+	// loads is one miners take
+	if (sv2_noise_cert_verify(secp, authority_pk, keys->static_xonly, cert) != SV2_OK || now + SV2_NOISE_CERT_TIME_LEEWAY < valid_from || now > not_valid_after) {
+		sv2_crypto_memzero(keys, sizeof(*keys));
+		return SV2_ERR_CERT;
+	}
+	
+	memcpy(keys->authority_pk, authority_pk, 32);
+	memcpy(keys->cert, cert, SV2_NOISE_CERT_SIZE);
+	keys->cert_valid_from = valid_from;
+	keys->cert_not_valid_after = not_valid_after;
+	keys->cert_validity_seconds = not_valid_after - valid_from;
+	keys->preissued = true;
+	return SV2_OK;
 }
 
 /////////////////////////////////
@@ -493,8 +551,7 @@ fail:
 
 static bool verify_certificate(T_SV2_NOISE *n, const unsigned char cert[SV2_NOISE_CERT_SIZE], const unsigned char rs_ellswift[64], uint32_t now) {
 	secp256k1_pubkey rs_pub;
-	secp256k1_xonly_pubkey rs_xonly, auth;
-	unsigned char digest[32];
+	secp256k1_xonly_pubkey rs_xonly;
 	uint32_t lo, hi;
 	
 	n->cert.version = sv2_get_u16(cert);
@@ -512,10 +569,7 @@ static bool verify_certificate(T_SV2_NOISE *n, const unsigned char cert[SV2_NOIS
 	lo = (n->cert.valid_from > SV2_NOISE_CERT_TIME_LEEWAY) ? n->cert.valid_from - SV2_NOISE_CERT_TIME_LEEWAY : 0;
 	hi = (n->cert.not_valid_after > UINT32_MAX - SV2_NOISE_CERT_TIME_LEEWAY) ? UINT32_MAX : n->cert.not_valid_after + SV2_NOISE_CERT_TIME_LEEWAY;
 	if (now < lo || now > hi) return false;
-	
-	cert_digest(cert, n->cert.responder_static_xonly, digest);
-	if (!secp256k1_xonly_pubkey_parse(n->secp, &auth, n->authority_pk)) return false;
-	if (!secp256k1_schnorrsig_verify(n->secp, cert + 10, digest, 32, &auth)) return false;
+	if (sv2_noise_cert_verify(n->secp, n->authority_pk, n->cert.responder_static_xonly, cert) != SV2_OK) return false;
 	
 	n->cert.authenticated = true;
 	return true;

@@ -21,11 +21,12 @@ through pointing a Bitaxe at it over SV2.
 | `src/sv2_frame.*` | 6-byte frame header, channel_msg bit |
 | `src/sv2_msg_common.*` | SetupConnection, Success, Error, ChannelEndpointChanged, Reconnect |
 | `src/sv2_msg_mining.*` | Open{Standard,Extended}MiningChannel and Success, OpenMiningChannelError, New{,Extended}MiningJob, SetNewPrevHash, SetTarget, UpdateChannel, CloseChannel, SetExtranoncePrefix, SubmitShares{Standard,Extended,Success,Error}, SetGroupChannel |
-| `src/sv2_noise.*` | Noise_NX_Secp256k1+EllSwift_ChaChaPoly_SHA256 handshake (both roles), certificate signing and verification, encrypted frame transport with chunking, base58 authority keys |
+| `src/sv2_noise.*` | Noise_NX_Secp256k1+EllSwift_ChaChaPoly_SHA256 handshake (both roles), certificate signing and verification, certificates issued elsewhere, encrypted frame transport with chunking, base58 authority keys |
 | `src/sv2_crypto.h` | Symmetric crypto interface; `sv2_crypto_sodium.c` is the libsodium backend |
 | `src/sv2_tests.c` | Unit tests |
 | `tools/sv2_pool_sim.c` | Minimal pool-side role: handshake, channels, synthetic jobs, share validation |
 | `tools/sv2_miner_sim.c` | Minimal mining device: handshake with a pinned authority key, CPU mines real shares |
+| `tools/sv2_cert.c` | Issues a server certificate where the authority key is kept, so the server never holds the authority secret (sv2-spec#234 section 4.8) |
 | `interop/` | Rust harness on the SRI reference crates, run against both simulators and the gateway |
 | `datum/` | The DATUM Gateway integration: `datum_sv2.c` plus the patch DATUM needs, see `datum/README.md` |
 | `third_party/datum_gateway` | Pinned DATUM Gateway submodule that `datum/build.sh` patches and builds |
@@ -78,6 +79,9 @@ to be clean under both.
 - `end_to_end`: `sv2_pool_sim` and `sv2_miner_sim` complete a handshake with
   certificate verification, open an extended channel, exchange a job, and
   the pool validates three CPU-mined shares.
+- `cert_tool`: `sv2_cert` writes an authority key in the gateway's format,
+  issues a bundle that verifies, and refuses a certificate over another key,
+  a malformed bundle and overwriting a file.
 
 `tests/interop.sh` runs the SRI reference implementation against both C
 roles, on standard and extended channels, and checks that a wrong authority

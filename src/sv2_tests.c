@@ -705,6 +705,90 @@ static void test_noise_handshake(void) {
 	secp256k1_context_destroy(secp);
 }
 
+// A certificate issued where the authority secret is kept, loaded by a
+// server that holds only its static key and the certificate.
+static void test_noise_preissued(void) {
+	secp256k1_context *secp = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+	T_SV2_NOISE_RESPONDER_KEYS keys;
+	T_SV2_NOISE ni, nr;
+	unsigned char authority_sk[32], authority_pk[32], other_sk[32], other_pk[32];
+	unsigned char static_sk[32], static_xonly[32], other_static_sk[32], other_static_xonly[32];
+	unsigned char cert[SV2_NOISE_CERT_SIZE], bad[SV2_NOISE_CERT_SIZE], zero[32] = { 0 };
+	uint32_t now = 1800000000, from = now - 300, until = now + 86400;
+	bool renewed;
+	
+	CHECK_EQ_INT(sv2_noise_keygen(secp, authority_sk, authority_pk), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_keygen(secp, other_sk, other_pk), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_keygen(secp, static_sk, static_xonly), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_keygen(secp, other_static_sk, other_static_xonly), SV2_OK);
+	CHECK(memcmp(authority_pk, other_pk, 32) != 0);
+	
+	// issue and verify
+	CHECK_EQ_INT(sv2_noise_cert_issue(secp, authority_sk, static_xonly, from, until, cert), SV2_OK);
+	CHECK_EQ_INT(sv2_get_u16(cert), SV2_NOISE_CERTIFICATE_VERSION);
+	CHECK_EQ_INT(sv2_get_u32(cert + 2), from);
+	CHECK_EQ_INT(sv2_get_u32(cert + 6), until);
+	CHECK_EQ_INT(sv2_noise_cert_verify(secp, authority_pk, static_xonly, cert), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_cert_verify(secp, other_pk, static_xonly, cert), SV2_ERR_CERT);
+	CHECK_EQ_INT(sv2_noise_cert_verify(secp, authority_pk, other_static_xonly, cert), SV2_ERR_CERT);
+	// the window is signed, and so is the version
+	memcpy(bad, cert, sizeof(bad));
+	sv2_put_u32(bad + 6, until + 1);
+	CHECK_EQ_INT(sv2_noise_cert_verify(secp, authority_pk, static_xonly, bad), SV2_ERR_CERT);
+	memcpy(bad, cert, sizeof(bad));
+	sv2_put_u16(bad, SV2_NOISE_CERTIFICATE_VERSION + 1);
+	CHECK_EQ_INT(sv2_noise_cert_verify(secp, authority_pk, static_xonly, bad), SV2_ERR_CERT);
+	CHECK_EQ_INT(sv2_noise_cert_issue(secp, authority_sk, static_xonly, until, from, bad), SV2_ERR_INVALID);
+	
+	// the server loads it without the authority secret
+	CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, authority_pk, static_sk, cert, now), SV2_OK);
+	CHECK(keys.preissued);
+	CHECK(memcmp(keys.authority_sk, zero, 32) == 0);
+	CHECK(memcmp(keys.authority_pk, authority_pk, 32) == 0);
+	CHECK(memcmp(keys.static_xonly, static_xonly, 32) == 0);
+	CHECK(memcmp(keys.cert, cert, sizeof(cert)) == 0);
+	CHECK_EQ_INT(keys.cert_valid_from, from);
+	CHECK_EQ_INT(keys.cert_not_valid_after, until);
+	
+	// miners pinning the authority key accept it; nothing changed on the wire
+	CHECK_EQ_INT(run_handshake(secp, &keys, authority_pk, now, now, &ni, &nr), SV2_OK);
+	CHECK(ni.cert.authenticated);
+	CHECK(memcmp(ni.cert.responder_static_xonly, static_xonly, 32) == 0);
+	CHECK_EQ_INT(ni.cert.valid_from, from);
+	CHECK_EQ_INT(run_handshake(secp, &keys, other_pk, now, now, &ni, &nr), SV2_ERR_CERT);
+	
+	// never re-signed, however old; the responder still refuses it once expired
+	CHECK_EQ_INT(sv2_noise_responder_keys_refresh(&keys, secp, until - 1, &renewed), SV2_OK);
+	CHECK(!renewed);
+	CHECK(memcmp(keys.cert, cert, sizeof(cert)) == 0);
+	CHECK_EQ_INT(run_handshake(secp, &keys, authority_pk, until + 1, until + 1, &ni, &nr), SV2_ERR_CERT);
+	
+	// what the server refuses to load: the window must cover now, with
+	// the initiator's leeway, and the certificate must be for this key
+	CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, authority_pk, static_sk, cert, until + 1), SV2_ERR_CERT);
+	CHECK(memcmp(keys.static_sk, zero, 32) == 0);
+	CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, authority_pk, static_sk, cert, from - SV2_NOISE_CERT_TIME_LEEWAY - 1), SV2_ERR_CERT);
+	CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, authority_pk, static_sk, cert, from - SV2_NOISE_CERT_TIME_LEEWAY + 1), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, other_pk, static_sk, cert, now), SV2_ERR_CERT);
+	CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, authority_pk, other_static_sk, cert, now), SV2_ERR_CERT);
+	memset(bad, 0xFF, 32);
+	CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, authority_pk, bad, cert, now), SV2_ERR_INVALID);
+	
+	// a gateway's existing authority key issues for another server's key
+	{
+		T_SV2_NOISE_RESPONDER_KEYS self;
+		CHECK_EQ_INT(sv2_noise_responder_keys_init(&self, secp, NULL, 3600, now), SV2_OK);
+		CHECK(!self.preissued);
+		CHECK_EQ_INT(sv2_noise_cert_issue(secp, self.authority_sk, static_xonly, from, until, cert), SV2_OK);
+		CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, self.authority_pk, static_sk, cert, now), SV2_OK);
+		CHECK_EQ_INT(run_handshake(secp, &keys, self.authority_pk, now, now, &ni, &nr), SV2_OK);
+	}
+	
+	sv2_crypto_memzero(authority_sk, sizeof(authority_sk));
+	sv2_crypto_memzero(static_sk, sizeof(static_sk));
+	secp256k1_context_destroy(secp);
+}
+
 static void test_noise_transport(void) {
 	secp256k1_context *secp = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
 	T_SV2_NOISE_RESPONDER_KEYS keys;
@@ -843,6 +927,7 @@ int main(void) {
 	test_messages_mining();
 	test_authority_key_base58();
 	test_noise_handshake();
+	test_noise_preissued();
 	test_noise_transport();
 	
 	printf("%d checks, %d failed\n", sv2_test_count, sv2_test_failed);
