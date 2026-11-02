@@ -634,6 +634,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	job.merkle_path = (const unsigned char *)j->merklebranches_bin;
 	job.merkle_path_count = new_block ? 0 : (unsigned int)j->merklebranch_count;
 	job.ref = datum_sv2_job_id_pack(j->global_index, cbselect, flags);
+	job.diff = m->last_sent_diff;
 	if (datum_sv2_channel_new_job(ch->proto, &job, &job_id, merkle_root) < 0) {
 		DLOG_ERROR("SV2 channel %08x of client %s: the channel layer refused job %u/%u", ch->channel_id, c->rem_host, j->global_index, cbselect);
 		return -1;
@@ -750,7 +751,11 @@ static int sv2_handle_share(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, uin
 	if (!job || ch->job_tsms_sent[g_job_index] != job->tsms) {
 		return sv2_reject_share(c, ch, seq, m->last_sent_diff, SV2_ERROR_INVALID_JOB_ID);
 	}
-	job_diff = quickdiff ? m->quickdiff_value : m->stratum_job_diffs[g_job_index];
+	// The difficulty the job was sent at, which its coinbase's difficulty
+	// byte and its target were set from.  The index's current one can be
+	// higher: quick diff and vardiff send an index again at another
+	// difficulty, and the SRI build keeps validating the earlier sending.
+	job_diff = r.diff;
 	cb = empty_work ? &job->subsidy_only_coinbase : &job->coinbase[coinbase_index];
 	if (cb->coinb1_len < 2) return sv2_reject_share(c, ch, seq, job_diff, SV2_ERROR_INVALID_JOB_ID);
 	

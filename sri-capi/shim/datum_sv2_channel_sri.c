@@ -67,10 +67,12 @@ struct T_DATUM_SV2_CHANNEL_PROTO {
 	unsigned char extranonce_prefix_len;
 	uint16_t extranonce_size;
 	
-	// the crate's job ids to the gateway's references
+	// the crate's job ids to the gateway's references, and the difficulty
+	// each job was sent at
 	struct {
 		uint32_t job_id;
 		uint32_t ref;
+		uint64_t diff;
 	} refs[SV2_SRI_JOB_REFS];
 	
 	struct T_DATUM_SV2_CHANNEL_PROTO *next_free;
@@ -259,6 +261,7 @@ int datum_sv2_channel_new_job(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_SV2_C
 	}
 	ch->refs[*job_id % SV2_SRI_JOB_REFS].job_id = *job_id;
 	ch->refs[*job_id % SV2_SRI_JOB_REFS].ref = job->ref;
+	ch->refs[*job_id % SV2_SRI_JOB_REFS].diff = job->diff;
 	return 0;
 }
 
@@ -303,6 +306,7 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 	if (s->job_id && ch->refs[slot].job_id == s->job_id) {
 		r->known_job = true;
 		r->ref = ch->refs[slot].ref;
+		r->diff = ch->refs[slot].diff;
 		memcpy(r->extranonce, ch->extranonce_prefix, ch->extranonce_prefix_len);
 		if (ch->extended && s->extranonce_len == ch->extranonce_size && ch->extranonce_prefix_len + s->extranonce_len <= sizeof(r->extranonce)) {
 			memcpy(r->extranonce + ch->extranonce_prefix_len, s->extranonce, s->extranonce_len);

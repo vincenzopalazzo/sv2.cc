@@ -13,7 +13,8 @@ New, dropped into `src/`:
   `datum/`; `doc/SRI_BACKEND.md` describes the seam).
 - `datum_sv2_tests.c`: `--test` coverage for job id packing, session ids
   and the max_target to difficulty conversion (in the patch), and the
-  channel layer's own tests: which job ids a channel takes.
+  channel layer's own tests: which job ids a channel takes and the
+  difficulty a share comes back with.
 - `sv2_codec.[ch]`, `sv2_frame.[ch]`, `sv2_msg_common.[ch]`,
   `sv2_msg_mining.[ch]`, `sv2_noise.[ch]`, `sv2_crypto.h`,
   `sv2_crypto_sodium.c`: the protocol core (from `src/`).
