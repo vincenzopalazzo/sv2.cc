@@ -94,6 +94,35 @@ static double target_to_diff(const unsigned char target[32]) {
 	return 26959535291011309493156476344723991336010898738574164086137773096960.0 / t;
 }
 
+// Bitcoin's CompactSize at *p, moving *p past it; false if it runs out
+static bool read_compact_size(const unsigned char *b, size_t len, size_t *p, uint64_t *v) {
+	size_t n, k;
+	if (*p >= len) return false;
+	n = b[*p] < 0xfd ? 0 : (size_t)1 << (b[*p] - 0xfc);
+	if (len - *p - 1 < n) return false;
+	*v = n ? 0 : b[*p];
+	for (k = 0; k < n; k++) *v |= (uint64_t)b[*p + 1 + k] << (8 * k);
+	*p += 1 + n;
+	return true;
+}
+
+// Whether the coinbase is laid out the way SV2 describes it and ESP-Miner
+// decodes it for the payouts it shows: the extranonce ends the scriptSig,
+// so the suffix is the input's nSequence, the outputs and nLockTime.
+static bool extranonce_ends_scriptsig(const T_MINER_JOB *j, size_t extranonce_len) {
+	size_t p = 4 + 1 + 36; // version, input count, outpoint
+	uint64_t n, l;
+	if (j->prefix_len <= p || p + 1 + j->prefix[p] != j->prefix_len + extranonce_len) return false;
+	p = 4; // the input's nSequence
+	if (!read_compact_size(j->suffix, j->suffix_len, &p, &n)) return false;
+	while (n--) {
+		p += 8;
+		if (!read_compact_size(j->suffix, j->suffix_len, &p, &l) || l > j->suffix_len - p) return false;
+		p += (size_t)l;
+	}
+	return p + 4 == j->suffix_len;
+}
+
 #define ENC_BUF(c) ((c)->tx + sizeof((c)->tx) / 2)
 #define ENC_CAP(c) ((uint32_t)(sizeof((c)->tx) / 2))
 
@@ -157,7 +186,8 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 				slot->active = m->has_prev_hash;
 				if (j.min_ntime > m->min_ntime) m->min_ntime = j.min_ntime;
 			}
-			sv2_tool_log("NewExtendedMiningJob id=%u future=%d prefix=%u suffix=%u path=%u", j.job_id, !j.has_min_ntime, slot->prefix_len, slot->suffix_len, slot->merkle_path_count);
+			sv2_tool_log("NewExtendedMiningJob id=%u future=%d prefix=%u suffix=%u path=%u, extranonce %s", j.job_id, !j.has_min_ntime, slot->prefix_len, slot->suffix_len, slot->merkle_path_count,
+				extranonce_ends_scriptsig(slot, (size_t)m->extranonce_prefix_len + m->extranonce_size) ? "ends the scriptSig" : "not at the end of the scriptSig");
 			return SV2_OK;
 		}
 		case SV2_MSG_NEW_MINING_JOB: {
@@ -655,7 +685,9 @@ static void usage(void) {
 		"               last one, check a share on it is refused, open a replacement\n"
 		"  --hold-answers MS  with --channels, send the opens with a receive buffer too\n"
 		"               small for the answers and read nothing for MS ms, so the\n"
-		"               pool's write buffer fills however the opens arrive\n");
+		"               pool's write buffer fills however the opens arrive\n"
+		"  --vendor     the vendor in SetupConnection (default sv2.cc); bitaxe gets\n"
+		"               what a gateway gives a Bitaxe\n");
 }
 
 int main(int argc, char **argv) {
@@ -675,11 +707,13 @@ int main(int argc, char **argv) {
 		{ "mixed", no_argument, NULL, 'M' },
 		{ "churn", no_argument, NULL, 'C' },
 		{ "hold-answers", required_argument, NULL, 'A' },
+		{ "vendor", required_argument, NULL, 'V' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0, 0, 0, 0 }
 	};
 	const char *host = "127.0.0.1";
 	const char *user = "bc1qexample.sim";
+	const char *vendor = "sv2.cc";
 	char **users;
 	uint16_t port = 34254;
 	uint32_t want_shares = 1;
@@ -691,7 +725,7 @@ int main(int argc, char **argv) {
 	int ch, r, i;
 	
 	nminers = 1;
-	while ((ch = getopt_long(argc, argv, "H:p:a:x:u:s:j:t:Sn:MChA:", opts, NULL)) != -1) {
+	while ((ch = getopt_long(argc, argv, "H:p:a:x:u:s:j:t:Sn:MChA:V:", opts, NULL)) != -1) {
 		switch (ch) {
 			case 'H': host = optarg; break;
 			case 'p': port = (uint16_t)atoi(optarg); break;
@@ -722,6 +756,7 @@ int main(int argc, char **argv) {
 			case 'M': mixed = true; break;
 			case 'C': churn = true; break;
 			case 'A': hold_ms = atoi(optarg); break;
+			case 'V': vendor = optarg; break;
 			default: usage(); return 2;
 		}
 	}
@@ -788,7 +823,7 @@ int main(int argc, char **argv) {
 		s.flags = SV2_SETUP_FLAG_REQUIRES_VERSION_ROLLING;
 		s.endpoint_host = sv2_str(host);
 		s.endpoint_port = port;
-		s.vendor = sv2_str("sv2.cc");
+		s.vendor = sv2_str(vendor);
 		s.hardware_version = sv2_str("sim");
 		s.firmware = sv2_str("sv2_miner_sim 0.1");
 		s.device_id = sv2_str("");
