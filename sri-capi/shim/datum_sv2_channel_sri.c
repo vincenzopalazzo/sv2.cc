@@ -48,6 +48,7 @@
 #include "datum_logger.h"
 #include "datum_sv2.h"
 #include "datum_sv2_channel.h"
+#include "datum_utils.h"
 
 #include "sv2_msg_mining.h"
 
@@ -299,6 +300,7 @@ int datum_sv2_channel_activate_job(T_DATUM_SV2_CHANNEL_PROTO *ch, uint32_t job_i
 }
 
 void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_SV2_CHANNEL_SHARE *s, T_DATUM_SV2_CHANNEL_SHARE_RESULT *r) {
+	unsigned char job_target[32];
 	int status;
 	unsigned int slot = s->job_id % SV2_SRI_JOB_REFS;
 	
@@ -348,8 +350,27 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 	}
 	
 	if (status == SV2_SRI_SHARE_VALID || status == SV2_SRI_SHARE_BLOCK) {
-		r->accepted = true;
+		// the gateway needs the job's reference to credit or submit a share;
+		// the ring always names the crate's live jobs, so this is defensive
+		if (!r->known_job) {
+			strncpy(r->error_code, SV2_ERROR_INVALID_JOB_ID, DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1);
+			r->error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1] = 0;
+			return;
+		}
 		r->block = status == SV2_SRI_SHARE_BLOCK;
+		// The crate checks the network target before the job's, so on a
+		// test network's easy target a block need not meet the job's.  The
+		// block goes to the node either way; the share is credited only if it
+		// meets its job's target, as in the default layer.
+		if (r->block) {
+			get_target_from_diff(job_target, r->diff);
+			if (compare_hashes(r->hash, job_target) > 0) {
+				strncpy(r->error_code, SV2_ERROR_DIFFICULTY_TOO_LOW, DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1);
+				r->error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1] = 0;
+				return;
+			}
+		}
+		r->accepted = true;
 		return;
 	}
 	datum_sv2_channel_error(r->error_code, status, "invalid-share");
