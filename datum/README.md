@@ -158,10 +158,12 @@ threads, and all of a connection's channels live on its thread.
   channels in one burst to go through both, with the simulator's receive
   buffer too small for the answers and a pause before it reads them, so
   the write buffer fills however the kernel splits the burst into reads.
-- `CloseChannel` closes that channel only. A connection that never opens
-  a channel is dropped after `idle_timeout_no_subscribe`, as before; one
-  whose channels have all closed is dropped after `idle_timeout_no_shares`
-  from the last close, like a subscribed V1 miner that sends nothing.
+- `CloseChannel` closes that channel only. A connection that does not
+  finish `SetupConnection` is dropped after `idle_timeout_no_subscribe`;
+  one that has but holds no channel (a proxy waiting for its first miner,
+  or whose miners have left) is dropped after `idle_timeout_no_shares`
+  from its connect or last close, like a subscribed V1 miner that sends
+  nothing.
 - On a new block the template thread holds the full job until every
   thread, V1's and SV2's, has sent the empty one, so no SV2 channel is
   left on the old tip while the full job waits for the coinbaser.
