@@ -271,6 +271,10 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 	}
 	r->known_job = true;
 	r->ref = s->job_id;
+	// the difficulty the share is hashed at below: the index's current one,
+	// so a share on an earlier sending of the index at another difficulty
+	// fails the hash, as in V1
+	r->diff = quickdiff ? m->quickdiff_value : m->stratum_job_diffs[gidx];
 	
 	if ((s->version & ~SV2_VERSION_ROLLING_MASK) != (job->version_uint & ~SV2_VERSION_ROLLING_MASK)) {
 		datum_sv2_channel_error(r->error_code, "invalid-version");
@@ -392,8 +396,9 @@ static void sv2_test_share(T_DATUM_SV2_CHANNEL_PROTO *ch, uint32_t job_id, uint3
 
 // A job id names one variant of a job index (a coinbase, or the empty
 // one, with or without quick diff): a channel takes shares only on the
-// variants it was sent, until the index is recycled.  None of these
-// shares meets a target, so each stops at the hash.
+// variants it was sent, until the index is recycled, and a share comes
+// back with the difficulty its job was sent at.  None of these shares
+// meets a target, so each stops at the hash.
 void datum_sv2_channel_tests(void) {
 	static T_DATUM_STRATUM_JOB job;
 	static T_DATUM_MINER_DATA m;
@@ -432,10 +437,12 @@ void datum_sv2_channel_tests(void) {
 	
 	memset(&sj, 0, sizeof(sj));
 	sj.ref = datum_sv2_job_id_pack(gidx, 0, 0);
+	sj.diff = 1000;
 	datum_test(datum_sv2_channel_new_job(ch, &sj, &job_id, NULL) == 0 && job_id == sj.ref);
+	m.stratum_job_diffs[gidx] = 1000;
 	
 	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 0, 0), job.version_uint, &r);
-	datum_test(r.known_job && r.ref == datum_sv2_job_id_pack(gidx, 0, 0) && !r.accepted);
+	datum_test(r.known_job && r.ref == datum_sv2_job_id_pack(gidx, 0, 0) && r.diff == 1000 && !r.accepted);
 	
 	// another coinbase, the quick diff tail or the empty coinbase of the
 	// same index were never sent
@@ -446,19 +453,23 @@ void datum_sv2_channel_tests(void) {
 	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 255, DATUM_SV2_JOB_FLAG_EMPTY), job.version_uint, &r);
 	datum_test(!r.known_job);
 	
-	// the quick diff variant once sent; the first sending still stands
+	// the quick diff variant once sent, at its own difficulty; the first
+	// sending still stands
 	sj.ref = datum_sv2_job_id_pack(gidx, 0, DATUM_SV2_JOB_FLAG_QUICKDIFF);
+	sj.diff = 2048;
 	datum_test(datum_sv2_channel_new_job(ch, &sj, &job_id, NULL) == 0);
+	m.quickdiff_value = 2048;
 	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 0, DATUM_SV2_JOB_FLAG_QUICKDIFF), job.version_uint, &r);
-	datum_test(r.known_job);
+	datum_test(r.known_job && r.diff == 2048);
 	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 0, 0), job.version_uint, &r);
-	datum_test(r.known_job);
+	datum_test(r.known_job && r.diff == 1000);
 	
 	// a recycled index forgets every variant sent for the old job
 	job.tsms = 2000;
 	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 0, 0), job.version_uint, &r);
 	datum_test(!r.known_job);
 	sj.ref = datum_sv2_job_id_pack(gidx, 1, 0);
+	sj.diff = 1000;
 	datum_test(datum_sv2_channel_new_job(ch, &sj, &job_id, NULL) == 0);
 	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 1, 0), job.version_uint, &r);
 	datum_test(r.known_job);

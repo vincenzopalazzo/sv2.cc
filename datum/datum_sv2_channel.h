@@ -110,6 +110,7 @@ typedef struct {
 	const unsigned char *merkle_path;     // merkle_path_count * 32 bytes
 	unsigned int merkle_path_count;
 	uint32_t ref;                         // the gateway's reference for the job, handed back with its shares
+	uint64_t diff;                        // the difficulty of the job's target and difficulty byte, handed back too
 } T_DATUM_SV2_CHANNEL_JOB;
 
 // Register a job: *job_id is the id the miner is told, and merkle_root (32
@@ -133,8 +134,10 @@ typedef struct {
 typedef struct {
 	bool accepted;                              // the share passes the layer's checks
 	char error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX]; // otherwise, the SubmitShares.Error code
-	bool known_job;                             // ref is valid: the share names a job the channel had
+	bool known_job;                             // ref and diff are valid: the share names a job the channel had
 	uint32_t ref;                               // that job's ref
+	uint64_t diff;                              // and the difficulty it was sent at: a job index sent again
+	                                            // at another difficulty keeps its own shares' credit
 	bool block;                                 // the hash meets the network target
 	bool close;                                 // the channel can take no more shares and should be closed
 	unsigned char hash[32];                     // the share hash, when accepted or block

@@ -208,11 +208,15 @@ gateway opens it (the layer picks the extranonce prefix; the gateway's
 starting difficulty goes in as the first target), tells it every target
 change (`datum_sv2_channel_set_target()`, next to the `SetTarget` it
 sends), hands it every job as the bytes of the `NewExtendedMiningJob` it
-sends (`T_DATUM_SV2_CHANNEL_JOB`, with the gateway's packed job reference), has
-it activate a future job with the chain tip (next to `SetNewPrevHash`),
-and asks it about every share. The answer to a share is accepted or an
-error code, the job's reference, the share hash, the full 12 byte
-extranonce and whether the hash meets the network target. What follows is
+sends (`T_DATUM_SV2_CHANNEL_JOB`, with the gateway's packed job reference and
+the difficulty it was sent at), has it activate a future job with the
+chain tip (next to `SetNewPrevHash`), and asks it about every share. The
+answer to a share is accepted or an error code, the job's reference and
+difficulty, the share hash, the full 12 byte extranonce and whether the
+hash meets the network target. The gateway credits and submits a share at
+its job's difficulty: quick diff and vardiff send a job index again at
+another difficulty, and the difficulty byte in the pool submission has to
+be the one the miner hashed. What follows is
 DATUM's in both builds: the coinbase and header the pool submission is
 made from (the merkle root is computed only for a block, since the
 submission needs the fields and the layer has checked the hash), the
@@ -255,7 +259,9 @@ The SRI build's (`sri-capi/shim/datum_sv2_channel_sri.c`):
 - **Shares.** `validate_share` hashes the share and applies the crate's
   rules. The gateway does not hash it again: `datum_protocol_pow_submit()`
   needs `ntime`, `nonce`, `version` and the difficulty byte, which the
-  gateway has, and the merkle root only for a block.
+  gateway has, and the merkle root only for a block. The ring hands back
+  the difficulty each job was sent at, since the crate keeps validating
+  an earlier sending of a job index.
 - **Accounting.** `share_batch_size` 1, as the gateway answers every share;
   `expected_shares_per_minute` is the vardiff target, which sizes the
   crate's set of accepted hashes per `prev_hash`. When that set is full
