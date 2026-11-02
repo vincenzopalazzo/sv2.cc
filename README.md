@@ -10,8 +10,9 @@ pool.
 `doc/BRAINSTORM.md` has the reasoning, the DATUM job-model mapping and the
 phasing. Phase 1 is the protocol core; phase 2, in `datum/`, is the server
 inside the gateway. `doc/RUNNING.md` is the operator's walkthrough, from a
-Bitcoin Core node to miners on the gateway, and `doc/BITAXE.md` walks
-through pointing a Bitaxe at it over SV2.
+Bitcoin Core node to miners on the gateway, `doc/BITAXE.md` walks
+through pointing a Bitaxe at it over SV2, and `doc/HOSTED_ENDPOINT.md` sets
+up a public SV2 endpoint for many miners, as a pool hosts DATUM Gateways.
 
 ## What is here
 

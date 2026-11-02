@@ -95,7 +95,9 @@ miners should turn it on. On a Bitaxe: protocol SV2, URL the
 gateway's address, port 23335, channel type extended, authority key as
 printed by the gateway. `doc/BITAXE.md` at the repository root has the
 step-by-step guide, the API equivalent and the troubleshooting table;
-`doc/RUNNING.md` has the whole operator path from the node to the miners.
+`doc/RUNNING.md` has the whole operator path from the node to the miners;
+`doc/HOSTED_ENDPOINT.md` sets up a public endpoint for many miners, as OCEAN
+hosts DATUM Gateways for its Stratum V1 endpoints.
 
 ## Several channels per connection
 
