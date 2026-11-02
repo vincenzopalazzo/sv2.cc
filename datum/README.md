@@ -92,6 +92,9 @@ step-by-step guide, the API equivalent and the troubleshooting table;
 
 ### Keeping the authority key off the gateway
 
+`doc/HOSTED_ENDPOINT.md` puts this together for a public endpoint serving
+many miners, as OCEAN hosts DATUM Gateways for its Stratum V1 endpoints.
+
 The authority key is what miners trust: whoever holds its secret can pose
 as the gateway to every miner that pins its public key. sv2-spec#234
 (section 4.8) asks that it stay off the internet-facing server, which
