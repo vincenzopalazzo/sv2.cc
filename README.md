@@ -25,7 +25,7 @@ through pointing a Bitaxe at it over SV2.
 | `src/sv2_crypto.h` | Symmetric crypto interface; `sv2_crypto_sodium.c` is the libsodium backend |
 | `src/sv2_tests.c` | Unit tests |
 | `tools/sv2_pool_sim.c` | Minimal pool-side role: handshake, channels, synthetic jobs, share validation |
-| `tools/sv2_miner_sim.c` | Minimal mining device: handshake with a pinned authority key, CPU mines real shares |
+| `tools/sv2_miner_sim.c` | Minimal mining device: handshake with one pinned authority key or several trusted ones, CPU mines real shares |
 | `tools/sv2_cert.c` | Issues a server certificate where the authority key is kept, so the server never holds the authority secret (sv2-spec#234 section 4.8) |
 | `interop/` | Rust harness on the SRI reference crates, run against both simulators and the gateway |
 | `datum/` | The DATUM Gateway integration: `datum_sv2.c` plus the patch DATUM needs, see `datum/README.md` |

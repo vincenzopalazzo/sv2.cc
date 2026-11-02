@@ -409,6 +409,7 @@ void sv2_noise_clear(T_SV2_NOISE *n) {
 	sv2_crypto_memzero(n, sizeof(*n));
 	n->secp = secp;
 	n->state = SV2_NOISE_STATE_DEAD;
+	n->cert.authority_index = -1;
 }
 
 int sv2_noise_init_responder(T_SV2_NOISE *n, secp256k1_context *secp, const T_SV2_NOISE_RESPONDER_KEYS *keys) {
@@ -431,6 +432,7 @@ int sv2_noise_init_initiator(T_SV2_NOISE *n, secp256k1_context *secp, const unsi
 	memset(n, 0, sizeof(*n));
 	n->secp = secp;
 	n->is_initiator = true;
+	n->cert.authority_index = -1;
 	if (authority_pk) {
 		n->has_authority_pk = true;
 		memcpy(n->authority_pk, authority_pk, 32);
@@ -441,6 +443,24 @@ int sv2_noise_init_initiator(T_SV2_NOISE *n, secp256k1_context *secp, const unsi
 		return r;
 	}
 	n->state = SV2_NOISE_STATE_INIT;
+	return SV2_OK;
+}
+
+int sv2_noise_init_initiator_keys(T_SV2_NOISE *n, secp256k1_context *secp, const unsigned char *authority_pks, size_t count) {
+	int r;
+	
+	if (count > SV2_NOISE_MAX_AUTHORITY_KEYS || (count && !authority_pks)) {
+		memset(n, 0, sizeof(*n));
+		n->state = SV2_NOISE_STATE_DEAD;
+		return SV2_ERR_INVALID;
+	}
+	r = sv2_noise_init_initiator(n, secp, NULL);
+	if (r != SV2_OK) return r;
+	if (count) {
+		n->has_authority_pk = true;
+		n->authority_pks = authority_pks;
+		n->authority_pk_count = count;
+	}
 	return SV2_OK;
 }
 
@@ -553,11 +573,13 @@ static bool verify_certificate(T_SV2_NOISE *n, const unsigned char cert[SV2_NOIS
 	secp256k1_pubkey rs_pub;
 	secp256k1_xonly_pubkey rs_xonly;
 	uint32_t lo, hi;
+	size_t i;
 	
 	n->cert.version = sv2_get_u16(cert);
 	n->cert.valid_from = sv2_get_u32(cert + 2);
 	n->cert.not_valid_after = sv2_get_u32(cert + 6);
 	n->cert.authenticated = false;
+	n->cert.authority_index = -1;
 	
 	if (!secp256k1_ellswift_decode(n->secp, &rs_pub, rs_ellswift)) return false;
 	if (!secp256k1_xonly_pubkey_from_pubkey(n->secp, &rs_xonly, NULL, &rs_pub)) return false;
@@ -569,7 +591,16 @@ static bool verify_certificate(T_SV2_NOISE *n, const unsigned char cert[SV2_NOIS
 	lo = (n->cert.valid_from > SV2_NOISE_CERT_TIME_LEEWAY) ? n->cert.valid_from - SV2_NOISE_CERT_TIME_LEEWAY : 0;
 	hi = (n->cert.not_valid_after > UINT32_MAX - SV2_NOISE_CERT_TIME_LEEWAY) ? UINT32_MAX : n->cert.not_valid_after + SV2_NOISE_CERT_TIME_LEEWAY;
 	if (now < lo || now > hi) return false;
-	if (sv2_noise_cert_verify(n->secp, n->authority_pk, n->cert.responder_static_xonly, cert) != SV2_OK) return false;
+	if (n->authority_pk_count) {
+		for (i = 0; i < n->authority_pk_count; i++) {
+			if (sv2_noise_cert_verify(n->secp, n->authority_pks + 32 * i, n->cert.responder_static_xonly, cert) == SV2_OK) break;
+		}
+		if (i == n->authority_pk_count) return false;
+		n->cert.authority_index = (int)i;
+	} else {
+		if (sv2_noise_cert_verify(n->secp, n->authority_pk, n->cert.responder_static_xonly, cert) != SV2_OK) return false;
+		n->cert.authority_index = 0;
+	}
 	
 	n->cert.authenticated = true;
 	return true;

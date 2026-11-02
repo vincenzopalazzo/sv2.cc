@@ -10,7 +10,8 @@
 # taken within a minute, with no restart: a bad one is refused and the old
 # certificate stays, a good one (here from another authority, so the switch
 # shows) serves the next handshakes, and a miner connected before keeps its
-# session and gets the next tip. The gateway refuses to start on a
+# session and gets the next tip. A miner that trusts both authority keys,
+# as clients do while the authority key changes, gets in before and after. The gateway refuses to start on a
 # certificate over another key and on a file that is not a bundle, and
 # warns when an authority key file is still next to it.
 #
@@ -120,6 +121,10 @@ install_bundle "$W/gw/swapped.bundle"
 log_wait "$W/good.log" "Refusing the new Stratum V2 certificate bundle in $W/gw/server.bundle: the certificate is not the authority's signature" 130
 "$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.still --jobs 1 > "$W/still.log" 2>&1 || { tail -5 "$W/still.log"; fail "the gateway stopped serving its certificate after refusing a bad bundle"; }
 
+# a miner trusting the old and the new authority key gets in on the old one
+"$MINER" --port $V2 --authority "$AUTH" --authority "$OTHER" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.both --jobs 1 > "$W/both-before.log" 2>&1 || { tail -5 "$W/both-before.log"; fail "a miner trusting both keys was refused before the change"; }
+grep -q "authenticated by authority key 1 of 2" "$W/both-before.log" || fail "the miner trusting both keys did not name the old one"
+
 # a good one from another authority takes over without a restart
 install_bundle "$W/offline/other.bundle"
 log_wait "$W/good.log" "Stratum V2 certificate renewed from $W/gw/server.bundle" 130
@@ -129,6 +134,8 @@ kill -0 $DATUM_PID 2>/dev/null || fail "the gateway exited during the renewal"
 if "$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.old --jobs 1 > "$W/old.log" 2>&1; then
 	fail "the old certificate is still served after the renewal"
 fi
+"$MINER" --port $V2 --authority "$AUTH" --authority "$OTHER" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.both --jobs 1 > "$W/both-after.log" 2>&1 || { tail -5 "$W/both-after.log"; fail "a miner trusting both keys was refused after the change"; }
+grep -q "authenticated by authority key 2 of 2" "$W/both-after.log" || fail "the miner trusting both keys did not name the new one"
 
 # the connection from before the renewal gets the next tip
 kill -0 $STAYS_PID 2>/dev/null || { tail -5 "$W/stays.log"; fail "the miner connected before the renewal lost its connection"; }

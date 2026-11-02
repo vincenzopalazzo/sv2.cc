@@ -263,6 +263,15 @@ int sv2_noise_init_initiator(T_SV2_NOISE *n, secp256k1_context *secp, const unsi
 	return n->sri ? SV2_OK : SV2_ERR_INVALID;
 }
 
+int sv2_noise_init_initiator_keys(T_SV2_NOISE *n, secp256k1_context *secp, const unsigned char *authority_pks, size_t count) {
+	if (count > 1) {
+		memset(n, 0, sizeof(*n));
+		n->state = SV2_NOISE_STATE_DEAD;
+		return SV2_ERR_UNSUPPORTED;
+	}
+	return sv2_noise_init_initiator(n, secp, count ? authority_pks : NULL);
+}
+
 int sv2_noise_initiator_act1(T_SV2_NOISE *n, unsigned char out[SV2_NOISE_ACT1_SIZE]) {
 	int r;
 	if (!n->is_initiator || n->state != SV2_NOISE_STATE_INIT) return SV2_ERR_STATE;
@@ -296,6 +305,7 @@ int sv2_noise_initiator_act2(T_SV2_NOISE *n, const unsigned char in[SV2_NOISE_AC
 		return r;
 	}
 	n->cert.authenticated = sv2_sri_noise_is_authenticated(n->sri);
+	n->cert.authority_index = n->cert.authenticated ? 0 : -1;
 	n->state = SV2_NOISE_STATE_TRANSPORT;
 	return SV2_OK;
 }

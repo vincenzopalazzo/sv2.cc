@@ -56,6 +56,7 @@
 
 #define SV2_NOISE_CERTIFICATE_VERSION 0
 #define SV2_NOISE_CERT_TIME_LEEWAY 10
+#define SV2_NOISE_MAX_AUTHORITY_KEYS 8
 
 #define SV2_NOISE_ENC_HEADER_SIZE (SV2_FRAME_HEADER_SIZE + SV2_AEAD_MAC_SIZE)
 #define SV2_NOISE_MAX_CHUNK 65535
@@ -70,13 +71,15 @@ typedef struct {
 } T_SV2_NOISE_RESPONDER_KEYS;
 
 // noise_sv2's initiator verifies the certificate but does not hand its
-// fields out, so only `authenticated` is filled in.
+// fields out, so only `authenticated` (and authority_index, 0 when it is)
+// is filled in.
 typedef struct {
 	uint16_t version;
 	uint32_t valid_from;
 	uint32_t not_valid_after;
 	unsigned char responder_static_xonly[32];
 	bool authenticated;
+	int authority_index;
 } T_SV2_NOISE_CERT_INFO;
 
 #define SV2_NOISE_STATE_INIT 0
@@ -105,6 +108,9 @@ int sv2_noise_authority_pk_from_base58(const char *in, unsigned char pk[32]);
 
 int sv2_noise_init_responder(T_SV2_NOISE *n, secp256k1_context *secp, const T_SV2_NOISE_RESPONDER_KEYS *keys);
 int sv2_noise_init_initiator(T_SV2_NOISE *n, secp256k1_context *secp, const unsigned char *authority_pk);
+// noise_sv2's initiator pins one authority key: a list of more than one is
+// SV2_ERR_UNSUPPORTED until stratum#2437.
+int sv2_noise_init_initiator_keys(T_SV2_NOISE *n, secp256k1_context *secp, const unsigned char *authority_pks, size_t count);
 int sv2_noise_initiator_act1(T_SV2_NOISE *n, unsigned char out[SV2_NOISE_ACT1_SIZE]);
 int sv2_noise_responder_act2(T_SV2_NOISE *n, const unsigned char in[SV2_NOISE_ACT1_SIZE], unsigned char out[SV2_NOISE_ACT2_SIZE], uint32_t now);
 int sv2_noise_initiator_act2(T_SV2_NOISE *n, const unsigned char in[SV2_NOISE_ACT2_SIZE], uint32_t now);

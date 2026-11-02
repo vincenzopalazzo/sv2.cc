@@ -745,7 +745,8 @@ static void usage(void) {
 		"usage: sv2_miner_sim [--host H] [--port P] [--authority B58] [--user U] [--shares N] [--standard]\n"
 		"  --host       pool host (default 127.0.0.1)\n"
 		"  --port       pool port (default 34254)\n"
-		"  --authority  pool authority public key, base58 (default: unauthenticated)\n"
+		"  --authority  pool authority public key, base58 (default: unauthenticated); give it\n"
+		"               again to trust several, as while the authority key changes\n"
 		"  --authority-hex  the same key as 64 hex characters\n"
 		"  --user       user identity (default bc1qexample.sim); with several channels\n"
 		"               each gets it with .<n> appended\n"
@@ -801,8 +802,8 @@ int main(int argc, char **argv) {
 	uint32_t want_shares = 1;
 	uint32_t want_jobs = 0;
 	bool standard = false, mixed = false, churn = false, churned = false;
-	unsigned char authority_pk[32];
-	bool have_authority = false;
+	unsigned char authority_pks[SV2_NOISE_MAX_AUTHORITY_KEYS][32];
+	size_t n_authority = 0;
 	secp256k1_context *secp;
 	int ch, r, i;
 	
@@ -812,21 +813,23 @@ int main(int argc, char **argv) {
 			case 'H': host = optarg; break;
 			case 'p': port = (uint16_t)atoi(optarg); break;
 			case 'a':
-				if (sv2_noise_authority_pk_from_base58(optarg, authority_pk) != SV2_OK) {
+				if (n_authority == SV2_NOISE_MAX_AUTHORITY_KEYS) { sv2_tool_log("too many authority keys"); return 2; }
+				if (sv2_noise_authority_pk_from_base58(optarg, authority_pks[n_authority]) != SV2_OK) {
 					sv2_tool_log("bad authority key");
 					return 2;
 				}
-				have_authority = true;
+				n_authority++;
 				break;
 			case 'x': {
 				size_t k;
+				if (n_authority == SV2_NOISE_MAX_AUTHORITY_KEYS) { sv2_tool_log("too many authority keys"); return 2; }
 				if (strlen(optarg) != 64) { sv2_tool_log("bad authority hex"); return 2; }
 				for (k = 0; k < 32; k++) {
 					unsigned int v;
 					if (sscanf(optarg + k * 2, "%2x", &v) != 1) { sv2_tool_log("bad authority hex"); return 2; }
-					authority_pk[k] = (unsigned char)v;
+					authority_pks[n_authority][k] = (unsigned char)v;
 				}
-				have_authority = true;
+				n_authority++;
 				break;
 			}
 			case 'u': user = optarg; break;
@@ -891,13 +894,17 @@ int main(int argc, char **argv) {
 		sv2_tool_log("connect to %s:%u failed", host, (unsigned)port);
 		return 1;
 	}
-	if (sv2_noise_init_initiator(&conn.noise, secp, have_authority ? authority_pk : NULL) != SV2_OK) return 1;
+	if (sv2_noise_init_initiator_keys(&conn.noise, secp, authority_pks[0], n_authority) != SV2_OK) return 1;
 	r = sv2_tool_handshake_initiator(&conn, sv2_tool_now());
 	if (r != SV2_OK) {
 		sv2_tool_log("handshake failed: %d%s", r, r == SV2_ERR_CERT ? " (certificate rejected)" : "");
 		return 1;
 	}
-	sv2_tool_log("handshake complete, responder %s", conn.noise.cert.authenticated ? "authenticated" : "NOT authenticated");
+	if (conn.noise.cert.authenticated && n_authority > 1) {
+		sv2_tool_log("handshake complete, responder authenticated by authority key %d of %zu", conn.noise.cert.authority_index + 1, n_authority);
+	} else {
+		sv2_tool_log("handshake complete, responder %s", conn.noise.cert.authenticated ? "authenticated" : "NOT authenticated");
+	}
 	
 	{
 		T_SV2_MSG_SETUP_CONNECTION s;

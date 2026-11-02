@@ -789,6 +789,76 @@ static void test_noise_preissued(void) {
 	secp256k1_context_destroy(secp);
 }
 
+// Handshake with an initiator that trusts a list of authority keys
+static int run_handshake_keys(secp256k1_context *secp, const T_SV2_NOISE_RESPONDER_KEYS *keys, const unsigned char *pks, size_t count, uint32_t now, T_SV2_NOISE *ni, T_SV2_NOISE *nr) {
+	unsigned char act1[SV2_NOISE_ACT1_SIZE];
+	unsigned char act2[SV2_NOISE_ACT2_SIZE];
+	int r;
+	
+	r = sv2_noise_init_initiator_keys(ni, secp, pks, count);
+	if (r != SV2_OK) return r;
+	CHECK_EQ_INT(sv2_noise_init_responder(nr, secp, keys), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_initiator_act1(ni, act1), SV2_OK);
+	r = sv2_noise_responder_act2(nr, act1, act2, now);
+	if (r != SV2_OK) return r;
+	return sv2_noise_initiator_act2(ni, act2, now);
+}
+
+// A client that trusts the old and the new authority key while the
+// authority key changes (sv2-spec#234, section 4.8.2)
+static void test_noise_authority_keys(void) {
+	secp256k1_context *secp = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+	T_SV2_NOISE_RESPONDER_KEYS old_keys, new_keys;
+	T_SV2_NOISE ni, nr;
+	unsigned char trusted[3][32], new_sk[32], static_sk[32], static_xonly[32];
+	unsigned char cert[SV2_NOISE_CERT_SIZE];
+	uint32_t now = 1800000000;
+	
+	// the gateway's current authority, a new one, and one nobody uses
+	CHECK_EQ_INT(sv2_noise_responder_keys_init(&old_keys, secp, NULL, 3600, now), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_keygen(secp, new_sk, trusted[1]), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_keygen(secp, static_sk, trusted[2]), SV2_OK);
+	memcpy(trusted[0], old_keys.authority_pk, 32);
+	
+	// the gateway after the change: a certificate from the new authority
+	CHECK_EQ_INT(sv2_noise_keygen(secp, static_sk, static_xonly), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_cert_issue(secp, new_sk, static_xonly, now - 60, now + 3600, cert), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_responder_keys_load(&new_keys, secp, trusted[1], static_sk, cert, now), SV2_OK);
+	
+	// trusting both, the client accepts the gateway before and after
+	CHECK_EQ_INT(run_handshake_keys(secp, &old_keys, trusted[0], 2, now, &ni, &nr), SV2_OK);
+	CHECK(ni.cert.authenticated);
+	CHECK_EQ_INT(ni.cert.authority_index, 0);
+	CHECK_EQ_INT(run_handshake_keys(secp, &new_keys, trusted[0], 2, now, &ni, &nr), SV2_OK);
+	CHECK(ni.cert.authenticated);
+	CHECK_EQ_INT(ni.cert.authority_index, 1);
+	CHECK(sv2_noise_is_transport(&ni));
+	// the order of the list does not matter, nor a key that signs nothing
+	CHECK_EQ_INT(run_handshake_keys(secp, &new_keys, trusted[1], 2, now, &ni, &nr), SV2_OK);
+	CHECK_EQ_INT(ni.cert.authority_index, 0);
+	
+	// trusting only the old key, the new certificate is refused
+	CHECK_EQ_INT(run_handshake_keys(secp, &new_keys, trusted[0], 1, now, &ni, &nr), SV2_ERR_CERT);
+	CHECK(!ni.cert.authenticated);
+	CHECK_EQ_INT(ni.cert.authority_index, -1);
+	CHECK_EQ_INT(run_handshake_keys(secp, &old_keys, trusted[1], 2, now, &ni, &nr), SV2_ERR_CERT);
+	
+	// no key is unauthenticated; the one-key call reports index 0
+	CHECK_EQ_INT(run_handshake_keys(secp, &new_keys, NULL, 0, now, &ni, &nr), SV2_OK);
+	CHECK(!ni.cert.authenticated);
+	CHECK_EQ_INT(ni.cert.authority_index, -1);
+	CHECK_EQ_INT(run_handshake(secp, &old_keys, old_keys.authority_pk, now, now, &ni, &nr), SV2_OK);
+	CHECK_EQ_INT(ni.cert.authority_index, 0);
+	
+	// limits
+	CHECK_EQ_INT(sv2_noise_init_initiator_keys(&ni, secp, trusted[0], SV2_NOISE_MAX_AUTHORITY_KEYS + 1), SV2_ERR_INVALID);
+	CHECK_EQ_INT(sv2_noise_init_initiator_keys(&ni, secp, NULL, 1), SV2_ERR_INVALID);
+	
+	sv2_crypto_memzero(new_sk, sizeof(new_sk));
+	sv2_crypto_memzero(static_sk, sizeof(static_sk));
+	secp256k1_context_destroy(secp);
+}
+
 static void test_noise_transport(void) {
 	secp256k1_context *secp = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
 	T_SV2_NOISE_RESPONDER_KEYS keys;
@@ -928,6 +998,7 @@ int main(void) {
 	test_authority_key_base58();
 	test_noise_handshake();
 	test_noise_preissued();
+	test_noise_authority_keys();
 	test_noise_transport();
 	
 	printf("%d checks, %d failed\n", sv2_test_count, sv2_test_failed);

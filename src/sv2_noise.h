@@ -60,6 +60,8 @@
 
 #define SV2_NOISE_CERTIFICATE_VERSION 0
 #define SV2_NOISE_CERT_TIME_LEEWAY 10
+// Authority keys an initiator may trust at once (sv2_noise_init_initiator_keys())
+#define SV2_NOISE_MAX_AUTHORITY_KEYS 8
 
 // Encrypted frame geometry
 #define SV2_NOISE_ENC_HEADER_SIZE (SV2_FRAME_HEADER_SIZE + SV2_AEAD_MAC_SIZE)
@@ -103,6 +105,7 @@ typedef struct {
 	uint32_t not_valid_after;
 	unsigned char responder_static_xonly[32];
 	bool authenticated; // signature verified against a pinned authority key
+	int authority_index; // which of the trusted keys signed it; -1 for none
 } T_SV2_NOISE_CERT_INFO;
 
 #define SV2_NOISE_STATE_INIT 0
@@ -126,9 +129,12 @@ typedef struct {
 	// responder only
 	const T_SV2_NOISE_RESPONDER_KEYS *keys;
 	
-	// initiator only
+	// initiator only: one pinned key, copied here, or the caller's list of
+	// trusted keys
 	bool has_authority_pk;
 	unsigned char authority_pk[32];
+	const unsigned char *authority_pks; // authority_pk_count keys of 32 bytes
+	size_t authority_pk_count;
 	T_SV2_NOISE_CERT_INFO cert;
 	
 	// transport
@@ -199,6 +205,14 @@ int sv2_noise_init_responder(T_SV2_NOISE *n, secp256k1_context *secp, const T_SV
 // authority_pk may be NULL to accept any responder (unauthenticated, only
 // acceptable on a trusted local network).
 int sv2_noise_init_initiator(T_SV2_NOISE *n, secp256k1_context *secp, const unsigned char *authority_pk);
+
+// Several trusted authority keys: a certificate signed by any of them is
+// accepted, and cert.authority_index says which.  A client trusts the old
+// and the new key while the authority key changes (sv2-spec#234, section
+// 4.8.2).  authority_pks is the caller's count x-only keys of 32 bytes,
+// one after the other, at most SV2_NOISE_MAX_AUTHORITY_KEYS, and must
+// outlive the handshake; count 0 is unauthenticated, as a NULL key is.
+int sv2_noise_init_initiator_keys(T_SV2_NOISE *n, secp256k1_context *secp, const unsigned char *authority_pks, size_t count);
 
 // Initiator: produce act 1 (64 bytes) to send.
 int sv2_noise_initiator_act1(T_SV2_NOISE *n, unsigned char out[SV2_NOISE_ACT1_SIZE]);

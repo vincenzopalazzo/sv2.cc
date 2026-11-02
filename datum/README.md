@@ -131,6 +131,14 @@ new bundle comes the gateway logs a warning every hour once less than a
 quarter of the validity is left, and an error after it has expired.
 `sv2_cert show gateway.bundle` prints the validity.
 
+Changing the authority key itself is a flag day only for clients that pin
+one key. sv2.cc's initiator can trust several
+(`sv2_noise_init_initiator_keys()`, `sv2_miner_sim --authority A
+--authority B`), as the spec allows: give such clients the old and the new
+public key, switch the gateway to a bundle issued by the new authority,
+then drop the old key from the clients. A Bitaxe has one authority key
+field per pool, so it needs its key changed when the gateway switches.
+
 The SRI build cannot serve a pre-issued certificate: SRI's `noise_sv2`
 builds its responder from the authority key and signs a certificate per
 handshake, until stratum#2437. It refuses to start with `certificate_file`
