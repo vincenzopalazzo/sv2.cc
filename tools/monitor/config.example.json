@@ -1,0 +1,43 @@
+{
+	"title": "DATUM Gateway on Stratum V2: SRI and sv2.cc side by side",
+	"listen": "127.0.0.1:7199",
+	"interval_s": 30,
+	"history_hours": 24,
+	"history_file": "~/sv2-datum-monitor-history.jsonl",
+	"gateways": [
+		{
+			"name": "sri",
+			"label": "SRI build",
+			"api": "http://127.0.0.1:7155",
+			"unit": "datum-mainnet",
+			"log": "~/datum-mainnet/run/datum.log",
+			"sv2_port": 23365,
+			"v1_port": 23364,
+			"public_url": "https://sri.example.org"
+		},
+		{
+			"name": "sv2cc",
+			"label": "sv2.cc build",
+			"api": "http://127.0.0.1:7175",
+			"unit": "datum-mainnet-c",
+			"log": "~/datum-mainnet/run-c/datum.log",
+			"sv2_port": 23375,
+			"v1_port": 23374,
+			"public_url": "https://sv2cc.example.org"
+		}
+	],
+	"miners": [
+		{ "name": "bitaxe-1", "url": "http://192.168.1.50" }
+	],
+	"ocean_address": "bc1q...",
+	"ocean_interval_s": 300,
+	"ocean_share_age_warn_s": 7200,
+	"ocean_ignore_workers": [],
+	"node": {
+		"label": "Bitcoin Core",
+		"rpcurl": "http://127.0.0.1:8332",
+		"rpcuser": "datum",
+		"rpcpassword_file": "~/datum-mainnet/run/rpc.pass"
+	},
+	"gbt_interval_s": 120
+}
