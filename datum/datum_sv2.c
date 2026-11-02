@@ -320,6 +320,10 @@ static int sv2_send_set_target(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch) 
 
 #define SV2_SESSION_ID_XOR 0xB10CF00Du
 
+// How long after its min_ntime a channel's tip is activated again when no
+// block has come (see sv2_send_job())
+#define SV2_TIP_RENEW_SECONDS 3600u
+
 // The channel slot sits in bits 12..21 of the session id, next to a client
 // slot that has to fit in bits 0..11.
 #if MAX_CLIENTS_THREAD > 4096 || MAX_THREADS + 512 > 1024
@@ -570,7 +574,12 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	// miner would keep hashing on the old prev hash and every share would be
 	// rejected.  The same holds for nbits alone, which testnet's
 	// minimum-difficulty rule changes without a new block.
-	if (!ch->has_active_prevhash || memcmp(ch->active_prevhash, j->prevhash_bin, 32) != 0 || ch->active_nbits != j->nbits_uint) {
+	// The tip is also activated again an hour after its min_ntime: the SRI
+	// crate refuses shares more than two hours past the min_ntime of the
+	// tip a job was activated under, and with no block for that long every
+	// share, a block among them, would be refused.
+	if (!ch->has_active_prevhash || memcmp(ch->active_prevhash, j->prevhash_bin, 32) != 0 || ch->active_nbits != j->nbits_uint
+		|| (uint32_t)j->block_template->curtime > ch->active_min_ntime + SV2_TIP_RENEW_SECONDS) {
 		quickdiff = false;
 		activate_prev_hash = true;
 	}
@@ -676,6 +685,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 		if (sv2_queue_frame(c, sv2_msg_set_new_prev_hash_encode(td->frame, sizeof(td->frame), &p)) < 0) return -1;
 		memcpy(ch->active_prevhash, j->prevhash_bin, 32);
 		ch->active_nbits = j->nbits_uint;
+		ch->active_min_ntime = p.min_ntime;
 		ch->has_active_prevhash = true;
 	}
 	

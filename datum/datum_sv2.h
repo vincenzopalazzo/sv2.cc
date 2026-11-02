@@ -127,6 +127,7 @@ typedef struct T_DATUM_SV2_CHANNEL {
 	// testnet minimum-difficulty rule does exactly that after 20 minutes.
 	unsigned char active_prevhash[32];
 	uint32_t active_nbits;
+	uint32_t active_min_ntime; // the min_ntime the tip was last activated with
 	bool has_active_prevhash;
 	
 	struct T_DATUM_SV2_CHANNEL *next_free; // channel pool free list
