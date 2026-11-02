@@ -59,7 +59,7 @@
 // thread can have this many channels at once.
 #define SV2_SRI_CHANNELS_PER_THREAD 65535
 
-struct T_SV2_SERVER_CHANNEL {
+struct T_DATUM_SV2_CHANNEL_PROTO {
 	bool extended;
 	Sv2SriExtendedChannel *ext;
 	Sv2SriStandardChannel *std;
@@ -73,26 +73,26 @@ struct T_SV2_SERVER_CHANNEL {
 		uint32_t ref;
 	} refs[SV2_SRI_JOB_REFS];
 	
-	struct T_SV2_SERVER_CHANNEL *next_free;
+	struct T_DATUM_SV2_CHANNEL_PROTO *next_free;
 };
 
 // The C side of a channel is allocated once, at startup, like the default
 // build's; the crate's side is allocated per channel.
-static pthread_mutex_t sv2_server_channel_lock = PTHREAD_MUTEX_INITIALIZER;
-static T_SV2_SERVER_CHANNEL *sv2_server_channel_free = NULL;
+static pthread_mutex_t datum_sv2_channel_lock = PTHREAD_MUTEX_INITIALIZER;
+static T_DATUM_SV2_CHANNEL_PROTO *datum_sv2_channel_free = NULL;
 static Sv2SriExtranonceAllocator **sv2_allocators = NULL;
 static int sv2_allocator_count = 0;
 
-int sv2_server_channel_layer_init(int max_threads, int max_channels) {
-	T_SV2_SERVER_CHANNEL *pool;
+int datum_sv2_channel_layer_init(int max_threads, int max_channels) {
+	T_DATUM_SV2_CHANNEL_PROTO *pool;
 	int i;
 	pool = calloc((size_t)max_channels, sizeof(*pool));
 	sv2_allocators = calloc((size_t)max_threads, sizeof(*sv2_allocators));
 	if (!pool || !sv2_allocators) return -1;
 	sv2_allocator_count = max_threads;
 	for (i = max_channels - 1; i >= 0; i--) {
-		pool[i].next_free = sv2_server_channel_free;
-		sv2_server_channel_free = &pool[i];
+		pool[i].next_free = datum_sv2_channel_free;
+		datum_sv2_channel_free = &pool[i];
 	}
 	return 0;
 }
@@ -102,7 +102,7 @@ int sv2_server_channel_layer_init(int max_threads, int max_channels) {
 // byte order, so the prefixes keep the layout V1's extranonce1 has and the
 // property that matters: no V1 miner and no other thread's channel can get
 // the same 4 bytes.
-int sv2_server_channel_thread_init(int thread_id) {
+int datum_sv2_channel_thread_init(int thread_id) {
 	unsigned char tag[2];
 	uint32_t sid;
 	if (thread_id < 0 || thread_id >= sv2_allocator_count) return -1;
@@ -113,44 +113,44 @@ int sv2_server_channel_thread_init(int thread_id) {
 	return sv2_allocators[thread_id] ? 0 : -1;
 }
 
-static void sv2_server_error(char *error_code, int status, const char *fallback) {
+static void datum_sv2_channel_error(char *error_code, int status, const char *fallback) {
 	Sv2SriBytes code = sv2_sri_channel_error_code(status);
-	if (!code.len || code.len >= SV2_SERVER_ERROR_CODE_MAX) {
-		strncpy(error_code, fallback, SV2_SERVER_ERROR_CODE_MAX - 1);
-		error_code[SV2_SERVER_ERROR_CODE_MAX - 1] = 0;
+	if (!code.len || code.len >= DATUM_SV2_CHANNEL_ERROR_CODE_MAX) {
+		strncpy(error_code, fallback, DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1);
+		error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1] = 0;
 		return;
 	}
 	memcpy(error_code, code.data, code.len);
 	error_code[code.len] = 0;
 }
 
-static void sv2_server_channel_release(T_SV2_SERVER_CHANNEL *ch) {
+static void datum_sv2_channel_release(T_DATUM_SV2_CHANNEL_PROTO *ch) {
 	sv2_sri_extended_channel_free(ch->ext);
 	sv2_sri_standard_channel_free(ch->std);
 	ch->ext = NULL;
 	ch->std = NULL;
-	pthread_mutex_lock(&sv2_server_channel_lock);
-	ch->next_free = sv2_server_channel_free;
-	sv2_server_channel_free = ch;
-	pthread_mutex_unlock(&sv2_server_channel_lock);
+	pthread_mutex_lock(&datum_sv2_channel_lock);
+	ch->next_free = datum_sv2_channel_free;
+	datum_sv2_channel_free = ch;
+	pthread_mutex_unlock(&datum_sv2_channel_lock);
 }
 
-T_SV2_SERVER_CHANNEL *sv2_server_channel_open(int thread_id, T_DATUM_MINER_DATA *m, const T_SV2_SERVER_CHANNEL_OPEN *o, char error_code[SV2_SERVER_ERROR_CODE_MAX]) {
-	T_SV2_SERVER_CHANNEL *ch;
+T_DATUM_SV2_CHANNEL_PROTO *datum_sv2_channel_open(int thread_id, T_DATUM_MINER_DATA *m, const T_DATUM_SV2_CHANNEL_OPEN *o, char error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX]) {
+	T_DATUM_SV2_CHANNEL_PROTO *ch;
 	Sv2SriChannelOpen so;
 	int status = SV2_SRI_OK, len = 0;
 	
 	(void)m;
 	if (thread_id < 0 || thread_id >= sv2_allocator_count || !sv2_allocators[thread_id]) {
-		sv2_server_error(error_code, SV2_SRI_ERR_CH_OTHER, "channel-limit-reached");
+		datum_sv2_channel_error(error_code, SV2_SRI_ERR_CH_OTHER, "channel-limit-reached");
 		return NULL;
 	}
-	pthread_mutex_lock(&sv2_server_channel_lock);
-	ch = sv2_server_channel_free;
-	if (ch) sv2_server_channel_free = ch->next_free;
-	pthread_mutex_unlock(&sv2_server_channel_lock);
+	pthread_mutex_lock(&datum_sv2_channel_lock);
+	ch = datum_sv2_channel_free;
+	if (ch) datum_sv2_channel_free = ch->next_free;
+	pthread_mutex_unlock(&datum_sv2_channel_lock);
 	if (!ch) {
-		sv2_server_error(error_code, SV2_SRI_ERR_CH_CAPACITY, "channel-limit-reached");
+		datum_sv2_channel_error(error_code, SV2_SRI_ERR_CH_CAPACITY, "channel-limit-reached");
 		return NULL;
 	}
 	memset(ch, 0, sizeof(*ch));
@@ -181,43 +181,43 @@ T_SV2_SERVER_CHANNEL *sv2_server_channel_open(int thread_id, T_DATUM_MINER_DATA 
 		}
 	}
 	if (!ch->ext && !ch->std) {
-		sv2_server_error(error_code, status, "channel-limit-reached");
+		datum_sv2_channel_error(error_code, status, "channel-limit-reached");
 		DLOG_DEBUG("channels_sv2 refused the channel (%d: %s)", status, error_code);
-		sv2_server_channel_release(ch);
+		datum_sv2_channel_release(ch);
 		return NULL;
 	}
 	if (len != (o->extended ? 4 : 12)) {
 		DLOG_ERROR("channels_sv2 gave a %d byte extranonce prefix; DATUM's layout needs %d", len, o->extended ? 4 : 12);
-		sv2_server_error(error_code, SV2_SRI_ERR_CH_OTHER, "channel-limit-reached");
-		sv2_server_channel_release(ch);
+		datum_sv2_channel_error(error_code, SV2_SRI_ERR_CH_OTHER, "channel-limit-reached");
+		datum_sv2_channel_release(ch);
 		return NULL;
 	}
 	ch->extranonce_prefix_len = (unsigned char)len;
 	
 	// the crate derived a target from the nominal hashrate; the gateway's
 	// starting difficulty is the one the miner is told
-	if (sv2_server_channel_set_target(ch, o->target) < 0) {
-		sv2_server_error(error_code, SV2_SRI_ERR_CH_TARGET, "max-target-out-of-range");
-		sv2_server_channel_release(ch);
+	if (datum_sv2_channel_set_target(ch, o->target) < 0) {
+		datum_sv2_channel_error(error_code, SV2_SRI_ERR_CH_TARGET, "max-target-out-of-range");
+		datum_sv2_channel_release(ch);
 		return NULL;
 	}
 	return ch;
 }
 
-void sv2_server_channel_close(T_SV2_SERVER_CHANNEL *ch) {
-	if (ch) sv2_server_channel_release(ch);
+void datum_sv2_channel_close(T_DATUM_SV2_CHANNEL_PROTO *ch) {
+	if (ch) datum_sv2_channel_release(ch);
 }
 
-const unsigned char *sv2_server_channel_extranonce_prefix(const T_SV2_SERVER_CHANNEL *ch, unsigned int *len) {
+const unsigned char *datum_sv2_channel_extranonce_prefix(const T_DATUM_SV2_CHANNEL_PROTO *ch, unsigned int *len) {
 	*len = ch->extranonce_prefix_len;
 	return ch->extranonce_prefix;
 }
 
-uint16_t sv2_server_channel_extranonce_size(const T_SV2_SERVER_CHANNEL *ch) {
+uint16_t datum_sv2_channel_extranonce_size(const T_DATUM_SV2_CHANNEL_PROTO *ch) {
 	return ch->extranonce_size;
 }
 
-int sv2_server_channel_set_target(T_SV2_SERVER_CHANNEL *ch, const unsigned char target[32]) {
+int datum_sv2_channel_set_target(T_DATUM_SV2_CHANNEL_PROTO *ch, const unsigned char target[32]) {
 	int status = ch->extended ? sv2_sri_extended_channel_set_target(ch->ext, target) : sv2_sri_standard_channel_set_target(ch->std, target);
 	if (status != SV2_SRI_OK) {
 		DLOG_ERROR("channels_sv2 refused the target (%d)", status);
@@ -226,16 +226,16 @@ int sv2_server_channel_set_target(T_SV2_SERVER_CHANNEL *ch, const unsigned char 
 	return 0;
 }
 
-int sv2_server_channel_update(T_SV2_SERVER_CHANNEL *ch, float nominal_hash_rate, const unsigned char max_target[32], char error_code[SV2_SERVER_ERROR_CODE_MAX]) {
+int datum_sv2_channel_update(T_DATUM_SV2_CHANNEL_PROTO *ch, float nominal_hash_rate, const unsigned char max_target[32], char error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX]) {
 	int status = ch->extended ? sv2_sri_extended_channel_update(ch->ext, nominal_hash_rate, max_target) : sv2_sri_standard_channel_update(ch->std, nominal_hash_rate, max_target);
 	if (status != SV2_SRI_OK) {
-		sv2_server_error(error_code, status, SV2_ERROR_MAX_TARGET_OUT_OF_RANGE);
+		datum_sv2_channel_error(error_code, status, SV2_ERROR_MAX_TARGET_OUT_OF_RANGE);
 		return -1;
 	}
 	return 0;
 }
 
-int sv2_server_channel_new_job(T_SV2_SERVER_CHANNEL *ch, const T_SV2_SERVER_JOB *job, uint32_t *job_id, unsigned char *merkle_root) {
+int datum_sv2_channel_new_job(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_SV2_CHANNEL_JOB *job, uint32_t *job_id, unsigned char *merkle_root) {
 	Sv2SriPrebuiltJob j;
 	unsigned char root[32];
 	int status;
@@ -262,7 +262,7 @@ int sv2_server_channel_new_job(T_SV2_SERVER_CHANNEL *ch, const T_SV2_SERVER_JOB 
 	return 0;
 }
 
-int sv2_server_channel_activate_job(T_SV2_SERVER_CHANNEL *ch, uint32_t job_id, const unsigned char prev_hash[32], uint32_t nbits, uint32_t min_ntime) {
+int datum_sv2_channel_activate_job(T_DATUM_SV2_CHANNEL_PROTO *ch, uint32_t job_id, const unsigned char prev_hash[32], uint32_t nbits, uint32_t min_ntime) {
 	int status = ch->extended ? sv2_sri_extended_channel_activate_job(ch->ext, job_id, prev_hash, nbits, min_ntime) : sv2_sri_standard_channel_activate_job(ch->std, job_id, prev_hash, nbits, min_ntime);
 	if (status != SV2_SRI_OK) {
 		DLOG_ERROR("channels_sv2 refused to activate job %u (%d)", job_id, status);
@@ -271,7 +271,7 @@ int sv2_server_channel_activate_job(T_SV2_SERVER_CHANNEL *ch, uint32_t job_id, c
 	return 0;
 }
 
-void sv2_server_channel_check_share(T_SV2_SERVER_CHANNEL *ch, const T_SV2_SERVER_SHARE *s, T_SV2_SERVER_SHARE_RESULT *r) {
+void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_SV2_CHANNEL_SHARE *s, T_DATUM_SV2_CHANNEL_SHARE_RESULT *r) {
 	int status;
 	unsigned int slot = s->job_id % SV2_SRI_JOB_REFS;
 	
@@ -314,6 +314,6 @@ void sv2_server_channel_check_share(T_SV2_SERVER_CHANNEL *ch, const T_SV2_SERVER
 		r->block = status == SV2_SRI_SHARE_BLOCK;
 		return;
 	}
-	sv2_server_error(r->error_code, status, "invalid-share");
+	datum_sv2_channel_error(r->error_code, status, "invalid-share");
 	r->close = status == SV2_SRI_ERR_SHARE_BUDGET;
 }
