@@ -80,8 +80,13 @@ if(SV2_BUILD_TOOLS)
 	target_link_libraries(sv2_miner_sim PRIVATE sv2)
 	target_compile_options(sv2_miner_sim PRIVATE ${SV2_WARNINGS})
 	
+	add_executable(sv2_cert tools/sv2_cert.c)
+	target_link_libraries(sv2_cert PRIVATE sv2)
+	target_compile_options(sv2_cert PRIVATE ${SV2_WARNINGS})
+	
 	if(SV2_BUILD_TESTS)
 		add_test(NAME end_to_end COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/end_to_end.sh $<TARGET_FILE:sv2_pool_sim> $<TARGET_FILE:sv2_miner_sim>)
+		add_test(NAME cert_tool COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/cert_tool.sh $<TARGET_FILE:sv2_cert>)
 		# Cross-implementation test against the SRI crates; see interop/README.md
 		set(SV2_SRI_PEER "" CACHE FILEPATH "Path to the sri_peer binary built from interop/")
 		if(SV2_SRI_PEER)
