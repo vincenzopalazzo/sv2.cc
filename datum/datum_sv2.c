@@ -1459,6 +1459,13 @@ static void sv2_idle_kicks(T_DATUM_THREAD_DATA *my, uint64_t tsms, uint64_t tsms
 	}
 }
 
+// How many Stratum V2 socket threads run.  The V1 server waits for each
+// of them, as for its own, to send empty work on a new block before the
+// template thread publishes the full job.
+int datum_sv2_active_threads(void) {
+	return global_sv2_app ? global_sv2_app->datum_active_threads : 0;
+}
+
 // The V1 thread loop, with SV2 sends.  The job state machine and the pacing
 // of routine updates are kept identical so both servers behave the same
 // way on a new block.
@@ -1502,6 +1509,7 @@ void datum_sv2_socket_thread_loop(T_DATUM_THREAD_DATA *my) {
 			case JOB_STATE_EMPTY_ONLY: {
 				sdata->full_coinbase_ready = false;
 				sv2_send_job_to_all(my, true, true);
+				stratum_latest_empty_increment_complete(sdata->latest_stratum_job_index, sv2_thread_channel_count(my));
 				sdata->new_job = false;
 				sdata->last_was_empty = true;
 				sdata->last_sent_job_state = JOB_STATE_EMPTY_ONLY;
@@ -1511,6 +1519,11 @@ void datum_sv2_socket_thread_loop(T_DATUM_THREAD_DATA *my) {
 				sdata->full_coinbase_ready = false;
 				if (!sdata->last_was_empty) {
 					sv2_send_job_to_all(my, true, true);
+					// the template thread holds the full job until every thread,
+					// V1's and these, has sent the empty one: otherwise this thread
+					// can miss it and leave its miners on the old tip while the
+					// full job waits for the coinbaser
+					stratum_latest_empty_increment_complete(sdata->latest_stratum_job_index, sv2_thread_channel_count(my));
 					sdata->last_was_empty = true;
 					sdata->last_sent_job_state = JOB_STATE_EMPTY_PLUS;
 					break;

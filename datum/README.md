@@ -162,6 +162,9 @@ threads, and all of a connection's channels live on its thread.
   a channel is dropped after `idle_timeout_no_subscribe`, as before; one
   whose channels have all closed is dropped after `idle_timeout_no_shares`
   from the last close, like a subscribed V1 miner that sends nothing.
+- On a new block the template thread holds the full job until every
+  thread, V1's and SV2's, has sent the empty one, so no SV2 channel is
+  left on the old tip while the full job waits for the coinbaser.
 - The V1 idle rules run per channel: a channel V1 would kick gets a
   `CloseChannel` from the gateway, and a connection whose every channel
   would be kicked is dropped, which for one channel is what V1 does.
