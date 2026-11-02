@@ -327,6 +327,16 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 		}
 	}
 	
+	// DATUM takes nothing easier than difficulty 1 as a share or a block
+	// (client_mining_submit(), and the default layer): the crate calls any
+	// hash under the network target a block, and only regtest's target is
+	// easier than that.
+	if ((status == SV2_SRI_SHARE_VALID || status == SV2_SRI_SHARE_BLOCK) && (r->hash[28] | r->hash[29] | r->hash[30] | r->hash[31])) {
+		strncpy(r->error_code, SV2_ERROR_DIFFICULTY_TOO_LOW, DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1);
+		r->error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1] = 0;
+		return;
+	}
+	
 	if (status == SV2_SRI_SHARE_VALID || status == SV2_SRI_SHARE_BLOCK) {
 		r->accepted = true;
 		r->block = status == SV2_SRI_SHARE_BLOCK;
