@@ -56,6 +56,12 @@ static unsigned char sv2_authority_pk[32];
 static char sv2_authority_pk_b58[64];
 static bool sv2_authority_ready = false;
 
+// stratum_v2.certificate_file: this gateway's static key and a certificate
+// the authority signed where its key is kept; sv2_authority_sk stays zero
+static bool sv2_preissued = false;
+static unsigned char sv2_static_sk[32];
+static unsigned char sv2_cert[SV2_NOISE_CERT_SIZE];
+
 // SV2 job IDs are 32 bits per channel.  We pack the same things the V1 job
 // ID string carries so a share can be routed back to the DATUM job:
 //   bits  0..7   global stratum job index
@@ -140,6 +146,133 @@ static int save_authority_key(const char *path) {
 	return (w == 65) ? 0 : -2;
 }
 
+// Exactly len bytes of hex, then nothing but whitespace
+static int hexdecode(const char *in, unsigned char *out, size_t len) {
+	size_t i;
+	int hi, lo;
+	
+	for (i = 0; i < len; i++) {
+		hi = hexnib(in[i * 2]);
+		lo = (hi < 0) ? -1 : hexnib(in[i * 2 + 1]);
+		if (lo < 0) return -1;
+		out[i] = (unsigned char)((hi << 4) | lo);
+	}
+	in += len * 2;
+	while (*in == ' ' || *in == '\t' || *in == '\r' || *in == '\n') in++;
+	return *in ? -1 : 0;
+}
+
+// A bundle from sv2_cert issue: "name value" lines with the authority's
+// public key in base58, the static secret and the certificate in hex
+static int load_certificate_bundle(const char *path) {
+	char line[512], *v;
+	int have = 0, bad = 0;
+	FILE *f = fopen(path, "r");
+	
+	if (!f) return -1;
+	while (fgets(line, sizeof(line), f)) {
+		if (line[0] == '#' || line[0] == '\n') continue;
+		v = strchr(line, ' ');
+		if (!v) {
+			bad = 1;
+			continue;
+		}
+		*v++ = 0;
+		while (*v == ' ') v++;
+		if (!strcmp(line, "authority_pubkey")) {
+			v[strcspn(v, " \t\r\n")] = 0;
+			if (sv2_noise_authority_pk_from_base58(v, sv2_authority_pk) == SV2_OK) have |= 1;
+			else bad = 1;
+		} else if (!strcmp(line, "static_secret")) {
+			if (hexdecode(v, sv2_static_sk, sizeof(sv2_static_sk)) == 0) have |= 2;
+			else bad = 1;
+		} else if (!strcmp(line, "certificate")) {
+			if (hexdecode(v, sv2_cert, sizeof(sv2_cert)) == 0) have |= 4;
+			else bad = 1;
+		}
+	}
+	fclose(f);
+	sodium_memzero(line, sizeof(line));
+	return (bad || have != 7) ? -2 : 0;
+}
+
+static void utc_text(uint32_t t, char *out, size_t out_sz) {
+	time_t tt = (time_t)t;
+	struct tm tm;
+	gmtime_r(&tt, &tm);
+	strftime(out, out_sz, "%Y-%m-%d %H:%M UTC", &tm);
+}
+
+// stratum_v2.certificate_file: the authority secret stays where the
+// certificate was issued (sv2-spec#234, section 4.8)
+static int datum_sv2_init_preissued(const char *path) {
+	secp256k1_context *secp;
+	T_SV2_NOISE_RESPONDER_KEYS probe;
+	uint32_t now = (uint32_t)time(NULL), from, until;
+	char from_s[32], until_s[32];
+	int r;
+	
+	r = load_certificate_bundle(path);
+	if (r != 0) {
+		if (r == -1) DLOG_FATAL("Could not read the Stratum V2 certificate bundle %s: %s", path, strerror(errno));
+		else DLOG_FATAL("%s is not a certificate bundle from sv2_cert issue (authority_pubkey, static_secret, certificate)", path);
+		sodium_memzero(sv2_static_sk, sizeof(sv2_static_sk));
+		return -1;
+	}
+	from = sv2_get_u32(sv2_cert + 2);
+	until = sv2_get_u32(sv2_cert + 6);
+	utc_text(from, from_s, sizeof(from_s));
+	utc_text(until, until_s, sizeof(until_s));
+	
+	secp = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+	r = sv2_noise_responder_keys_load(&probe, secp, sv2_authority_pk, sv2_static_sk, sv2_cert, now);
+	secp256k1_context_destroy(secp);
+	sodium_memzero(&probe, sizeof(probe));
+	if (r != SV2_OK) {
+		sodium_memzero(sv2_static_sk, sizeof(sv2_static_sk));
+		if (r == SV2_ERR_UNSUPPORTED) {
+			DLOG_FATAL("This build cannot serve a pre-issued certificate: SRI's noise_sv2 signs one per handshake until stratum#2437. Use stratum_v2.authority_key_file");
+		} else if (now > until) {
+			DLOG_FATAL("The certificate in %s expired at %s; issue a new bundle with sv2_cert issue", path, until_s);
+		} else if (now + SV2_NOISE_CERT_TIME_LEEWAY < from) {
+			DLOG_FATAL("The certificate in %s is not valid until %s", path, from_s);
+		} else {
+			DLOG_FATAL("The certificate in %s is not the authority's signature over the bundle's static key", path);
+		}
+		return -1;
+	}
+	
+	sv2_noise_authority_pk_to_base58(sv2_authority_pk, sv2_authority_pk_b58, sizeof(sv2_authority_pk_b58));
+	sv2_preissued = true;
+	sv2_authority_ready = true;
+	DLOG_INFO("Stratum V2 authority public key: %s", sv2_authority_pk_b58);
+	DLOG_INFO("Stratum V2 certificate from %s, valid from %s until %s; the authority secret is not used on this host", path, from_s, until_s);
+	if (datum_config.stratum_v2_authority_key_file[0] && access(datum_config.stratum_v2_authority_key_file, F_OK) == 0) {
+		DLOG_WARN("%s, an authority secret key file, is still on this host: with certificate_file it is not used, and it belongs where the authority key is kept", datum_config.stratum_v2_authority_key_file);
+	}
+	return 0;
+}
+
+// Nothing here can renew a pre-issued certificate: say so well before it
+// expires, and keep saying so after.  Thread 0 only.
+static void sv2_certificate_expiry_check(uint32_t now) {
+	static uint32_t last_said = 0;
+	uint32_t from = sv2_get_u32(sv2_cert + 2), until = sv2_get_u32(sv2_cert + 6);
+	char until_s[32];
+	
+	utc_text(until, until_s, sizeof(until_s));
+	if (now > until) {
+		if (now - last_said < 600) return;
+		DLOG_ERROR("The Stratum V2 certificate expired at %s: miners cannot connect until a new bundle from sv2_cert issue is installed and the gateway restarted", until_s);
+	} else if (until - now < (until - from) / 4) {
+		if (now - last_said < 3600) return;
+		DLOG_WARN("The Stratum V2 certificate expires at %s, in %u hours: install a new bundle from sv2_cert issue and restart the gateway", until_s, (until - now) / 3600);
+	} else {
+		return;
+	}
+	last_said = now;
+}
+
 int datum_sv2_init(void) {
 	secp256k1_context *secp;
 	T_SV2_NOISE_RESPONDER_KEYS probe;
@@ -149,6 +282,10 @@ int datum_sv2_init(void) {
 	if (sv2_crypto_init() != SV2_OK) {
 		DLOG_FATAL("Could not initialize crypto for Stratum V2");
 		return -1;
+	}
+	
+	if (datum_config.stratum_v2_certificate_file[0]) {
+		return datum_sv2_init_preissued(datum_config.stratum_v2_certificate_file);
 	}
 	
 	if (!path[0]) {
@@ -1308,6 +1445,7 @@ void datum_sv2_socket_thread_client_closed(T_DATUM_CLIENT_DATA *c, const char *m
 void datum_sv2_socket_thread_init(T_DATUM_THREAD_DATA *my) {
 	T_DATUM_SV2_THREAD_DATA *td = (T_DATUM_SV2_THREAD_DATA *)my->app_thread_data;
 	unsigned char seed[32];
+	int r;
 	
 	pthread_rwlock_rdlock(&stratum_global_job_ptr_lock);
 	td->sdata.latest_stratum_job_index = global_latest_stratum_job_index;
@@ -1334,7 +1472,12 @@ void datum_sv2_socket_thread_init(T_DATUM_THREAD_DATA *my) {
 	}
 	sodium_memzero(seed, sizeof(seed));
 	
-	if (sv2_noise_responder_keys_init(&td->keys, td->secp, sv2_authority_sk, (uint32_t)datum_config.stratum_v2_certificate_validity_hours * 3600u, (uint32_t)time(NULL)) != SV2_OK) {
+	if (sv2_preissued) {
+		r = sv2_noise_responder_keys_load(&td->keys, td->secp, sv2_authority_pk, sv2_static_sk, sv2_cert, (uint32_t)time(NULL));
+	} else {
+		r = sv2_noise_responder_keys_init(&td->keys, td->secp, sv2_authority_sk, (uint32_t)datum_config.stratum_v2_certificate_validity_hours * 3600u, (uint32_t)time(NULL));
+	}
+	if (r != SV2_OK) {
 		DLOG_FATAL("Could not derive SV2 keys for thread %d", my->thread_id);
 		panic_from_thread(__LINE__);
 		return;
@@ -1659,6 +1802,7 @@ void datum_sv2_socket_thread_loop(T_DATUM_THREAD_DATA *my) {
 		} else if (renewed) {
 			DLOG_DEBUG("SV2 certificate renewed on thread %d", my->thread_id);
 		}
+		if (sv2_preissued && my->thread_id == 0) sv2_certificate_expiry_check((uint32_t)time(NULL));
 		td->next_cert_check_tsms = sdata->loop_tsms + 60000;
 	}
 	

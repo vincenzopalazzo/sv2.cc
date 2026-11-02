@@ -100,6 +100,8 @@ jobs:
         run: tests/datum_pooled_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim 2 1
       - name: Templates keep coming when the node resets a kept-alive connection
         run: tests/datum_rpc_reset.sh build/datum/build/datum_gateway
+      - name: The gateway serves a certificate issued where the authority key is kept
+        run: tests/datum_certificate_file.sh build/datum/build/datum_gateway build/sv2_miner_sim build/sv2_cert
       - name: The gateway under ASan and UBSan mines a block over SV2
         run: |
           PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig DATUM_CMAKE_ARGS="-DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_FLAGS=-fsanitize=address,undefined -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined" \
@@ -158,6 +160,8 @@ jobs:
         run: tests/datum_pooled_end_to_end.sh build/datum-sri/build/datum_gateway build/sv2_miner_sim 2 1
       - name: Templates keep coming when the node resets a kept-alive connection
         run: tests/datum_rpc_reset.sh build/datum-sri/build/datum_gateway
+      - name: The SRI build refuses a pre-issued certificate and says why
+        run: SRI=1 tests/datum_certificate_file.sh build/datum-sri/build/datum_gateway build/sv2_miner_sim build/sv2_cert
       - name: The gateway under ASan and UBSan mines a block over SV2
         run: |
           SV2_BACKEND=sri SV2_SRI_PREFIX=$PWD/build/sri-capi DATUM_CMAKE_ARGS="-DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_FLAGS=-fsanitize=address,undefined -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined" \
