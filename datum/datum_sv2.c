@@ -1423,10 +1423,13 @@ static const char *sv2_channel_idle_reason(const T_DATUM_SV2_CHANNEL *ch, uint64
 // V1's idle rules, per channel.  A channel V1 would kick is closed; a
 // connection whose every channel would be kicked is dropped, which for a
 // connection with one channel is exactly what V1 does.  A connection that
-// never opened a channel is V1's client that never subscribes.  One whose
-// channels have all closed, a proxy whose miners have left, is treated as
-// a subscribed V1 client that sends no shares: dropped
-// idle_timeout_no_shares seconds after its last channel closed.
+// has not finished SetupConnection is V1's client that never subscribes.
+// One that has but holds no channel, a proxy waiting for its first miner
+// or whose miners have left, is treated as a subscribed V1 client that
+// sends no shares: dropped idle_timeout_no_shares seconds after it
+// connected or its last channel closed.  Closing idle channels stops at
+// the reply headroom and goes on at the next check, so a burst of them
+// cannot cost a proxy its connection.
 static void sv2_idle_kicks(T_DATUM_THREAD_DATA *my, uint64_t tsms, uint64_t tsms2, uint64_t tsms3) {
 	int i, slot, idle;
 	
@@ -1435,11 +1438,11 @@ static void sv2_idle_kicks(T_DATUM_THREAD_DATA *my, uint64_t tsms, uint64_t tsms
 		T_DATUM_SV2_CLIENT *cl = c->app_client_data;
 		if (!c->fd) continue;
 		if (!cl->channel_count) {
-			if (!cl->slots_used && cl->no_channel_since_tsms < tsms) {
-				DLOG_DEBUG("Kicking SV2 client %d/%d (%s) for being idle > %d seconds without opening a channel.", my->thread_id, i, c->rem_host, datum_config.stratum_v1_idle_timeout_no_subscribe);
+			if (cl->state != DATUM_SV2_STATE_READY && cl->no_channel_since_tsms < tsms) {
+				DLOG_DEBUG("Kicking SV2 client %d/%d (%s) for being idle > %d seconds without finishing SetupConnection.", my->thread_id, i, c->rem_host, datum_config.stratum_v1_idle_timeout_no_subscribe);
 				sv2_kill(c);
-			} else if (cl->slots_used && cl->no_channel_since_tsms < tsms2) {
-				DLOG_DEBUG("Kicking SV2 client %d/%d (%s) for being idle > %d seconds since its last channel closed.", my->thread_id, i, c->rem_host, datum_config.stratum_v1_idle_timeout_no_share);
+			} else if (cl->state == DATUM_SV2_STATE_READY && cl->no_channel_since_tsms < tsms2) {
+				DLOG_DEBUG("Kicking SV2 client %d/%d (%s) for being idle > %d seconds without a channel.", my->thread_id, i, c->rem_host, datum_config.stratum_v1_idle_timeout_no_share);
 				sv2_kill(c);
 			}
 			continue;
@@ -1459,6 +1462,7 @@ static void sv2_idle_kicks(T_DATUM_THREAD_DATA *my, uint64_t tsms, uint64_t tsms
 			T_DATUM_SV2_CHANNEL *ch = cl->channels[slot];
 			const char *why = ch ? sv2_channel_idle_reason(ch, tsms2, tsms3) : NULL;
 			if (!why) continue;
+			if (c->out_buf >= CLIENT_BUFFER - SV2_REPLY_HEADROOM) break;
 			DLOG_DEBUG("Closing SV2 channel %08x of client %d/%d (%s): %s", ch->channel_id, my->thread_id, i, c->rem_host, why);
 			if (sv2_send_close_channel(c, ch->channel_id, why) < 0) {
 				sv2_kill(c);
