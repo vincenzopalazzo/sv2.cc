@@ -603,6 +603,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	// connection, and is then sent as whatever job is current.  Nothing has
 	// changed for the channel yet, so a later send starts from scratch.
 	if (c->out_buf + sv2_job_wire_size(j, cb, ch->extended, new_block) >= CLIENT_BUFFER - SV2_JOB_RESERVE) {
+		ch->job_pending_quickdiff = quickdiff;
 		sv2_set_job_pending(c, ch, true);
 		return 0;
 	}
@@ -1403,7 +1404,7 @@ static void sv2_send_pending_jobs(T_DATUM_THREAD_DATA *my) {
 		for (slot = 0; slot < cl->slots_used && cl->pending_jobs; slot++) {
 			T_DATUM_SV2_CHANNEL *ch = cl->channels[slot];
 			if (!ch || !ch->job_pending) continue;
-			if (sv2_send_job(c, ch, false, false, td->last_broadcast_new_block) < 0) {
+			if (sv2_send_job(c, ch, false, ch->job_pending_quickdiff, td->last_broadcast_new_block) < 0) {
 				sv2_kill(c);
 				break;
 			}
