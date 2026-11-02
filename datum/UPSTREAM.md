@@ -33,6 +33,25 @@ upstream `master` at `9e80dac`, the submodule pin in `third_party/`):
 | `CMakeLists.txt` | sources and `libsecp256k1 >= 0.4.0` |
 | `doc/example_datum_gateway_config.json` | regenerated |
 
+A second patch, `datum/patches/0002-jsonrpc-rewind-request.patch`, is not
+part of the Stratum V2 work and belongs in a pull request of its own: it
+fixes DATUM's JSON-RPC client.
+
+| File | Change |
+|------|--------|
+| `src/datum_jsonrpc.[ch]` | `json_rpc_call_full` gives curl a seek callback for the request body, so curl can send a request again on a new connection |
+
+DATUM keeps its connections to the node alive. When the node closed one
+while the path between them was down, the gateway's next request on it
+gets a reset, and curl sends the request again on a new connection. To do
+that it rewinds the request body, which DATUM uploads through a read
+callback with no seek callback, so the request fails with "necessary data
+rewind was not possible". With libcurl 8.14 every later request on the same
+handle failed the same way: on the live gateway the template thread got no
+template for three minutes, until a restart. `tests/datum_rpc_reset.sh`
+fails without the patch and passes with it, on libcurl 8.5 and 8.14. Upstream
+`master` (`85a19fd`) has the same code.
+
 ## Dependencies
 
 libsecp256k1 0.4 or newer with the `ellswift`, `schnorrsig` and
