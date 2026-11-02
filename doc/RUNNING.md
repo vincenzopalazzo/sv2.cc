@@ -178,6 +178,8 @@ are credited by difficulty, so fewer, harder shares earn the same.
 With `pooled_mining_only: true`, the gateway drops its V1 and V2 miners
 while it cannot reach OCEAN, so they fail over to their backup pool instead
 of mining blocks that would pay only `mining.pool_address`.
+Some firmware stays on the backup pool once it has failed over; a Bitaxe on
+AxeOS 2.14 does until it restarts (`doc/BITAXE.md`, Troubleshooting).
 
 ## 4. Start it
 
@@ -205,6 +207,41 @@ Open the ports your miners need: 23335 for Stratum V2, 23334 for Stratum V1,
 authenticated end to end, so it needs no TLS proxy, but the dashboard and
 the V1 port are as exposed as any other service and belong on a trusted
 network.
+
+### On a host short of memory
+
+DATUM keeps the last 32 templates in a ring, about 17 MB each with full
+blocks. Every new template, one every `work_update_seconds`, goes into the
+oldest slot, which nothing has touched for about 20 minutes. When the host is
+short of memory, the kernel swaps those slots out, and each new template
+waits for them to be read back. On a box with a busy spinning disk, a parse
+that takes 4 ms took up to 70 s. The gateway sends the pool no new work in
+the meantime, so the pool sends nothing back either. After 60 s DATUM drops
+the pool connection and reconnects.
+
+The log shows it as `calling datum_gbt_parser` followed, seconds later, by
+the template's `height:` line, then `No data received from server in over
+60 seconds`. `tools/monitor` alerts on both, and on the process's major page
+faults.
+
+Under systemd, keep the gateway out of swap and protect its memory from
+reclaim:
+
+```ini
+[Service]
+MemorySwapMax=0
+MemoryLow=768M
+```
+
+The gateway uses about 500 MB once the ring is full, so 768M covers it.
+
+Do the same for whatever carries the gateway's traffic to the node or the
+pool. On the live host the node was reached over Tailscale, and the host
+resolved names through it too. Swapped out, tailscaled froze for 23 s to
+2 minutes at a time (its log says `time jump detected (slept 43s)`). Each
+freeze cut the template fetches and DNS together, and a freeze over a
+minute cost the pool connection. `MemorySwapMax=0` and `MemoryLow=256M` on
+`tailscaled.service` keep it in RAM.
 
 ## 5. Point miners at it
 
