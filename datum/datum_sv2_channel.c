@@ -34,6 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "datum_conf.h"
 #include "datum_stratum.h"
 #include "datum_stratum_dupes.h"
 #include "datum_sv2.h"
@@ -222,8 +223,9 @@ int datum_sv2_channel_activate_job(T_DATUM_SV2_CHANNEL_PROTO *ch, uint32_t job_i
 	return 0;
 }
 
-// The checks client_mining_submit() makes before the template rules, in
-// the same order, from binary inputs.
+// The checks client_mining_submit() makes, in the same order, from binary
+// inputs.  The gateway repeats the template rules after this layer for
+// the SRI build's sake; here they have already passed.
 void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_SV2_CHANNEL_SHARE *s, T_DATUM_SV2_CHANNEL_SHARE_RESULT *r) {
 	T_DATUM_MINER_DATA *m = ch->m;
 	T_DATUM_STRATUM_JOB *job;
@@ -318,8 +320,30 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 	
 	r->block = compare_hashes(r->hash, job->block_target) <= 0;
 	
+	// A block is submitted whatever follows, as V1 does.  The template
+	// rules come before the duplicate table, as in V1: the table's cleanup
+	// stops at the first entry with ntime 0, so a refused share with ntime
+	// 0 (or ~0 on quickdiff) must never be stored.
+	if (job->is_stale_prevblock) {
+		datum_sv2_channel_error(r->error_code, SV2_ERROR_STALE_SHARE);
+		return;
+	}
+	if (s->ntime < job->block_template->mintime) {
+		datum_sv2_channel_error(r->error_code, "time-too-old");
+		return;
+	}
+	if (s->ntime > (job->block_template->curtime + 7200)) {
+		datum_sv2_channel_error(r->error_code, "time-too-new");
+		return;
+	}
+	
 	if (compare_hashes(r->hash, quickdiff ? m->quickdiff_target : m->stratum_job_targets[gidx]) > 0) {
 		datum_sv2_channel_error(r->error_code, SV2_ERROR_DIFFICULTY_TOO_LOW);
+		return;
+	}
+	
+	if (m->sdata->loop_tsms > (job->tsms + ((datum_config.stratum_v1_share_stale_seconds + datum_config.bitcoind_work_update_seconds) * 1000))) {
+		datum_sv2_channel_error(r->error_code, SV2_ERROR_STALE_SHARE);
 		return;
 	}
 	
