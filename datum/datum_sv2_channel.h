@@ -52,20 +52,20 @@
 
 // Room for the longest error code of OpenMiningChannel.Error,
 // UpdateChannel.Error or SubmitShares.Error, NUL included
-#define SV2_SERVER_ERROR_CODE_MAX 48
+#define DATUM_SV2_CHANNEL_ERROR_CODE_MAX 48
 
-typedef struct T_SV2_SERVER_CHANNEL T_SV2_SERVER_CHANNEL;
+typedef struct T_DATUM_SV2_CHANNEL_PROTO T_DATUM_SV2_CHANNEL_PROTO;
 
 // Once at server start, before any thread runs.  max_channels is the most
 // the server has open at once (stratum_v2.max_clients): the default build
 // allocates its per-channel state here, so that nothing is allocated while
 // miners are served.
-int sv2_server_channel_layer_init(int max_threads, int max_channels);
+int datum_sv2_channel_layer_init(int max_threads, int max_channels);
 
 // Once per server thread, from its init.  The SRI build keeps an extranonce
 // allocator per thread, so no lock is needed; the thread id keeps the
 // threads' prefixes apart.
-int sv2_server_channel_thread_init(int thread_id);
+int datum_sv2_channel_thread_init(int thread_id);
 
 typedef struct {
 	bool extended;
@@ -75,30 +75,30 @@ typedef struct {
 	const unsigned char *max_target; // 32 bytes, as on the wire
 	uint16_t min_extranonce_size;    // extended channels: the rollable bytes asked for
 	const unsigned char *target;     // 32 bytes: the channel's first target
-} T_SV2_SERVER_CHANNEL_OPEN;
+} T_DATUM_SV2_CHANNEL_OPEN;
 
 // Open a channel: the layer picks its extranonce prefix.  m is the
 // channel's miner data, in which the default build keeps the job targets.
 // NULL with error_code set when the request is refused.
-T_SV2_SERVER_CHANNEL *sv2_server_channel_open(int thread_id, T_DATUM_MINER_DATA *m, const T_SV2_SERVER_CHANNEL_OPEN *o, char error_code[SV2_SERVER_ERROR_CODE_MAX]);
-void sv2_server_channel_close(T_SV2_SERVER_CHANNEL *ch);
+T_DATUM_SV2_CHANNEL_PROTO *datum_sv2_channel_open(int thread_id, T_DATUM_MINER_DATA *m, const T_DATUM_SV2_CHANNEL_OPEN *o, char error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX]);
+void datum_sv2_channel_close(T_DATUM_SV2_CHANNEL_PROTO *ch);
 
 // The channel's extranonce prefix (the first 4 of DATUM's 12 bytes on an
 // extended channel, all 12 on a standard one), and how many bytes the
 // miner rolls after it
-const unsigned char *sv2_server_channel_extranonce_prefix(const T_SV2_SERVER_CHANNEL *ch, unsigned int *len);
-uint16_t sv2_server_channel_extranonce_size(const T_SV2_SERVER_CHANNEL *ch);
+const unsigned char *datum_sv2_channel_extranonce_prefix(const T_DATUM_SV2_CHANNEL_PROTO *ch, unsigned int *len);
+uint16_t datum_sv2_channel_extranonce_size(const T_DATUM_SV2_CHANNEL_PROTO *ch);
 
 // The target of the jobs that follow: what SetTarget tells the miner.
 // Jobs already sent keep the target they were sent at.
-int sv2_server_channel_set_target(T_SV2_SERVER_CHANNEL *ch, const unsigned char target[32]);
+int datum_sv2_channel_set_target(T_DATUM_SV2_CHANNEL_PROTO *ch, const unsigned char target[32]);
 
 // UpdateChannel: 0, or -1 with the UpdateChannel.Error code
-int sv2_server_channel_update(T_SV2_SERVER_CHANNEL *ch, float nominal_hash_rate, const unsigned char max_target[32], char error_code[SV2_SERVER_ERROR_CODE_MAX]);
+int datum_sv2_channel_update(T_DATUM_SV2_CHANNEL_PROTO *ch, float nominal_hash_rate, const unsigned char max_target[32], char error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX]);
 
 // A job as the bytes of the NewExtendedMiningJob the gateway sends
 typedef struct {
-	// sent without min_ntime, to be activated by sv2_server_channel_activate_job();
+	// sent without min_ntime, to be activated by datum_sv2_channel_activate_job();
 	// otherwise active under the channel's chain tip, with the previous job
 	// kept for the shares still coming on it
 	bool future;
@@ -110,15 +110,15 @@ typedef struct {
 	const unsigned char *merkle_path;     // merkle_path_count * 32 bytes
 	unsigned int merkle_path_count;
 	uint32_t ref;                         // the gateway's reference for the job, handed back with its shares
-} T_SV2_SERVER_JOB;
+} T_DATUM_SV2_CHANNEL_JOB;
 
 // Register a job: *job_id is the id the miner is told, and merkle_root (32
 // bytes) receives the merkle root of a standard channel's NewMiningJob.
-int sv2_server_channel_new_job(T_SV2_SERVER_CHANNEL *ch, const T_SV2_SERVER_JOB *job, uint32_t *job_id, unsigned char *merkle_root);
+int datum_sv2_channel_new_job(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_SV2_CHANNEL_JOB *job, uint32_t *job_id, unsigned char *merkle_root);
 
 // SetNewPrevHash: the future job job_id is the active job under this tip,
 // and every other job of the channel goes stale.
-int sv2_server_channel_activate_job(T_SV2_SERVER_CHANNEL *ch, uint32_t job_id, const unsigned char prev_hash[32], uint32_t nbits, uint32_t min_ntime);
+int datum_sv2_channel_activate_job(T_DATUM_SV2_CHANNEL_PROTO *ch, uint32_t job_id, const unsigned char prev_hash[32], uint32_t nbits, uint32_t min_ntime);
 
 typedef struct {
 	uint32_t sequence_number;
@@ -128,22 +128,22 @@ typedef struct {
 	uint32_t version;
 	const unsigned char *extranonce; // the rollable bytes of an extended share; none on a standard channel
 	unsigned int extranonce_len;
-} T_SV2_SERVER_SHARE;
+} T_DATUM_SV2_CHANNEL_SHARE;
 
 typedef struct {
 	bool accepted;                              // the share passes the layer's checks
-	char error_code[SV2_SERVER_ERROR_CODE_MAX]; // otherwise, the SubmitShares.Error code
+	char error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX]; // otherwise, the SubmitShares.Error code
 	bool known_job;                             // ref is valid: the share names a job the channel had
 	uint32_t ref;                               // that job's ref
 	bool block;                                 // the hash meets the network target
 	bool close;                                 // the channel can take no more shares and should be closed
 	unsigned char hash[32];                     // the share hash, when accepted or block
 	unsigned char extranonce[12];               // the full extranonce the share was mined with, when the job is known
-} T_SV2_SERVER_SHARE_RESULT;
+} T_DATUM_SV2_CHANNEL_SHARE_RESULT;
 
 // The protocol's checks on a share: the job it names, the extranonce size,
 // the version bits, the hash against the job's target, and that the same
 // share was not accepted before.
-void sv2_server_channel_check_share(T_SV2_SERVER_CHANNEL *ch, const T_SV2_SERVER_SHARE *s, T_SV2_SERVER_SHARE_RESULT *r);
+void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_SV2_CHANNEL_SHARE *s, T_DATUM_SV2_CHANNEL_SHARE_RESULT *r);
 
 #endif

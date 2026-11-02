@@ -178,10 +178,20 @@ static bool read_len_prefixed(T_SV2_READER *r, uint32_t len_width, uint32_t max_
 	uint8_t n8;
 	
 	switch (len_width) {
-		case 1: if (!sv2_read_u8(r, &n8)) return false; n = n8; break;
-		case 2: if (!sv2_read_u16(r, &n16)) return false; n = n16; break;
-		case 3: if (!sv2_read_u24(r, &n)) return false; break;
-		default: r->fail = true; return false;
+		case 1:
+			if (!sv2_read_u8(r, &n8)) return false;
+			n = n8;
+			break;
+		case 2:
+			if (!sv2_read_u16(r, &n16)) return false;
+			n = n16;
+			break;
+		case 3:
+			if (!sv2_read_u24(r, &n)) return false;
+			break;
+		default:
+			r->fail = true;
+			return false;
 	}
 	if (n > max_len) {
 		r->fail = true;
@@ -337,10 +347,18 @@ static bool write_len_prefixed(T_SV2_WRITER *w, uint32_t len_width, uint32_t max
 		return false;
 	}
 	switch (len_width) {
-		case 1: if (!sv2_write_u8(w, (uint8_t)b.len)) return false; break;
-		case 2: if (!sv2_write_u16(w, (uint16_t)b.len)) return false; break;
-		case 3: if (!sv2_write_u24(w, b.len)) return false; break;
-		default: w->fail = true; return false;
+		case 1:
+			if (!sv2_write_u8(w, (uint8_t)b.len)) return false;
+			break;
+		case 2:
+			if (!sv2_write_u16(w, (uint16_t)b.len)) return false;
+			break;
+		case 3:
+			if (!sv2_write_u24(w, b.len)) return false;
+			break;
+		default:
+			w->fail = true;
+			return false;
 	}
 	return sv2_write_bytes(w, b.data, b.len);
 }

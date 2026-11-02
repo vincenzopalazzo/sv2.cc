@@ -206,9 +206,9 @@ transport's: what the mining protocol keeps per channel and decides about
 it, apart from the DATUM job pipeline that feeds it. Per channel, the
 gateway opens it (the layer picks the extranonce prefix; the gateway's
 starting difficulty goes in as the first target), tells it every target
-change (`sv2_server_channel_set_target()`, next to the `SetTarget` it
+change (`datum_sv2_channel_set_target()`, next to the `SetTarget` it
 sends), hands it every job as the bytes of the `NewExtendedMiningJob` it
-sends (`T_SV2_SERVER_JOB`, with the gateway's packed job reference), has
+sends (`T_DATUM_SV2_CHANNEL_JOB`, with the gateway's packed job reference), has
 it activate a future job with the chain tip (next to `SetNewPrevHash`),
 and asks it about every share. The answer to a share is accepted or an
 error code, the job's reference, the share hash, the full 12 byte

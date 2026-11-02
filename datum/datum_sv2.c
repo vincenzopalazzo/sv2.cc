@@ -31,8 +31,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/resource.h>
-#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -64,10 +62,6 @@ static bool sv2_authority_ready = false;
 //   bits  8..15  coinbase index (255 = subsidy-only empty coinbase)
 //   bit  16      quick diff job (coinbase tail tweaked, target from quickdiff)
 //   bit  17      empty (new block) job
-#define SV2_JOB_FLAG_QUICKDIFF DATUM_SV2_JOB_FLAG_QUICKDIFF
-#define SV2_JOB_FLAG_EMPTY DATUM_SV2_JOB_FLAG_EMPTY
-#define SV2_JOB_ID(gidx, cbidx, flags) datum_sv2_job_id_pack((gidx), (cbidx), (flags))
-
 uint32_t datum_sv2_job_id_pack(unsigned int gidx, unsigned int cbidx, unsigned int flags) {
 	return ((uint32_t)gidx & 0xFFu) | (((uint32_t)cbidx & 0xFFu) << 8) | (((uint32_t)flags & 0xFFu) << 16);
 }
@@ -81,8 +75,8 @@ bool datum_sv2_job_id_unpack(uint32_t job_id, unsigned int *gidx, unsigned int *
 	*flags = (job_id >> 16) & 0xFFu;
 	if (job_id >> 24) return false;
 	if (*gidx >= MAX_STRATUM_JOBS) return false;
-	if (*flags & ~(unsigned int)(SV2_JOB_FLAG_QUICKDIFF | SV2_JOB_FLAG_EMPTY)) return false;
-	if (*flags & SV2_JOB_FLAG_EMPTY) {
+	if (*flags & ~(unsigned int)(DATUM_SV2_JOB_FLAG_QUICKDIFF | DATUM_SV2_JOB_FLAG_EMPTY)) return false;
+	if (*flags & DATUM_SV2_JOB_FLAG_EMPTY) {
 		if (*cbidx != 255) return false;
 	} else {
 		if (*cbidx >= MAX_COINBASE_TYPES) return false;
@@ -109,6 +103,7 @@ static int load_authority_key(const char *path) {
 	if (!f) return -1;
 	if (!fgets(hex, sizeof(hex), f)) {
 		fclose(f);
+		sodium_memzero(hex, sizeof(hex));
 		return -2;
 	}
 	fclose(f);
@@ -116,10 +111,12 @@ static int load_authority_key(const char *path) {
 	for (i = 0; i < 32; i++) {
 		hi = hexnib(hex[i * 2]);
 		lo = hexnib(hex[i * 2 + 1]);
-		if (hi < 0 || lo < 0) return -3;
+		if (hi < 0 || lo < 0) break;
 		sv2_authority_sk[i] = (unsigned char)((hi << 4) | lo);
 	}
-	return 0;
+	// the secret's hex goes like save_authority_key()'s copy does
+	sodium_memzero(hex, sizeof(hex));
+	return (i == 32) ? 0 : -3;
 }
 
 static int save_authority_key(const char *path) {
@@ -313,7 +310,7 @@ static int sv2_send_set_target(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch) 
 	get_target_from_diff(t.maximum_target, m->current_diff);
 	m->last_sent_diff = m->current_diff;
 	// the jobs that follow are checked against it
-	if (sv2_server_channel_set_target(ch->proto, t.maximum_target) < 0) return -1;
+	if (datum_sv2_channel_set_target(ch->proto, t.maximum_target) < 0) return -1;
 	return sv2_queue_frame(c, sv2_msg_set_target_encode(td->frame, sizeof(td->frame), &t));
 }
 
@@ -325,7 +322,9 @@ static int sv2_send_set_target(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch) 
 
 // The channel slot sits in bits 12..21 of the session id, next to a client
 // slot that has to fit in bits 0..11.
-_Static_assert(MAX_CLIENTS_THREAD <= 4096 && MAX_THREADS + 512 <= 1024, "datum_sv2_session_id() packs the client slot in 12 bits and the thread id, offset by 512, in 10");
+#if MAX_CLIENTS_THREAD > 4096 || MAX_THREADS + 512 > 1024
+#error "datum_sv2_session_id() packs the client slot in 12 bits and the thread id, offset by 512, in 10"
+#endif
 
 uint32_t datum_sv2_session_id(int thread_id, int cid, int slot) {
 	// Same construction as get_new_session_id(), offset so an SV2 thread can
@@ -413,7 +412,7 @@ static void sv2_channel_close(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch) {
 	cl->channels[sv2_session_id_slot(ch->channel_id)] = NULL;
 	cl->channel_count--;
 	if (!cl->channel_count) cl->no_channel_since_tsms = td->sdata.loop_tsms;
-	sv2_server_channel_close(ch->proto);
+	datum_sv2_channel_close(ch->proto);
 	ch->proto = NULL;
 	sv2_channel_release(cl, ch);
 }
@@ -549,9 +548,9 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	T_DATUM_STRATUM_JOB *j = td->sdata.cur_stratum_job;
 	T_DATUM_MINER_DATA *m = &ch->m;
 	T_DATUM_STRATUM_COINBASE *cb;
-	static __thread unsigned char prefix[STRATUM_COINBASE1_MAX_LEN / 2 + 16];
+	unsigned char prefix[STRATUM_COINBASE1_MAX_LEN / 2 + 16];
 	unsigned char merkle_root[32];
-	T_SV2_SERVER_JOB job;
+	T_DATUM_SV2_CHANNEL_JOB job;
 	unsigned int cbselect;
 	unsigned int flags = 0;
 	uint32_t job_id;
@@ -580,7 +579,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	if (new_block) {
 		cbselect = 255;
 		cb = &j->subsidy_only_coinbase;
-		flags |= SV2_JOB_FLAG_EMPTY;
+		flags |= DATUM_SV2_JOB_FLAG_EMPTY;
 	} else {
 		cbselect = 0;
 		if (j->job_state >= JOB_STATE_FULL_PRIORITY_WAIT_COINBASER && td->sdata.full_coinbase_ready) {
@@ -616,7 +615,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	} else {
 		m->quickdiff_active = true;
 		m->quickdiff_value = m->last_sent_diff;
-		flags |= SV2_JOB_FLAG_QUICKDIFF;
+		flags |= DATUM_SV2_JOB_FLAG_QUICKDIFF;
 	}
 	
 	prefix_len = sv2_build_prefix(j, cb, m->last_sent_diff, quickdiff, prefix);
@@ -634,8 +633,8 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	job.coinbase_suffix_len = cb->coinb2_len;
 	job.merkle_path = (const unsigned char *)j->merklebranches_bin;
 	job.merkle_path_count = new_block ? 0 : (unsigned int)j->merklebranch_count;
-	job.ref = SV2_JOB_ID(j->global_index, cbselect, flags);
-	if (sv2_server_channel_new_job(ch->proto, &job, &job_id, merkle_root) < 0) {
+	job.ref = datum_sv2_job_id_pack(j->global_index, cbselect, flags);
+	if (datum_sv2_channel_new_job(ch->proto, &job, &job_id, merkle_root) < 0) {
 		DLOG_ERROR("SV2 channel %08x of client %s: the channel layer refused job %u/%u", ch->channel_id, c->rem_host, j->global_index, cbselect);
 		return -1;
 	}
@@ -672,7 +671,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 		memcpy(p.prev_hash, j->prevhash_bin, 32);
 		p.min_ntime = (uint32_t)j->block_template->curtime;
 		p.nbits = j->nbits_uint;
-		if (sv2_server_channel_activate_job(ch->proto, job_id, p.prev_hash, p.nbits, p.min_ntime) < 0) return -1;
+		if (datum_sv2_channel_activate_job(ch->proto, job_id, p.prev_hash, p.nbits, p.min_ntime) < 0) return -1;
 		if (sv2_queue_frame(c, sv2_msg_set_new_prev_hash_encode(td->frame, sizeof(td->frame), &p)) < 0) return -1;
 		memcpy(ch->active_prevhash, j->prevhash_bin, 32);
 		ch->active_nbits = j->nbits_uint;
@@ -687,8 +686,8 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 // Shares
 /////////////////////////////////
 
-// ch is NULL for a share on a channel the client does not have; it is
-// answered on the channel id it named and counted nowhere.
+// A share on a channel the client does not have is answered by
+// sv2_send_share_error() on the channel id it named, and counted nowhere.
 static int sv2_reject_share(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, uint32_t seq, uint64_t diff, const char *code) {
 	ch->m.share_count_rejected++;
 	ch->m.share_diff_rejected += diff;
@@ -703,8 +702,9 @@ static int sv2_reject_share(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, uin
 static int sv2_handle_share(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, uint32_t seq, uint32_t job_id, uint32_t nonce_val, uint32_t ntime_val, uint32_t bver, T_SV2_BYTES extranonce) {
 	T_DATUM_SV2_THREAD_DATA *td = (T_DATUM_SV2_THREAD_DATA *)c->datum_thread->app_thread_data;
 	T_DATUM_MINER_DATA *m = &ch->m;
-	T_SV2_SERVER_SHARE s;
-	T_SV2_SERVER_SHARE_RESULT r;
+	T_DATUM_SV2_CHANNEL_SHARE s;
+	T_DATUM_SV2_CHANNEL_SHARE_RESULT r;
+	T_SV2_MSG_SUBMIT_SHARES_SUCCESS ok;
 	T_DATUM_STRATUM_JOB *job;
 	T_DATUM_STRATUM_COINBASE *cb;
 	unsigned int g_job_index, coinbase_index, flags;
@@ -712,7 +712,7 @@ static int sv2_handle_share(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, uin
 	bool was_block = false;
 	unsigned char block_header[80];
 	unsigned char digest_temp[32];
-	static __thread unsigned char full_cb_txn[MAX_COINBASE_TXN_SIZE_BYTES];
+	unsigned char full_cb_txn[MAX_COINBASE_TXN_SIZE_BYTES];
 	char new_notify_blockhash[65];
 	char username_buf[0x100];
 	const char *username_s = m->last_auth_username;
@@ -727,7 +727,7 @@ static int sv2_handle_share(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, uin
 	s.version = bver;
 	s.extranonce = extranonce.data;
 	s.extranonce_len = extranonce.len;
-	sv2_server_channel_check_share(ch->proto, &s, &r);
+	datum_sv2_channel_check_share(ch->proto, &s, &r);
 	
 	if (r.close) {
 		// the layer can no longer tell a repeated share from a new one
@@ -744,8 +744,8 @@ static int sv2_handle_share(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, uin
 	if (!datum_sv2_job_id_unpack(r.ref, &g_job_index, &coinbase_index, &flags)) {
 		return sv2_reject_share(c, ch, seq, m->last_sent_diff, SV2_ERROR_INVALID_JOB_ID);
 	}
-	quickdiff = (flags & SV2_JOB_FLAG_QUICKDIFF) != 0;
-	empty_work = (flags & SV2_JOB_FLAG_EMPTY) != 0;
+	quickdiff = (flags & DATUM_SV2_JOB_FLAG_QUICKDIFF) != 0;
+	empty_work = (flags & DATUM_SV2_JOB_FLAG_EMPTY) != 0;
 	job = global_cur_stratum_jobs[g_job_index];
 	if (!job || ch->job_tsms_sent[g_job_index] != job->tsms) {
 		return sv2_reject_share(c, ch, seq, m->last_sent_diff, SV2_ERROR_INVALID_JOB_ID);
@@ -826,14 +826,11 @@ static int sv2_handle_share(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, uin
 		datum_protocol_pow_submit(c, job, username_s, was_block, empty_work, quickdiff, block_header, job_diff, full_cb_txn, cb, r.extranonce, (unsigned char)coinbase_index);
 	}
 	
-	{
-		T_SV2_MSG_SUBMIT_SHARES_SUCCESS ok;
-		ok.channel_id = ch->channel_id;
-		ok.last_sequence_number = seq;
-		ok.new_submits_accepted_count = 1;
-		ok.new_shares_sum = job_diff;
-		if (sv2_queue_frame(c, sv2_msg_submit_shares_success_encode(td->frame, sizeof(td->frame), &ok)) < 0) return -1;
-	}
+	ok.channel_id = ch->channel_id;
+	ok.last_sequence_number = seq;
+	ok.new_submits_accepted_count = 1;
+	ok.new_shares_sum = job_diff;
+	if (sv2_queue_frame(c, sv2_msg_submit_shares_success_encode(td->frame, sizeof(td->frame), &ok)) < 0) return -1;
 	
 	m->share_diff_accepted += job_diff;
 	m->share_count_accepted++;
@@ -891,6 +888,7 @@ static int sv2_handle_setup_connection(T_DATUM_CLIENT_DATA *c, const T_SV2_MSG_S
 	T_DATUM_MINER_DATA *fm = &cl->first.m;
 	T_SV2_MSG_SETUP_CONNECTION_SUCCESS ok;
 	char vendor[64], firmware[64];
+	char raw[130];
 	
 	if (cl->state != DATUM_SV2_STATE_SETUP) return -1;
 	
@@ -900,15 +898,12 @@ static int sv2_handle_setup_connection(T_DATUM_CLIENT_DATA *c, const T_SV2_MSG_S
 	
 	// Strings from the wire are only used after the same character filter
 	// V1 applies to user agents, so they cannot forge log lines.
-	{
-		char raw[130];
-		vendor[0] = 0;
-		firmware[0] = 0;
-		if (sv2_str_copy(raw, sizeof(raw), m->vendor)) strncpy_uachars(vendor, raw, sizeof(vendor) - 1);
-		if (sv2_str_copy(raw, sizeof(raw), m->firmware)) strncpy_uachars(firmware, raw, sizeof(firmware) - 1);
-		vendor[sizeof(vendor) - 1] = 0;
-		firmware[sizeof(firmware) - 1] = 0;
-	}
+	vendor[0] = 0;
+	firmware[0] = 0;
+	if (sv2_str_copy(raw, sizeof(raw), m->vendor)) strncpy_uachars(vendor, raw, sizeof(vendor) - 1);
+	if (sv2_str_copy(raw, sizeof(raw), m->firmware)) strncpy_uachars(firmware, raw, sizeof(firmware) - 1);
+	vendor[sizeof(vendor) - 1] = 0;
+	firmware[sizeof(firmware) - 1] = 0;
 	
 	// Feed the V1 fingerprinting the same way a user agent would, so the
 	// coinbase size and any per-model minimum difficulty carry over.  No
@@ -949,7 +944,12 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 	const int max_channels = datum_config.stratum_v2_max_channels_per_connection;
 	T_DATUM_SV2_CHANNEL *ch;
 	T_DATUM_MINER_DATA *m;
+	T_DATUM_SV2_CHANNEL_OPEN o;
 	char username[sizeof(ch->m.last_auth_username)];
+	char error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX];
+	unsigned char target[32];
+	const unsigned char *prefix;
+	unsigned int prefix_len;
 	uint32_t sid;
 	uint64_t d, max_diff;
 	int len, slot, i;
@@ -1028,24 +1028,19 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 	
 	// the channel layer's side: the extranonce prefix, and the rules of the
 	// protocol on the request
-	{
-		T_SV2_SERVER_CHANNEL_OPEN o;
-		unsigned char target[32];
-		char error_code[SV2_SERVER_ERROR_CODE_MAX];
-		get_target_from_diff(target, m->current_diff);
-		o.extended = extended;
-		o.channel_id = sid;
-		o.user_identity = username;
-		o.nominal_hash_rate = nominal_hash_rate;
-		o.max_target = max_target;
-		o.min_extranonce_size = min_extranonce_size;
-		o.target = target;
-		ch->proto = sv2_server_channel_open(c->datum_thread->thread_id, m, &o, error_code);
-		if (!ch->proto) {
-			DLOG_INFO("SV2 client %s: channel refused by the channel layer (%s)", c->rem_host, error_code);
-			sv2_channel_release(cl, ch);
-			return sv2_send_open_channel_error(c, request_id, error_code);
-		}
+	get_target_from_diff(target, m->current_diff);
+	o.extended = extended;
+	o.channel_id = sid;
+	o.user_identity = username;
+	o.nominal_hash_rate = nominal_hash_rate;
+	o.max_target = max_target;
+	o.min_extranonce_size = min_extranonce_size;
+	o.target = target;
+	ch->proto = datum_sv2_channel_open(c->datum_thread->thread_id, m, &o, error_code);
+	if (!ch->proto) {
+		DLOG_INFO("SV2 client %s: channel refused by the channel layer (%s)", c->rem_host, error_code);
+		sv2_channel_release(cl, ch);
+		return sv2_send_open_channel_error(c, request_id, error_code);
 	}
 	
 	m->subscribed = true;
@@ -1062,27 +1057,24 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 	if (slot >= cl->slots_used) cl->slots_used = slot + 1;
 	cl->next_slot = (slot + 1) % max_channels;
 	
-	{
-		unsigned int prefix_len;
-		const unsigned char *prefix = sv2_server_channel_extranonce_prefix(ch->proto, &prefix_len);
-		if (extended) {
-			T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS ok;
-			ok.request_id = request_id;
-			ok.channel_id = ch->channel_id;
-			get_target_from_diff(ok.target, m->current_diff);
-			ok.extranonce_size = sv2_server_channel_extranonce_size(ch->proto);
-			ok.extranonce_prefix = sv2_bytes(prefix, prefix_len);
-			ok.group_channel_id = 0; // no group channels: nothing is ever sent to one
-			len = sv2_msg_open_extended_mining_channel_success_encode(td->frame, sizeof(td->frame), &ok);
-		} else {
-			T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS ok;
-			ok.request_id = request_id;
-			ok.channel_id = ch->channel_id;
-			get_target_from_diff(ok.target, m->current_diff);
-			ok.extranonce_prefix = sv2_bytes(prefix, prefix_len);
-			ok.group_channel_id = 0; // no group channels: nothing is ever sent to one
-			len = sv2_msg_open_standard_mining_channel_success_encode(td->frame, sizeof(td->frame), &ok);
-		}
+	prefix = datum_sv2_channel_extranonce_prefix(ch->proto, &prefix_len);
+	if (extended) {
+		T_SV2_MSG_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS ok;
+		ok.request_id = request_id;
+		ok.channel_id = ch->channel_id;
+		get_target_from_diff(ok.target, m->current_diff);
+		ok.extranonce_size = datum_sv2_channel_extranonce_size(ch->proto);
+		ok.extranonce_prefix = sv2_bytes(prefix, prefix_len);
+		ok.group_channel_id = 0; // no group channels: nothing is ever sent to one
+		len = sv2_msg_open_extended_mining_channel_success_encode(td->frame, sizeof(td->frame), &ok);
+	} else {
+		T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS ok;
+		ok.request_id = request_id;
+		ok.channel_id = ch->channel_id;
+		get_target_from_diff(ok.target, m->current_diff);
+		ok.extranonce_prefix = sv2_bytes(prefix, prefix_len);
+		ok.group_channel_id = 0; // no group channels: nothing is ever sent to one
+		len = sv2_msg_open_standard_mining_channel_success_encode(td->frame, sizeof(td->frame), &ok);
 	}
 	m->last_sent_diff = m->current_diff;
 	if (sv2_queue_frame(c, len) < 0) return -1;
@@ -1147,16 +1139,14 @@ static int sv2_handle_frame(T_DATUM_CLIENT_DATA *c, const unsigned char *frame, 
 		}
 		case SV2_MSG_UPDATE_CHANNEL: {
 			const T_SV2_MSG_UPDATE_CHANNEL *u = &m.u.update_channel;
+			char error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX];
 			uint64_t d;
 			ch = sv2_channel_find(c, u->channel_id);
 			if (!ch) return sv2_send_update_channel_error(c, u->channel_id, SV2_ERROR_INVALID_CHANNEL_ID);
 			d = datum_sv2_diff_from_max_target(u->maximum_target);
 			if (d == DATUM_SV2_DIFF_UNREACHABLE) return sv2_send_update_channel_error(c, u->channel_id, SV2_ERROR_MAX_TARGET_OUT_OF_RANGE);
-			{
-				char error_code[SV2_SERVER_ERROR_CODE_MAX];
-				if (sv2_server_channel_update(ch->proto, u->nominal_hash_rate, u->maximum_target, error_code) < 0) {
-					return sv2_send_update_channel_error(c, u->channel_id, error_code);
-				}
+			if (datum_sv2_channel_update(ch->proto, u->nominal_hash_rate, u->maximum_target, error_code) < 0) {
+				return sv2_send_update_channel_error(c, u->channel_id, error_code);
 			}
 			ch->m.forced_high_min_diff = (d > cl->fingerprint_min_diff) ? d : cl->fingerprint_min_diff;
 			if (ch->m.current_diff < ch->m.forced_high_min_diff) {
@@ -1284,7 +1274,7 @@ void datum_sv2_socket_thread_init(T_DATUM_THREAD_DATA *my) {
 	
 	datum_stratum_dupes_init(&td->sdata);
 	
-	if (sv2_server_channel_thread_init(my->thread_id) != 0) {
+	if (datum_sv2_channel_thread_init(my->thread_id) != 0) {
 		DLOG_FATAL("Could not set up the SV2 channel layer for thread %d", my->thread_id);
 		panic_from_thread(__LINE__);
 		return;
@@ -1387,17 +1377,17 @@ static void sv2_send_pending_jobs(T_DATUM_THREAD_DATA *my) {
 	td->has_pending_jobs = left;
 }
 
-// V1's idle rules, per channel.  A channel V1 would kick is closed; a
-// connection whose every channel would be kicked is dropped, which for a
-// connection with one channel is exactly what V1 does.  A connection that
-// never opened a channel is V1's client that never subscribes.  One whose
-// channels have all closed, a proxy whose miners have left, is treated as
 // Why a channel is past the stratum idle timeouts, or NULL
 static const char *sv2_channel_idle_reason(const T_DATUM_SV2_CHANNEL *ch, uint64_t tsms2, uint64_t tsms3) {
 	if (ch->m.share_count_accepted > 0) return ch->m.stats.last_share_tsms < tsms3 ? "idle-since-last-share" : NULL;
 	return ch->m.subscribe_tsms < tsms2 ? "idle-without-shares" : NULL;
 }
 
+// V1's idle rules, per channel.  A channel V1 would kick is closed; a
+// connection whose every channel would be kicked is dropped, which for a
+// connection with one channel is exactly what V1 does.  A connection that
+// never opened a channel is V1's client that never subscribes.  One whose
+// channels have all closed, a proxy whose miners have left, is treated as
 // a subscribed V1 client that sends no shares: dropped
 // idle_timeout_no_shares seconds after its last channel closed.
 static void sv2_idle_kicks(T_DATUM_THREAD_DATA *my, uint64_t tsms, uint64_t tsms2, uint64_t tsms3) {
@@ -1677,6 +1667,7 @@ void datum_sv2_shutdown_all(void) {
 void *datum_sv2_socket_server(void *arg) {
 	T_DATUM_SOCKET_APP *app;
 	T_DATUM_SV2_CHANNEL **channel_tables;
+	T_DATUM_SV2_CHANNEL *channel_pool;
 	pthread_t listener;
 	int i, j, ret;
 	uint64_t ram_allocated = 0;
@@ -1743,7 +1734,6 @@ void *datum_sv2_socket_server(void *arg) {
 	// beyond each connection's first, allocated now so that nothing is
 	// while miners are served
 	channel_tables = calloc((size_t)app->max_threads * (size_t)app->max_clients_thread * (size_t)datum_config.stratum_v2_max_channels_per_connection, sizeof(*channel_tables));
-	T_DATUM_SV2_CHANNEL *channel_pool;
 	if (!channel_tables) {
 		DLOG_FATAL("Could not allocate memory for Stratum V2 server channel tables!");
 		panic_from_thread(__LINE__);
@@ -1761,7 +1751,7 @@ void *datum_sv2_socket_server(void *arg) {
 		channel_pool[i].next_free = sv2_channel_free;
 		sv2_channel_free = &channel_pool[i];
 	}
-	if (sv2_server_channel_layer_init(app->max_threads, datum_config.stratum_v2_max_clients) != 0) {
+	if (datum_sv2_channel_layer_init(app->max_threads, datum_config.stratum_v2_max_clients) != 0) {
 		DLOG_FATAL("Could not allocate memory for the Stratum V2 channel layer!");
 		panic_from_thread(__LINE__);
 		return NULL;
