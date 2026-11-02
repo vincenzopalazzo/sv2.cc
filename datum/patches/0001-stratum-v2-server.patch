@@ -2,11 +2,12 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 5634b69..78df40c 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -33,10 +33,18 @@ add_executable(datum_gateway
+@@ -33,10 +33,19 @@ add_executable(datum_gateway
  	src/datum_stratum_tests.c
  	src/datum_stratum_dupes_tests.c
  	src/datum_submitblock.c
 +	src/datum_sv2.c
++	src/datum_sv2_channel.c
 +	src/datum_sv2_tests.c
  	src/datum_utils.c
  	src/datum_utils_tests.c

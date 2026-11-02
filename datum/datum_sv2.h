@@ -27,21 +27,24 @@
 // Stratum V2 mining-protocol server for DATUM Gateway.
 //
 // A second socket app next to the Stratum V1 server: same epoll thread
-// pool, same job pipeline, same share validation and DATUM pool
-// submission, but the wire protocol is SV2 over Noise.  A connection opens
-// up to stratum_v2.max_channels_per_connection mining channels, extended
-// or standard, each with an extranonce layout that matches what DATUM
-// already uses on V1:
+// pool, same job pipeline, same DATUM pool submission, but the wire
+// protocol is SV2 over Noise.  A connection opens up to
+// stratum_v2.max_channels_per_connection mining channels, extended or
+// standard, each with an extranonce layout that matches what DATUM already
+// uses on V1:
 //
-//   extended:  extranonce_prefix = 4 byte session id, 8 rollable bytes
-//   standard:  extranonce_prefix = 4 byte session id + 8 fixed bytes
+//   extended:  extranonce_prefix = 4 bytes, 8 rollable bytes
+//   standard:  extranonce_prefix = 4 bytes + 8 fixed bytes
 //
 // so the 12 byte extranonce, the coinbase parts and the DATUM protocol
 // share path are untouched.  Every channel is a miner of its own to DATUM:
-// it has its own session id, and with it its own extranonce prefix and
-// channel id.  The session id is V1's construction with the channel's slot
-// on the connection in bits V1 never sets (datum_sv2_session_id()), so the
-// first channel of a connection gets the id a one-channel client always had.
+// it has its own session id, which is its channel id.  The session id is
+// V1's construction with the channel's slot on the connection in bits V1
+// never sets (datum_sv2_session_id()), so the first channel of a
+// connection gets the id a one-channel client always had.  The channel
+// layer (datum_sv2_channel.h) owns the prefix, the job ids and the share
+// checks: the default build's makes the prefix from the session id, the
+// SRI build's lets channels_sv2 allocate it.
 
 #include <secp256k1.h>
 #include <stdbool.h>
@@ -49,6 +52,7 @@
 
 #include "datum_sockets.h"
 #include "datum_stratum.h"
+#include "datum_sv2_channel.h"
 #include "sv2_noise.h"
 
 // Largest plaintext frame we accept from a miner.  SetupConnection with
@@ -105,16 +109,18 @@ typedef struct T_DATUM_SV2_CHANNEL {
 	
 	bool extended;
 	uint32_t channel_id;      // also the session id (m.sid)
-	uint16_t extranonce_size; // rollable bytes the miner owns
-	unsigned char extranonce_prefix[12];
-	unsigned char extranonce_prefix_len;
+	
+	// the channel layer's side of the channel: extranonce prefix, job ids,
+	// share checks (datum_sv2_channel.h)
+	T_SV2_SERVER_CHANNEL *proto;
 	
 	// a job could not be queued because the write buffer was full; the
 	// thread loop sends the channel the current job once there is room
 	bool job_pending;
 	
-	// job->tsms at the time each job index was sent, so a share against a
-	// recycled index is rejected instead of validated against the wrong job
+	// job->tsms at the time each job index was sent, so the reference a
+	// share comes back with is never resolved to a job that has recycled
+	// the index since
 	uint64_t job_tsms_sent[MAX_STRATUM_JOBS];
 	
 	// previous block hash and nbits the channel last received in

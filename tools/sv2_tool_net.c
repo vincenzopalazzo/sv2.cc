@@ -84,6 +84,8 @@ int sv2_tool_accept(int listen_fd) {
 	return fd;
 }
 
+int sv2_tool_connect_rcvbuf = 0;
+
 int sv2_tool_connect(const char *host, uint16_t port) {
 	struct addrinfo hints, *res, *p;
 	char portstr[8];
@@ -98,6 +100,8 @@ int sv2_tool_connect(const char *host, uint16_t port) {
 	for (p = res; p; p = p->ai_next) {
 		fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
 		if (fd < 0) continue;
+		// before connect, so the window the peer is told is this small too
+		if (sv2_tool_connect_rcvbuf > 0) setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sv2_tool_connect_rcvbuf, sizeof(sv2_tool_connect_rcvbuf));
 		if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
 		close(fd);
 		fd = -1;

@@ -1,0 +1,289 @@
+//! Server-side mining channels through `channels_sv2`, laid out the way
+//! sv2-uniffi's `channels` module is: an extranonce allocator and, as
+//! opaque objects, an extended and a standard server channel.
+//!
+//! The application keeps everything that is its own (for DATUM Gateway:
+//! the coinbase per difficulty tier, vardiff, the pool submission) and
+//! hands a channel each job as the bytes of the `NewExtendedMiningJob` it
+//! sends, a `Sv2SriPrebuiltJob` (`channels_sv2::server::jobs::PrebuiltJob`).
+//! The crate allocates the extranonce prefix, issues the job ids, keeps the
+//! future, active, past and stale jobs with the target each was sent at,
+//! and validates the shares: unknown or stale job id, extranonce size,
+//! version bits, ntime against the tip, the job's target, duplicates, and
+//! whether the hash meets the network target.
+//!
+//! Status codes: `SV2_SRI_OK`, `SV2_SRI_SHARE_VALID` or `SV2_SRI_SHARE_BLOCK`
+//! from share validation, or a negative `SV2_SRI_ERR_CH_*` /
+//! `SV2_SRI_ERR_SHARE_*` code.  `sv2_sri_channel_error_code()` gives the
+//! spec's error-code string for one, as the crate defines it, for the error
+//! reply.  The channel objects are not thread safe: a channel and the
+//! allocator it came from belong to one thread.
+
+use crate::ffi::Sv2SriBytes;
+
+pub mod extranonce;
+pub mod server;
+
+pub use extranonce::*;
+pub use server::*;
+
+/// A share that passes
+pub const SV2_SRI_SHARE_VALID: i32 = 1;
+/// A share that passes and meets the network target
+pub const SV2_SRI_SHARE_BLOCK: i32 = 2;
+
+/// `max_target` is zero: "max-target-out-of-range"
+pub const SV2_SRI_ERR_CH_MAX_TARGET: i32 = -20;
+/// The nominal hashrate gives no target: "invalid-nominal-hashrate"
+pub const SV2_SRI_ERR_CH_NOMINAL_HASHRATE: i32 = -21;
+/// More rollable bytes asked for than the allocator leaves:
+/// "min-extranonce-size-too-large"
+pub const SV2_SRI_ERR_CH_EXTRANONCE_SIZE: i32 = -22;
+/// The allocator has no prefix left: "channel-capacity-exhausted"
+pub const SV2_SRI_ERR_CH_CAPACITY: i32 = -23;
+/// No future job with that id
+pub const SV2_SRI_ERR_CH_JOB_ID: i32 = -24;
+/// A non-future job before the channel has a chain tip
+pub const SV2_SRI_ERR_CH_CHAIN_TIP: i32 = -25;
+/// The job's bytes do not form a coinbase around the extranonce slot
+pub const SV2_SRI_ERR_CH_COINBASE: i32 = -26;
+/// A zero target
+pub const SV2_SRI_ERR_CH_TARGET: i32 = -27;
+/// Another channel error, one of the crate's own invariants
+pub const SV2_SRI_ERR_CH_OTHER: i32 = -28;
+
+/// The share is invalid for another reason: "invalid-share"
+pub const SV2_SRI_ERR_SHARE_INVALID: i32 = -30;
+/// The share is on a job of a previous chain tip: "stale-share"
+pub const SV2_SRI_ERR_SHARE_STALE: i32 = -31;
+/// The channel never had that job, or no longer does: "invalid-job-id"
+pub const SV2_SRI_ERR_SHARE_JOB_ID: i32 = -32;
+/// The hash is above the job's target: "difficulty-too-low"
+pub const SV2_SRI_ERR_SHARE_TARGET: i32 = -33;
+/// The version differs where the job allows no rolling:
+/// "version-rolling-not-allowed"
+pub const SV2_SRI_ERR_SHARE_VERSION: i32 = -34;
+/// A rolled bit outside the general-purpose ones:
+/// "invalid-non-rollable-version-bit"
+pub const SV2_SRI_ERR_SHARE_VERSION_BIT: i32 = -35;
+/// The hash was accepted before under this chain tip: "duplicate-share"
+pub const SV2_SRI_ERR_SHARE_DUPLICATE: i32 = -36;
+/// The extranonce is not the channel's rollable size: "bad-extranonce-size"
+pub const SV2_SRI_ERR_SHARE_EXTRANONCE_SIZE: i32 = -37;
+/// The channel has no chain tip yet, so no job can be active
+pub const SV2_SRI_ERR_SHARE_NO_CHAIN_TIP: i32 = -38;
+/// The accepted-share set is full for this chain tip: forgetting a hash
+/// would let a share be credited twice, so the channel has to be closed
+pub const SV2_SRI_ERR_SHARE_BUDGET: i32 = -39;
+
+/// What OpenStandardMiningChannel or OpenExtendedMiningChannel asked for,
+/// and the server's policy for the channel
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Sv2SriChannelOpen {
+    /// The server's id for the channel
+    pub channel_id: u32,
+    /// `user_identity` as sent; UTF-8
+    pub user_identity: Sv2SriBytes,
+    /// `nominal_hash_rate` as sent.  It has to give a target: zero does not.
+    pub nominal_hash_rate: f32,
+    /// `max_target` as sent: 32 bytes as on the wire
+    pub max_target: *const u8,
+    /// Extended channels: the rollable bytes asked for
+    /// (`min_extranonce_size`); at most what the allocator leaves
+    pub min_extranonce_size: u16,
+    /// How many accepted shares one SubmitShares.Success acknowledges
+    pub share_batch_size: u32,
+    /// The share rate the server's vardiff aims at, which sizes the set of
+    /// accepted hashes kept for the duplicate check
+    pub expected_shares_per_minute: f32,
+}
+
+/// A job as the bytes of the NewExtendedMiningJob the server sends, used as
+/// given: no tag is added, nothing is parsed out of them.  The extranonce
+/// slot between prefix and suffix is the channel's full extranonce size,
+/// and the bytes around it must form a coinbase transaction.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Sv2SriPrebuiltJob {
+    /// Block header version
+    pub version: u32,
+    /// Coinbase bytes before the extranonce
+    pub coinbase_tx_prefix: Sv2SriBytes,
+    /// Coinbase bytes after the extranonce
+    pub coinbase_tx_suffix: Sv2SriBytes,
+    /// The merkle path, deepest first: a multiple of 32 bytes
+    pub merkle_path: Sv2SriBytes,
+}
+
+/// The spec's error code for a status, as the crate defines it: what goes
+/// in OpenMiningChannel.Error, UpdateChannel.Error or SubmitShares.Error.
+/// Empty for a status that has none.
+#[no_mangle]
+pub extern "C" fn sv2_sri_channel_error_code(status: i32) -> Sv2SriBytes {
+    use mining_sv2::*;
+    let s: &'static str = match status {
+        SV2_SRI_ERR_CH_MAX_TARGET => ERROR_CODE_OPEN_MINING_CHANNEL_MAX_TARGET_OUT_OF_RANGE,
+        SV2_SRI_ERR_CH_NOMINAL_HASHRATE => ERROR_CODE_OPEN_MINING_CHANNEL_INVALID_NOMINAL_HASHRATE,
+        SV2_SRI_ERR_CH_EXTRANONCE_SIZE => ERROR_CODE_OPEN_MINING_CHANNEL_MIN_EXTRANONCE_SIZE_TOO_LARGE,
+        SV2_SRI_ERR_CH_CAPACITY => ERROR_CODE_OPEN_MINING_CHANNEL_CHANNEL_CAPACITY_EXHAUSTED,
+        SV2_SRI_ERR_SHARE_INVALID => ERROR_CODE_SUBMIT_SHARES_INVALID_SHARE,
+        SV2_SRI_ERR_SHARE_STALE => ERROR_CODE_SUBMIT_SHARES_STALE_SHARE,
+        SV2_SRI_ERR_SHARE_JOB_ID => ERROR_CODE_SUBMIT_SHARES_INVALID_JOB_ID,
+        SV2_SRI_ERR_SHARE_TARGET => ERROR_CODE_SUBMIT_SHARES_DIFFICULTY_TOO_LOW,
+        SV2_SRI_ERR_SHARE_VERSION => ERROR_CODE_VERSION_ROLLING_NOT_ALLOWED,
+        SV2_SRI_ERR_SHARE_VERSION_BIT => ERROR_CODE_SUBMIT_SHARES_INVALID_NON_ROLLABLE_VERSION_BIT,
+        SV2_SRI_ERR_SHARE_DUPLICATE => ERROR_CODE_SUBMIT_SHARES_DUPLICATE_SHARE,
+        SV2_SRI_ERR_SHARE_EXTRANONCE_SIZE => ERROR_CODE_SUBMIT_SHARES_BAD_EXTRANONCE_SIZE,
+        _ => return Sv2SriBytes::EMPTY,
+    };
+    Sv2SriBytes::from_slice(s.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::messages::{Sv2SriSubmitSharesExtended, Sv2SriSubmitSharesStandard};
+    use crate::SV2_SRI_OK;
+
+    // A coinbase around a 12 byte extranonce slot in its scriptSig, split
+    // as the gateway splits DATUM's: the bytes before the slot and after.
+    fn coinbase() -> (Vec<u8>, Vec<u8>) {
+        let mut prefix = vec![1, 0, 0, 0, 1];
+        prefix.extend_from_slice(&[0; 32]);
+        prefix.extend_from_slice(&[0xff; 4]);
+        prefix.push(16); // scriptSig: 4 bytes of height push, then the slot
+        prefix.extend_from_slice(&[3, 0x10, 0x20, 0x30]);
+        let mut suffix = vec![0xff; 4]; // sequence
+        suffix.push(1); // one output
+        suffix.extend_from_slice(&[0; 8]);
+        suffix.extend_from_slice(&[1, 0x51]);
+        suffix.extend_from_slice(&[0; 4]);
+        (prefix, suffix)
+    }
+
+    fn open(channel_id: u32, max_target: &[u8; 32]) -> Sv2SriChannelOpen {
+        Sv2SriChannelOpen {
+            channel_id,
+            user_identity: Sv2SriBytes::from_slice(b"worker"),
+            nominal_hash_rate: 1.0e6,
+            max_target: max_target.as_ptr(),
+            min_extranonce_size: 8,
+            share_batch_size: 1,
+            expected_shares_per_minute: 8.0,
+        }
+    }
+
+    fn job(prefix: &[u8], suffix: &[u8]) -> Sv2SriPrebuiltJob {
+        Sv2SriPrebuiltJob {
+            version: 0x20000000,
+            coinbase_tx_prefix: Sv2SriBytes::from_slice(prefix),
+            coinbase_tx_suffix: Sv2SriBytes::from_slice(suffix),
+            merkle_path: Sv2SriBytes::EMPTY,
+        }
+    }
+
+    #[test]
+    fn extended_channel_serves_a_prebuilt_job_and_checks_shares() {
+        let easy = [0xffu8; 32];
+        let (prefix, suffix) = coinbase();
+        unsafe {
+            let a = sv2_sri_extranonce_allocator_new([0xaa, 0xbb].as_ptr(), 2, 12, 65535);
+            assert!(!a.is_null());
+            assert_eq!(sv2_sri_extranonce_allocator_rollable_size(a), 8);
+
+            let mut status = 99;
+            let ch = sv2_sri_extended_channel_new(a, &open(7, &easy), &mut status);
+            assert!(!ch.is_null());
+            assert_eq!(status, SV2_SRI_OK);
+            let mut p = [0u8; 12];
+            assert_eq!(sv2_sri_extended_channel_extranonce_prefix(ch, p.as_mut_ptr(), 12), 4);
+            assert_eq!(&p[..2], &[0xaa, 0xbb]);
+            assert_eq!(sv2_sri_extended_channel_set_target(ch, easy.as_ptr()), SV2_SRI_OK);
+
+            // the first job is a future one, activated by SetNewPrevHash
+            let mut job_id = 0;
+            assert_eq!(sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix, &suffix), true, &mut job_id), SV2_SRI_OK);
+            assert_eq!(sv2_sri_extended_channel_activate_job(ch, job_id + 1, [0u8; 32].as_ptr(), 0x1d00ffff, 1_700_000_000), SV2_SRI_ERR_CH_JOB_ID);
+            assert_eq!(sv2_sri_extended_channel_activate_job(ch, job_id, [0u8; 32].as_ptr(), 0x1d00ffff, 1_700_000_000), SV2_SRI_OK);
+
+            let extranonce = [1u8, 2, 3, 4, 5, 6, 7, 8];
+            let mut share = Sv2SriSubmitSharesExtended {
+                channel_id: 7,
+                sequence_number: 1,
+                job_id,
+                nonce: 42,
+                ntime: 1_700_000_001,
+                version: 0x20000000,
+                extranonce: Sv2SriBytes::from_slice(&extranonce),
+            };
+            let mut hash = [0u8; 32];
+            // the all-ones target takes any hash
+            assert_eq!(sv2_sri_extended_channel_validate_share(ch, &share, hash.as_mut_ptr()), SV2_SRI_SHARE_VALID);
+            assert_ne!(hash, [0u8; 32]);
+            assert_eq!(sv2_sri_extended_channel_validate_share(ch, &share, hash.as_mut_ptr()), SV2_SRI_ERR_SHARE_DUPLICATE);
+            share.job_id += 1;
+            assert_eq!(sv2_sri_extended_channel_validate_share(ch, &share, hash.as_mut_ptr()), SV2_SRI_ERR_SHARE_JOB_ID);
+            share.job_id = job_id;
+            share.extranonce = Sv2SriBytes::from_slice(&extranonce[..4]);
+            assert_eq!(sv2_sri_extended_channel_validate_share(ch, &share, hash.as_mut_ptr()), SV2_SRI_ERR_SHARE_EXTRANONCE_SIZE);
+            assert_eq!(
+                sv2_sri_channel_error_code(SV2_SRI_ERR_SHARE_EXTRANONCE_SIZE).as_slice().unwrap(),
+                b"bad-extranonce-size"
+            );
+
+            // a second job under the same tip is active at once
+            let mut second = 0;
+            assert_eq!(sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix, &suffix), false, &mut second), SV2_SRI_OK);
+            assert_ne!(second, job_id);
+            // bytes that are not a coinbase are refused
+            assert_eq!(sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix[..3], &suffix), false, &mut second), SV2_SRI_ERR_CH_COINBASE);
+
+            sv2_sri_extended_channel_free(ch);
+            sv2_sri_extranonce_allocator_free(a);
+        }
+    }
+
+    #[test]
+    fn standard_channel_computes_the_merkle_root() {
+        let easy = [0xffu8; 32];
+        let (prefix, suffix) = coinbase();
+        unsafe {
+            let a = sv2_sri_extranonce_allocator_new([0xaa, 0xbb].as_ptr(), 2, 12, 65535);
+            let mut status = 99;
+            let ch = sv2_sri_standard_channel_new(a, &open(9, &easy), &mut status);
+            assert!(!ch.is_null(), "{status}");
+            let mut p = [0u8; 12];
+            assert_eq!(sv2_sri_standard_channel_extranonce_prefix(ch, p.as_mut_ptr(), 12), 12);
+            assert_eq!(&p[..2], &[0xaa, 0xbb]);
+            assert_eq!(sv2_sri_standard_channel_set_target(ch, easy.as_ptr()), SV2_SRI_OK);
+
+            let (mut job_id, mut root) = (0, [0u8; 32]);
+            assert_eq!(
+                sv2_sri_standard_channel_prebuilt_job(ch, &job(&prefix, &suffix), true, &mut job_id, root.as_mut_ptr()),
+                SV2_SRI_OK
+            );
+            assert_ne!(root, [0u8; 32]);
+            assert_eq!(sv2_sri_standard_channel_activate_job(ch, job_id, [0u8; 32].as_ptr(), 0x1d00ffff, 1_700_000_000), SV2_SRI_OK);
+            let share = Sv2SriSubmitSharesStandard {
+                channel_id: 9,
+                sequence_number: 1,
+                job_id,
+                nonce: 1,
+                ntime: 1_700_000_000,
+                version: 0x20000000,
+            };
+            let mut hash = [0u8; 32];
+            assert_eq!(sv2_sri_standard_channel_validate_share(ch, &share, hash.as_mut_ptr()), SV2_SRI_SHARE_VALID);
+
+            // a zero max_target is refused at open
+            let mut status = 0;
+            assert!(sv2_sri_standard_channel_new(a, &open(10, &[0u8; 32]), &mut status).is_null());
+            assert_eq!(status, SV2_SRI_ERR_CH_MAX_TARGET);
+            assert_eq!(sv2_sri_channel_error_code(status).as_slice().unwrap(), b"max-target-out-of-range");
+
+            sv2_sri_standard_channel_free(ch);
+            sv2_sri_extranonce_allocator_free(a);
+        }
+    }
+}

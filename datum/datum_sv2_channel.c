@@ -1,0 +1,333 @@
+/*
+ *
+ * sv2.cc
+ * Stratum V2 in C for DATUM Gateway and the Bitaxe
+ *
+ * ---
+ *
+ * Copyright (c) 2026 Vincenzo Palazzo and contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ */
+
+// The default build's channel layer (datum_sv2_channel.h): the session id
+// is the extranonce prefix, laid out like V1's extranonce1; a job id is
+// the gateway's own reference, so the share path finds the DATUM job in it
+// without a table; a share is hashed from DATUM's job tables, the way
+// client_mining_submit() hashes a V1 share, and checked against the target
+// the job was sent at.
+
+// NOTE: Like the rest of DATUM Gateway this assumes a little endian host.
+
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "datum_logger.h"
+#include "datum_stratum.h"
+#include "datum_stratum_dupes.h"
+#include "datum_sv2.h"
+#include "datum_sv2_channel.h"
+#include "datum_utils.h"
+
+#include "sv2_msg_mining.h"
+
+// General purpose version bits a miner may roll (BIP 320)
+#define SV2_VERSION_ROLLING_MASK 0x1fffe000u
+
+struct T_SV2_SERVER_CHANNEL {
+	T_DATUM_MINER_DATA *m;
+	bool extended;
+	unsigned char extranonce_prefix[12];
+	unsigned char extranonce_prefix_len;
+	uint16_t extranonce_size;
+	
+	// the target of the jobs that follow; each job keeps its own in the
+	// miner data's job tables
+	unsigned char target[32];
+	
+	// job->tsms at the time each job index was sent, so a share against a
+	// recycled index is rejected instead of validated against the wrong job
+	uint64_t job_tsms_sent[MAX_STRATUM_JOBS];
+	
+	struct T_SV2_SERVER_CHANNEL *next_free;
+};
+
+// Channel state is allocated once, at startup, like DATUM's client slots:
+// a pool of max_channels entries feeds a free list.
+static pthread_mutex_t sv2_server_channel_lock = PTHREAD_MUTEX_INITIALIZER;
+static T_SV2_SERVER_CHANNEL *sv2_server_channel_free = NULL;
+
+int sv2_server_channel_layer_init(int max_threads, int max_channels) {
+	T_SV2_SERVER_CHANNEL *pool;
+	int i;
+	(void)max_threads;
+	pool = calloc((size_t)max_channels, sizeof(*pool));
+	if (!pool) return -1;
+	for (i = max_channels - 1; i >= 0; i--) {
+		pool[i].next_free = sv2_server_channel_free;
+		sv2_server_channel_free = &pool[i];
+	}
+	return 0;
+}
+
+int sv2_server_channel_thread_init(int thread_id) {
+	(void)thread_id;
+	return 0;
+}
+
+static void sv2_server_error(char *error_code, const char *code) {
+	strncpy(error_code, code, SV2_SERVER_ERROR_CODE_MAX - 1);
+	error_code[SV2_SERVER_ERROR_CODE_MAX - 1] = 0;
+}
+
+T_SV2_SERVER_CHANNEL *sv2_server_channel_open(int thread_id, T_DATUM_MINER_DATA *m, const T_SV2_SERVER_CHANNEL_OPEN *o, char error_code[SV2_SERVER_ERROR_CODE_MAX]) {
+	T_SV2_SERVER_CHANNEL *ch;
+	uint32_t sid = o->channel_id;
+	uint32_t sid_inv;
+	
+	(void)thread_id;
+	pthread_mutex_lock(&sv2_server_channel_lock);
+	ch = sv2_server_channel_free;
+	if (ch) sv2_server_channel_free = ch->next_free;
+	pthread_mutex_unlock(&sv2_server_channel_lock);
+	if (!ch) {
+		// the pool holds max_clients entries and the gateway counts its
+		// channels against the same limit first, so this does not happen
+		sv2_server_error(error_code, "channel-limit-reached");
+		return NULL;
+	}
+	
+	memset(ch, 0, sizeof(*ch));
+	ch->m = m;
+	ch->extended = o->extended;
+	
+	// the session id is the extranonce prefix, laid out exactly like V1's
+	// extranonce1: the id's bytes in reverse order
+	sid_inv = ((sid >> 24) & 0xff) | (((sid >> 16) & 0xff) << 8) | (((sid >> 8) & 0xff) << 16) | ((sid & 0xff) << 24);
+	pk_u32le(ch->extranonce_prefix, 0, sid_inv);
+	if (o->extended) {
+		ch->extranonce_prefix_len = 4;
+		ch->extranonce_size = 8;
+	} else {
+		// the fixed half of a standard channel's extranonce is random so two
+		// channels in the same slot never repeat work
+		sv2_crypto_random(ch->extranonce_prefix + 4, 8);
+		ch->extranonce_prefix_len = 12;
+		ch->extranonce_size = 0;
+	}
+	memcpy(ch->target, o->target, 32);
+	return ch;
+}
+
+void sv2_server_channel_close(T_SV2_SERVER_CHANNEL *ch) {
+	if (!ch) return;
+	pthread_mutex_lock(&sv2_server_channel_lock);
+	ch->next_free = sv2_server_channel_free;
+	sv2_server_channel_free = ch;
+	pthread_mutex_unlock(&sv2_server_channel_lock);
+}
+
+const unsigned char *sv2_server_channel_extranonce_prefix(const T_SV2_SERVER_CHANNEL *ch, unsigned int *len) {
+	*len = ch->extranonce_prefix_len;
+	return ch->extranonce_prefix;
+}
+
+uint16_t sv2_server_channel_extranonce_size(const T_SV2_SERVER_CHANNEL *ch) {
+	return ch->extranonce_size;
+}
+
+int sv2_server_channel_set_target(T_SV2_SERVER_CHANNEL *ch, const unsigned char target[32]) {
+	memcpy(ch->target, target, 32);
+	return 0;
+}
+
+// The gateway checks max_target against what a 64-bit difficulty reaches
+// before asking; nothing is kept here.
+int sv2_server_channel_update(T_SV2_SERVER_CHANNEL *ch, float nominal_hash_rate, const unsigned char max_target[32], char error_code[SV2_SERVER_ERROR_CODE_MAX]) {
+	(void)ch;
+	(void)nominal_hash_rate;
+	(void)max_target;
+	(void)error_code;
+	return 0;
+}
+
+// The merkle root of a block whose coinbase hashes to cb_hash, from the
+// path the job carries
+static void sv2_merkle_root_from_path(const unsigned char *cb_hash, const unsigned char *path, unsigned int count, unsigned char *out) {
+	unsigned char pair[64];
+	unsigned int i;
+	memcpy(out, cb_hash, 32);
+	for (i = 0; i < count; i++) {
+		memcpy(pair, out, 32);
+		memcpy(pair + 32, path + (size_t)i * 32, 32);
+		double_sha256(out, pair, 64);
+	}
+}
+
+// The job id is the gateway's reference itself (datum_sv2_job_id_pack()):
+// the DATUM job index, the coinbase index and the quick diff and empty
+// flags, which the share path needs to find the job again.
+int sv2_server_channel_new_job(T_SV2_SERVER_CHANNEL *ch, const T_SV2_SERVER_JOB *job, uint32_t *job_id, unsigned char *merkle_root) {
+	unsigned int gidx, cbidx, flags;
+	T_DATUM_STRATUM_JOB *j;
+	
+	if (!datum_sv2_job_id_unpack(job->ref, &gidx, &cbidx, &flags)) return -1;
+	j = global_cur_stratum_jobs[gidx];
+	if (!j) return -1;
+	
+	*job_id = job->ref;
+	ch->job_tsms_sent[gidx] = j->tsms;
+	if (flags & DATUM_SV2_JOB_FLAG_QUICKDIFF) {
+		memcpy(ch->m->quickdiff_target, ch->target, 32);
+	} else {
+		memcpy(ch->m->stratum_job_targets[gidx], ch->target, 32);
+	}
+	
+	if (!ch->extended && merkle_root) {
+		// Standard channel: the whole extranonce is fixed, so the merkle
+		// root is ours to compute.
+		static __thread unsigned char full_cb[MAX_COINBASE_TXN_SIZE_BYTES];
+		unsigned char cb_hash[32];
+		size_t len = (size_t)job->coinbase_prefix_len + 12 + job->coinbase_suffix_len;
+		if (len > sizeof(full_cb)) return -1;
+		memcpy(full_cb, job->coinbase_prefix, job->coinbase_prefix_len);
+		memcpy(full_cb + job->coinbase_prefix_len, ch->extranonce_prefix, 12);
+		memcpy(full_cb + job->coinbase_prefix_len + 12, job->coinbase_suffix, job->coinbase_suffix_len);
+		double_sha256(cb_hash, full_cb, len);
+		sv2_merkle_root_from_path(cb_hash, job->merkle_path, job->merkle_path_count, merkle_root);
+	}
+	return 0;
+}
+
+// The gateway sends SetNewPrevHash itself and keeps the tip it activated;
+// the jobs of the previous tip are refused through job->is_stale_prevblock
+// and the job age, which the gateway checks after this layer.
+int sv2_server_channel_activate_job(T_SV2_SERVER_CHANNEL *ch, uint32_t job_id, const unsigned char prev_hash[32], uint32_t nbits, uint32_t min_ntime) {
+	(void)ch;
+	(void)job_id;
+	(void)prev_hash;
+	(void)nbits;
+	(void)min_ntime;
+	return 0;
+}
+
+// The checks client_mining_submit() makes before the template rules, in
+// the same order, from binary inputs.
+void sv2_server_channel_check_share(T_SV2_SERVER_CHANNEL *ch, const T_SV2_SERVER_SHARE *s, T_SV2_SERVER_SHARE_RESULT *r) {
+	T_DATUM_MINER_DATA *m = ch->m;
+	T_DATUM_STRATUM_JOB *job;
+	T_DATUM_STRATUM_COINBASE *cb;
+	unsigned int gidx, cbidx, flags;
+	bool quickdiff, empty_work;
+	unsigned char block_header[80];
+	unsigned char digest_temp[32];
+	static __thread unsigned char full_cb_txn[MAX_COINBASE_TXN_SIZE_BYTES];
+	size_t cb_len;
+	
+	memset(r, 0, sizeof(*r));
+	
+	if (!datum_sv2_job_id_unpack(s->job_id, &gidx, &cbidx, &flags)) {
+		sv2_server_error(r->error_code, SV2_ERROR_INVALID_JOB_ID);
+		return;
+	}
+	quickdiff = (flags & DATUM_SV2_JOB_FLAG_QUICKDIFF) != 0;
+	empty_work = (flags & DATUM_SV2_JOB_FLAG_EMPTY) != 0;
+	job = global_cur_stratum_jobs[gidx];
+	if (!job || ch->job_tsms_sent[gidx] != job->tsms) {
+		sv2_server_error(r->error_code, SV2_ERROR_INVALID_JOB_ID);
+		return;
+	}
+	r->known_job = true;
+	r->ref = s->job_id;
+	
+	if ((s->version & ~SV2_VERSION_ROLLING_MASK) != (job->version_uint & ~SV2_VERSION_ROLLING_MASK)) {
+		sv2_server_error(r->error_code, "invalid-version");
+		return;
+	}
+	
+	// extranonce: the prefix, then the miner's rollable bytes
+	if (ch->extended) {
+		if (s->extranonce_len != ch->extranonce_size) {
+			sv2_server_error(r->error_code, "invalid-extranonce-size");
+			return;
+		}
+		memcpy(r->extranonce, ch->extranonce_prefix, 4);
+		memcpy(r->extranonce + 4, s->extranonce, 8);
+	} else {
+		memcpy(r->extranonce, ch->extranonce_prefix, 12);
+	}
+	
+	cb = empty_work ? &job->subsidy_only_coinbase : &job->coinbase[cbidx];
+	
+	// Mirrors client_mining_submit(): never-generated coinbase slots have
+	// coinb1_len == 0, and quickdiff patches at coinb1_len - 2, so a share
+	// against an empty slot would read before the buffer.
+	if (cb->coinb1_len < 2) {
+		sv2_server_error(r->error_code, SV2_ERROR_INVALID_JOB_ID);
+		return;
+	}
+	
+	pk_u32le(block_header, 0, s->version);
+	memcpy(&block_header[4], job->prevhash_bin, 32);
+	
+	memcpy(&full_cb_txn[0], cb->coinb1_bin, cb->coinb1_len);
+	memcpy(&full_cb_txn[cb->coinb1_len], r->extranonce, 12);
+	memcpy(&full_cb_txn[cb->coinb1_len + 12], cb->coinb2_bin, cb->coinb2_len);
+	cb_len = cb->coinb1_len + 12 + cb->coinb2_len;
+	
+	if (quickdiff) {
+		if (upk_u16le(full_cb_txn, cb->coinb1_len - 2) != 0x5144) {
+			pk_u16le(full_cb_txn, cb->coinb1_len - 2, 0x5144);
+		} else {
+			pk_u16le(full_cb_txn, cb->coinb1_len - 2, 0xAEBB);
+		}
+		full_cb_txn[job->target_pot_index] = floorPoT(m->quickdiff_value);
+	} else {
+		full_cb_txn[job->target_pot_index] = floorPoT(m->stratum_job_diffs[gidx]);
+	}
+	
+	if (job->merklebranch_count && !empty_work) {
+		double_sha256(digest_temp, full_cb_txn, cb_len);
+		stratum_job_merkle_root_calc(job, digest_temp, &block_header[36]);
+	} else {
+		double_sha256(&block_header[36], full_cb_txn, cb_len);
+	}
+	
+	pk_u32le(block_header, 68, s->ntime);
+	memcpy(&block_header[72], &job->nbits_bin[0], sizeof(uint32_t));
+	pk_u32le(block_header, 76, s->nonce);
+	
+	my_sha256(digest_temp, block_header, 80);
+	my_sha256(r->hash, digest_temp, 32);
+	
+	if (upk_u32le(r->hash, 28) != 0) {
+		sv2_server_error(r->error_code, SV2_ERROR_DIFFICULTY_TOO_LOW);
+		return;
+	}
+	
+	r->block = compare_hashes(r->hash, job->block_target) <= 0;
+	
+	if (compare_hashes(r->hash, quickdiff ? m->quickdiff_target : m->stratum_job_targets[gidx]) > 0) {
+		sv2_server_error(r->error_code, SV2_ERROR_DIFFICULTY_TOO_LOW);
+		return;
+	}
+	
+	if (datum_stratum_check_for_dupe(m->sdata, s->nonce, (unsigned short)gidx, quickdiff ? (~s->ntime) : s->ntime, s->version, r->extranonce)) {
+		sv2_server_error(r->error_code, "duplicate-share");
+		return;
+	}
+	
+	r->accepted = true;
+}
