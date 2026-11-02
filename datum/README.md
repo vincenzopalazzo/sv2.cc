@@ -52,7 +52,8 @@ submodule.
   packs the DATUM job index, the coinbase index and the quick-diff/empty
   flags, mirroring the V1 job id string.
 - **Shares.** `SubmitShares{Extended,Standard}` go through the same checks
-  as `mining.submit`, in the same order, with the same helpers: version
+  as `mining.submit`, in the same order, with the same helpers, on a job id
+  the channel was sent (its index and that exact coinbase and flags): version
   rolling mask, coinbase assembly with the PoT difficulty byte, merkle
   root, H-not-zero, block detection with `assembleBlockAndSubmit`, stale
   and time checks, per-job target, duplicate detection, DATUM pool

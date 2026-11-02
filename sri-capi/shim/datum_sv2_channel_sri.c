@@ -317,3 +317,9 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 	datum_sv2_channel_error(r->error_code, status, "invalid-share");
 	r->close = status == SV2_SRI_ERR_SHARE_BUDGET;
 }
+
+// channels_sv2's rules on this layer's calls are tested where the crate is
+// reachable without a node: sri-capi's cargo tests (src/channels/), with a
+// hand-built coinbase.  Nothing here needs a test of its own beyond them.
+void datum_sv2_channel_tests(void) {
+}

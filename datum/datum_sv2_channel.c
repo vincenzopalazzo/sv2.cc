@@ -61,6 +61,11 @@ struct T_DATUM_SV2_CHANNEL_PROTO {
 	// recycled index is rejected instead of validated against the wrong job
 	uint64_t job_tsms_sent[MAX_STRATUM_JOBS];
 	
+	// the variants of each job index this channel was sent
+	// (sv2_job_variant_bit()), so a job id naming another coinbase or flag
+	// of the same index is refused like an id never handed out
+	uint16_t job_variants_sent[MAX_STRATUM_JOBS];
+	
 	struct T_DATUM_SV2_CHANNEL_PROTO *next_free;
 };
 
@@ -90,6 +95,16 @@ int datum_sv2_channel_thread_init(int thread_id) {
 static void datum_sv2_channel_error(char *error_code, const char *code) {
 	strncpy(error_code, code, DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1);
 	error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1] = 0;
+}
+
+// One bit per variant of a job index: bit 2 * coinbase + quickdiff, with
+// the empty (subsidy-only) coinbase after the last coinbase index.
+#if (MAX_COINBASE_TYPES + 1) * 2 > 16
+#error "job_variants_sent needs a wider type for this many coinbase types"
+#endif
+static uint16_t sv2_job_variant_bit(unsigned int cbidx, unsigned int flags) {
+	unsigned int base = (flags & DATUM_SV2_JOB_FLAG_EMPTY) ? MAX_COINBASE_TYPES : cbidx;
+	return (uint16_t)(1u << ((base << 1) | ((flags & DATUM_SV2_JOB_FLAG_QUICKDIFF) ? 1u : 0u)));
 }
 
 T_DATUM_SV2_CHANNEL_PROTO *datum_sv2_channel_open(int thread_id, T_DATUM_MINER_DATA *m, const T_DATUM_SV2_CHANNEL_OPEN *o, char error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX]) {
@@ -188,7 +203,11 @@ int datum_sv2_channel_new_job(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_SV2_C
 	if (!j) return -1;
 	
 	*job_id = job->ref;
-	ch->job_tsms_sent[gidx] = j->tsms;
+	if (ch->job_tsms_sent[gidx] != j->tsms) {
+		ch->job_tsms_sent[gidx] = j->tsms;
+		ch->job_variants_sent[gidx] = 0;
+	}
+	ch->job_variants_sent[gidx] |= sv2_job_variant_bit(cbidx, flags);
 	if (flags & DATUM_SV2_JOB_FLAG_QUICKDIFF) {
 		memcpy(ch->m->quickdiff_target, ch->target, 32);
 	} else {
@@ -246,7 +265,7 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 	quickdiff = (flags & DATUM_SV2_JOB_FLAG_QUICKDIFF) != 0;
 	empty_work = (flags & DATUM_SV2_JOB_FLAG_EMPTY) != 0;
 	job = global_cur_stratum_jobs[gidx];
-	if (!job || ch->job_tsms_sent[gidx] != job->tsms) {
+	if (!job || ch->job_tsms_sent[gidx] != job->tsms || !(ch->job_variants_sent[gidx] & sv2_job_variant_bit(cbidx, flags))) {
 		datum_sv2_channel_error(r->error_code, SV2_ERROR_INVALID_JOB_ID);
 		return;
 	}
@@ -353,4 +372,103 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 	}
 	
 	r->accepted = true;
+}
+
+/////////////////////////////////
+// Self-tests (datum_gateway --test)
+/////////////////////////////////
+
+static void sv2_test_share(T_DATUM_SV2_CHANNEL_PROTO *ch, uint32_t job_id, uint32_t version, T_DATUM_SV2_CHANNEL_SHARE_RESULT *r) {
+	static const unsigned char rollable[8] = { 0 };
+	T_DATUM_SV2_CHANNEL_SHARE s;
+	
+	memset(&s, 0, sizeof(s));
+	s.job_id = job_id;
+	s.version = version;
+	s.extranonce = rollable;
+	s.extranonce_len = sizeof(rollable);
+	datum_sv2_channel_check_share(ch, &s, r);
+}
+
+// A job id names one variant of a job index (a coinbase, or the empty
+// one, with or without quick diff): a channel takes shares only on the
+// variants it was sent, until the index is recycled.  None of these
+// shares meets a target, so each stops at the hash.
+void datum_sv2_channel_tests(void) {
+	static T_DATUM_STRATUM_JOB job;
+	static T_DATUM_MINER_DATA m;
+	const unsigned int gidx = 7;
+	T_DATUM_SV2_CHANNEL_OPEN o;
+	T_DATUM_SV2_CHANNEL_PROTO *ch;
+	T_DATUM_SV2_CHANNEL_JOB sj;
+	T_DATUM_SV2_CHANNEL_SHARE_RESULT r;
+	unsigned char target[32];
+	char error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX];
+	uint32_t job_id;
+	int i;
+	
+	datum_test(datum_sv2_channel_layer_init(1, 1) == 0);
+	memset(target, 0xFF, sizeof(target));
+	memset(&o, 0, sizeof(o));
+	o.extended = true;
+	o.channel_id = 0x12345678;
+	o.user_identity = "test";
+	o.max_target = target;
+	o.target = target;
+	ch = datum_sv2_channel_open(0, &m, &o, error_code);
+	datum_test(ch != NULL);
+	if (!ch) return;
+	
+	job.tsms = 1000;
+	job.global_index = (int)gidx;
+	job.version_uint = 0x20000000;
+	for (i = 0; i < MAX_COINBASE_TYPES; i++) {
+		job.coinbase[i].coinb1_len = 8;
+		job.coinbase[i].coinb2_len = 4;
+	}
+	job.subsidy_only_coinbase.coinb1_len = 8;
+	job.subsidy_only_coinbase.coinb2_len = 4;
+	global_cur_stratum_jobs[gidx] = &job;
+	
+	memset(&sj, 0, sizeof(sj));
+	sj.ref = datum_sv2_job_id_pack(gidx, 0, 0);
+	datum_test(datum_sv2_channel_new_job(ch, &sj, &job_id, NULL) == 0 && job_id == sj.ref);
+	
+	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 0, 0), job.version_uint, &r);
+	datum_test(r.known_job && r.ref == datum_sv2_job_id_pack(gidx, 0, 0) && !r.accepted);
+	
+	// another coinbase, the quick diff tail or the empty coinbase of the
+	// same index were never sent
+	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 1, 0), job.version_uint, &r);
+	datum_test(!r.known_job && !strcmp(r.error_code, SV2_ERROR_INVALID_JOB_ID));
+	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 0, DATUM_SV2_JOB_FLAG_QUICKDIFF), job.version_uint, &r);
+	datum_test(!r.known_job);
+	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 255, DATUM_SV2_JOB_FLAG_EMPTY), job.version_uint, &r);
+	datum_test(!r.known_job);
+	
+	// the quick diff variant once sent; the first sending still stands
+	sj.ref = datum_sv2_job_id_pack(gidx, 0, DATUM_SV2_JOB_FLAG_QUICKDIFF);
+	datum_test(datum_sv2_channel_new_job(ch, &sj, &job_id, NULL) == 0);
+	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 0, DATUM_SV2_JOB_FLAG_QUICKDIFF), job.version_uint, &r);
+	datum_test(r.known_job);
+	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 0, 0), job.version_uint, &r);
+	datum_test(r.known_job);
+	
+	// a recycled index forgets every variant sent for the old job
+	job.tsms = 2000;
+	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 0, 0), job.version_uint, &r);
+	datum_test(!r.known_job);
+	sj.ref = datum_sv2_job_id_pack(gidx, 1, 0);
+	datum_test(datum_sv2_channel_new_job(ch, &sj, &job_id, NULL) == 0);
+	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 1, 0), job.version_uint, &r);
+	datum_test(r.known_job);
+	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 0, DATUM_SV2_JOB_FLAG_QUICKDIFF), job.version_uint, &r);
+	datum_test(!r.known_job);
+	
+	// version bits outside BIP 320's mask are refused for a known job
+	sv2_test_share(ch, datum_sv2_job_id_pack(gidx, 1, 0), job.version_uint | 0x00000002, &r);
+	datum_test(r.known_job && !r.accepted && !strcmp(r.error_code, "invalid-version"));
+	
+	global_cur_stratum_jobs[gidx] = NULL;
+	datum_sv2_channel_close(ch);
 }

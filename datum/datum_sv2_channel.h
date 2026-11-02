@@ -146,4 +146,7 @@ typedef struct {
 // share was not accepted before.
 void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_SV2_CHANNEL_SHARE *s, T_DATUM_SV2_CHANNEL_SHARE_RESULT *r);
 
+// The layer's own self-tests, run by datum_gateway --test
+void datum_sv2_channel_tests(void);
+
 #endif
