@@ -260,7 +260,7 @@ typedef struct Sv2SriChannelOpen {
   uint32_t channel_id;
   // `user_identity` as sent; UTF-8
   struct Sv2SriBytes user_identity;
-  // `nominal_hash_rate` as sent.  It has to give a target: zero does not.
+  // `nominal_hash_rate` as sent; zero gives `max_target`
   float nominal_hash_rate;
   // `max_target` as sent: 32 bytes as on the wire
   const uint8_t *max_target;
@@ -272,6 +272,10 @@ typedef struct Sv2SriChannelOpen {
   // The share rate the server's vardiff aims at, which sizes the set of
   // accepted hashes kept for the duplicate check
   float expected_shares_per_minute;
+  // How many past jobs the channel keeps under a tip for shares still
+  // coming on them, each with its coinbase bytes; 0 for the crate's
+  // default (16)
+  uint32_t max_past_jobs;
 } Sv2SriChannelOpen;
 
 // A job as the bytes of the NewExtendedMiningJob the server sends, used as

@@ -145,7 +145,7 @@ static void datum_sv2_channel_release(T_DATUM_SV2_CHANNEL_PROTO *ch) {
 T_DATUM_SV2_CHANNEL_PROTO *datum_sv2_channel_open(int thread_id, T_DATUM_MINER_DATA *m, const T_DATUM_SV2_CHANNEL_OPEN *o, char error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX]) {
 	T_DATUM_SV2_CHANNEL_PROTO *ch;
 	Sv2SriChannelOpen so;
-	int status = SV2_SRI_OK, len = 0;
+	int status = SV2_SRI_OK, len = 0, past;
 	
 	(void)m;
 	if (thread_id < 0 || thread_id >= sv2_allocator_count || !sv2_allocators[thread_id]) {
@@ -173,6 +173,16 @@ T_DATUM_SV2_CHANNEL_PROTO *datum_sv2_channel_open(int thread_id, T_DATUM_MINER_D
 	so.share_batch_size = 1;
 	// the share rate vardiff aims at sizes the crate's duplicate check
 	so.expected_shares_per_minute = (float)datum_config.stratum_v1_vardiff_target_shares_min;
+	// The crate keeps past jobs, each with its coinbase bytes, for shares
+	// still coming on them.  DATUM takes a share on any job younger than
+	// share_stale_seconds + work_update_seconds: twice the routine jobs of
+	// that window is kept (quick diff and vardiff send more), at most the
+	// crate's 16.
+	past = 16;
+	if (datum_config.bitcoind_work_update_seconds > 0) {
+		past = 2 * ((datum_config.stratum_v1_share_stale_seconds + datum_config.bitcoind_work_update_seconds) / datum_config.bitcoind_work_update_seconds + 1);
+	}
+	so.max_past_jobs = (uint32_t)(past < 4 ? 4 : (past > 16 ? 16 : past));
 	
 	if (o->extended) {
 		ch->ext = sv2_sri_extended_channel_new(sv2_allocators[thread_id], &so, &status);

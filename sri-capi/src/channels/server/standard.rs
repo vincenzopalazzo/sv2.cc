@@ -59,7 +59,7 @@ unsafe fn new(
         o.share_batch_size as usize,
         o.expected_shares_per_minute,
         String::new(),
-        None,
+        (o.max_past_jobs != 0).then_some(o.max_past_jobs as usize),
     )
     .map_err(err)?;
     Ok(Sv2SriStandardChannel { inner })

@@ -85,7 +85,7 @@ pub struct Sv2SriChannelOpen {
     pub channel_id: u32,
     /// `user_identity` as sent; UTF-8
     pub user_identity: Sv2SriBytes,
-    /// `nominal_hash_rate` as sent.  It has to give a target: zero does not.
+    /// `nominal_hash_rate` as sent; zero gives `max_target`
     pub nominal_hash_rate: f32,
     /// `max_target` as sent: 32 bytes as on the wire
     pub max_target: *const u8,
@@ -97,6 +97,10 @@ pub struct Sv2SriChannelOpen {
     /// The share rate the server's vardiff aims at, which sizes the set of
     /// accepted hashes kept for the duplicate check
     pub expected_shares_per_minute: f32,
+    /// How many past jobs the channel keeps under a tip for shares still
+    /// coming on them, each with its coinbase bytes; 0 for the crate's
+    /// default (16)
+    pub max_past_jobs: u32,
 }
 
 /// A job as the bytes of the NewExtendedMiningJob the server sends, used as
@@ -171,6 +175,7 @@ mod tests {
             min_extranonce_size: 8,
             share_batch_size: 1,
             expected_shares_per_minute: 8.0,
+            max_past_jobs: 4,
         }
     }
 

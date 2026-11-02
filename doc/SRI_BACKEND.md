@@ -337,22 +337,25 @@ What still differs, and may show up in a side by side run:
    default build says `invalid-extranonce-size` and `invalid-version`;
    duplicates are found by hash, per channel and `prev_hash`, where the
    default build keeps DATUM's per-thread table of (nonce, job, ntime,
-   version, extranonce); a share on a job older than the 16 the crate
+   version, extranonce); a share on a job older than the ones the crate
    keeps under a tip is `invalid-job-id`, where the default build accepts
-   any job younger than `stale_seconds + work_update_seconds`; and a
-   change of `nbits` alone (testnet's minimum-difficulty rule) activates a
-   new tip, which makes the shares still coming on the older jobs stale,
-   where the default build takes them. The two-hour window is anchored at
-   the tip's activation, so the gateway activates the tip again an hour
-   after its `min_ntime` when no block comes.
+   any job younger than `stale_seconds + work_update_seconds` (the shim
+   keeps twice the routine jobs of that window, 10 at the defaults, at
+   most 16); and a change of `nbits` alone (testnet's minimum-difficulty
+   rule) activates a new tip, which makes the shares still coming on the
+   older jobs stale, where the default build takes them. The two-hour
+   window is anchored at the tip's activation, so the gateway activates
+   the tip again an hour after its `min_ntime` when no block comes.
 8. **Allocation while serving.** The default build allocates nothing after
    startup except when DATUM's per-thread duplicate table fills: it is
    sized from the V1 settings (`max_clients_per_thread` times the vardiff
    target times the stale minutes times 16 entries), and a thread whose
    channels outrun that grows it by a quarter, as a V1 thread would. The
-   SRI build's crate allocates a channel object per channel and a copy of
-   each job's bytes per job, next to the per-frame buffers of the
-   transport.
+   SRI build's crate allocates a channel object per channel and keeps each
+   job's coinbase twice, for the active job, the past ones (10 at the
+   defaults) and the stale ones until the next tip: about 50 KB a channel
+   with DATUM's 755 byte default coinbase, about 0.7 MB with its 16 KB
+   one, next to the per-frame buffers of the transport.
 
 ## Binary size and dependencies
 
