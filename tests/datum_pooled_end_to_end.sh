@@ -38,6 +38,11 @@
 # instead: the pool configures the gateway with it, and the SV2 channel must
 # be raised to it before its first job.  No CPU reaches that difficulty, so
 # this mode stops once the channel is open and checked.
+#
+# VENDOR=bitaxe makes sv2_miner_sim announce itself as a Bitaxe, and checks
+# the coinbase the gateway gives it: ESP-Miner reads the payouts it shows
+# right after an extranonce that ends the scriptSig.  Use it with CHANNELS=1,
+# as a Bitaxe opens one channel.
 set -eu
 DATUM="$1"
 # the gateway runs from its work directory, so a relative path must be resolved first
@@ -70,6 +75,8 @@ else
 	USERS="\"$USER\","
 fi
 USERS="[${USERS%,}]"
+VENDOR_ARGS=""
+[ -z "${VENDOR:-}" ] || VENDOR_ARGS="--vendor $VENDOR"
 # about one difficulty-1 share in 65536 is a block at this target
 HARD_NBITS=1b00ffff
 EASY_NBITS=207fffff
@@ -108,8 +115,16 @@ grep -q "DATUM Server MOTD" "$W/datum.log" || { echo "gateway did not complete t
 AUTH=$(sed -n 's/.*authority public key: //p' "$W/datum.log" | head -1)
 echo "pool up, gateway up and configured by the pool, SV2 authority $AUTH"
 
-"$MINER" --port $V2 --authority "$AUTH" --user "$USER" --shares 1000000 $CHANNEL_ARGS ${MINER_ARGS:-} > "$W/miner.log" 2>&1 &
+"$MINER" --port $V2 --authority "$AUTH" --user "$USER" --shares 1000000 $CHANNEL_ARGS $VENDOR_ARGS ${MINER_ARGS:-} > "$W/miner.log" 2>&1 &
 MINER_PID=$!
+
+if [ "${VENDOR:-}" = bitaxe ]; then
+	# the future job for a tip carries the empty coinbase, the same for
+	# every miner; the next job carries the pool's payouts
+	wait_for "$W/miner.log" "NewExtendedMiningJob .* future=0 " 600
+	! grep -q "extranonce not at the end of the scriptSig" "$W/miner.log" || { echo "FAIL: a Bitaxe got a coinbase whose extranonce does not end the scriptSig"; grep NewExtendedMiningJob "$W/miner.log" | tail -3; exit 1; }
+	echo "a Bitaxe's coinbase ends the scriptSig with the extranonce, as ESP-Miner expects"
+fi
 
 if [ "$POOL_MIN_DIFF" -gt 1 ]; then
 	wait_for "$W/datum.log" "SV2 extended channel .* opened" 300
