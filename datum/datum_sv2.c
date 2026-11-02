@@ -897,6 +897,24 @@ uint64_t datum_sv2_diff_from_max_target(const unsigned char max_target[32]) {
 	return d;
 }
 
+// addr_2_output_script() takes mainnet and testnet addresses alike, so the
+// network comes from the prefix: bc1, 1 and 3 are mainnet
+static bool sv2_address_is_mainnet(const char *addr) {
+	return !strncmp(addr, "bc1", 3) || addr[0] == '1' || addr[0] == '3';
+}
+
+bool datum_sv2_username_is_address(const char *username, const char *pool_address) {
+	char addr[128];
+	unsigned char script[64];
+	const size_t len = strcspn(username, ".~");
+	
+	if (!len || len >= sizeof(addr)) return false;
+	memcpy(addr, username, len);
+	addr[len] = 0;
+	if (!addr_2_output_script(addr, script, sizeof(script))) return false;
+	return sv2_address_is_mainnet(addr) == sv2_address_is_mainnet(pool_address);
+}
+
 static int sv2_handle_setup_connection(T_DATUM_CLIENT_DATA *c, const T_SV2_MSG_SETUP_CONNECTION *m) {
 	T_DATUM_SV2_THREAD_DATA *td = (T_DATUM_SV2_THREAD_DATA *)c->datum_thread->app_thread_data;
 	T_DATUM_SV2_CLIENT *cl = c->app_client_data;
@@ -991,6 +1009,10 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 		return sv2_send_open_channel_error(c, request_id, SV2_ERROR_MAX_TARGET_OUT_OF_RANGE);
 	}
 	if (!sv2_str_copy(username, sizeof(username), user_identity) || !username[0]) {
+		return sv2_send_open_channel_error(c, request_id, SV2_ERROR_UNKNOWN_USER);
+	}
+	if (datum_config.stratum_v2_require_address_usernames && !datum_sv2_username_is_address(username, datum_config.mining_pool_address)) {
+		DLOG_INFO("SV2 client %s asked for a channel as \"%s\", which is not a Bitcoin address on this network (stratum_v2.require_address_usernames)", c->rem_host, username);
 		return sv2_send_open_channel_error(c, request_id, SV2_ERROR_UNKNOWN_USER);
 	}
 	

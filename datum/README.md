@@ -76,13 +76,19 @@ submodule.
 	"max_clients": 512,
 	"max_channels_per_connection": 64,
 	"authority_key_file": "datum_sv2_authority.key",
-	"certificate_validity_hours": 24
+	"certificate_validity_hours": 24,
+	"require_address_usernames": false
 }
 ```
 
 `listen_port` 0 disables the server. `max_clients` bounds the open
 channels as well as the connections, since every channel is a miner;
-`max_channels_per_connection` can be 1 to 1024. On a Bitaxe: protocol SV2, URL the
+`max_channels_per_connection` can be 1 to 1024.
+`require_address_usernames` refuses a channel, with `unknown-user`, whose
+username is not a Bitcoin address on the network of `mining.pool_address`
+(a `.worker` after it is fine): with `datum.pool_pass_full_users` the
+username is where the pool pays, so an endpoint serving other people's
+miners should turn it on. On a Bitaxe: protocol SV2, URL the
 gateway's address, port 23335, channel type extended, authority key as
 printed by the gateway. `doc/BITAXE.md` at the repository root has the
 step-by-step guide, the API equivalent and the troubleshooting table;

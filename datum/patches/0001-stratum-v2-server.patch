@@ -552,10 +552,10 @@ index bbb0f28..2addc1e 100644
  size_t strncpy_html_escape(char *dest, const char *src, size_t n);
  
 diff --git a/src/datum_conf.c b/src/datum_conf.c
-index 142f8f2..96f4a64 100644
+index 142f8f2..12e5c95 100644
 --- a/src/datum_conf.c
 +++ b/src/datum_conf.c
-@@ -114,6 +114,26 @@ const T_DATUM_CONFIG_ITEM datum_config_options[] = {
+@@ -114,6 +114,28 @@ const T_DATUM_CONFIG_ITEM datum_config_options[] = {
  		.required = false, .ptr = &datum_config.stratum_v1_idle_timeout_max_last_work, 	.default_int = 0 },
  	{ .var_type = DATUM_CONF_USERNAME_MODS, .category = "stratum", .name = "username_modifiers", .description = "Modifiers to redirect some portion of shares to alternate usernames", .required = false, .ptr = &datum_config.stratum_username_mod, },
  	
@@ -578,11 +578,13 @@ index 142f8f2..96f4a64 100644
 +		.required = false, .ptr = datum_config.stratum_v2_authority_key_file,			.default_string[0] = "datum_sv2_authority.key", .max_string_len = sizeof(datum_config.stratum_v2_authority_key_file) },
 +	{ .var_type = DATUM_CONF_INT, 		.category = "stratum_v2", 	.name = "certificate_validity_hours",	.description = "How long each Stratum V2 handshake certificate stays valid (renewed automatically at half life)",
 +		.required = false, .ptr = &datum_config.stratum_v2_certificate_validity_hours, 	.default_int = 24 },
++	{ .var_type = DATUM_CONF_BOOL, 		.category = "stratum_v2", 	.name = "require_address_usernames",	.description = "Refuse Stratum V2 channels whose username is not a Bitcoin address on this network, optionally followed by .worker (for an endpoint serving other people's miners with datum.pool_pass_full_users)",
++		.required = false, .ptr = &datum_config.stratum_v2_require_address_usernames, 	.default_bool = false },
 +	
  	// mining settings
  	{ .var_type = DATUM_CONF_STRING, 	.category = "mining", 		.name = "pool_address",				.description = "Bitcoin address used for mining rewards.",
  		.example = "\"put your own Bitcoin invoice address here\"",
-@@ -543,6 +563,41 @@ int datum_read_config(const char *conffile) {
+@@ -543,6 +565,41 @@ int datum_read_config(const char *conffile) {
  	}
  #endif
  	
@@ -625,10 +627,10 @@ index 142f8f2..96f4a64 100644
  		DLOG_FATAL("Maximum threads must be less than %d.", MAX_THREADS);
  		return 0;
 diff --git a/src/datum_conf.h b/src/datum_conf.h
-index 22ae715..f60b4bf 100644
+index 22ae715..c45d9f9 100644
 --- a/src/datum_conf.h
 +++ b/src/datum_conf.h
-@@ -124,6 +124,15 @@ typedef struct {
+@@ -124,6 +124,16 @@ typedef struct {
  	
  	void *stratum_username_mod;
  	
@@ -640,6 +642,7 @@ index 22ae715..f60b4bf 100644
 +	int stratum_v2_max_channels_per_connection;
 +	char stratum_v2_authority_key_file[1024];
 +	int stratum_v2_certificate_validity_hours;
++	bool stratum_v2_require_address_usernames;
 +	
  	char mining_pool_address[256];
  	char mining_coinbase_tag_primary[64];
@@ -1197,10 +1200,10 @@ index 067579c..b66f180 100644
  // Server thread main loop
 diff --git a/src/datum_sv2_tests.c b/src/datum_sv2_tests.c
 new file mode 100644
-index 0000000..097f04d
+index 0000000..777aa6c
 --- /dev/null
 +++ b/src/datum_sv2_tests.c
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,135 @@
 +/*
 + *
 + * sv2.cc
@@ -1310,6 +1313,28 @@ index 0000000..097f04d
 +	// zero cannot be met
 +	memset(target, 0, 32);
 +	datum_test(datum_sv2_diff_from_max_target(target) == DATUM_SV2_DIFF_UNREACHABLE);
++	
++	// a username is a payout address with stratum_v2.require_address_usernames:
++	// the address before any .worker or ~modifier, on the pool address's
++	// network
++	{
++		static const char main_pool[] = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
++		static const char test_pool[] = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
++		datum_test(datum_sv2_username_is_address("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", main_pool));
++		datum_test(datum_sv2_username_is_address("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.rig1", main_pool));
++		datum_test(datum_sv2_username_is_address("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4~mod", main_pool));
++		datum_test(datum_sv2_username_is_address("1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2.rig1", main_pool));
++		datum_test(datum_sv2_username_is_address("3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy", main_pool));
++		datum_test(datum_sv2_username_is_address("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx.rig1", test_pool));
++		// another network, a bad checksum, not an address, no address
++		datum_test(!datum_sv2_username_is_address("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", main_pool));
++		datum_test(!datum_sv2_username_is_address("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", test_pool));
++		datum_test(!datum_sv2_username_is_address("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t5", main_pool));
++		datum_test(!datum_sv2_username_is_address("1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN3", main_pool));
++		datum_test(!datum_sv2_username_is_address("bitaxe1", main_pool));
++		datum_test(!datum_sv2_username_is_address(".rig1", main_pool));
++		datum_test(!datum_sv2_username_is_address("", main_pool));
++	}
 +	
 +	// the channel layer this build has
 +	datum_sv2_channel_tests();

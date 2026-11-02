@@ -77,7 +77,7 @@ cat > "$W/datum.json" <<JSON
 {
 	"bitcoind": { "rpcuser": "x", "rpcpassword": "y", "rpcurl": "http://127.0.0.1:$RPC", "work_update_seconds": 5, "notify_fallback": true },
 	"stratum": { "listen_addr": "127.0.0.1", "listen_port": $V1, "vardiff_min": 1, "max_threads": 1, "max_clients_per_thread": 8, "max_clients": 8 },
-	"stratum_v2": { "listen_addr": "127.0.0.1", "listen_port": $V2, "authority_key_file": "$W/authority.key", "max_threads": 1, "max_clients_per_thread": 256, "max_clients": 256, "max_channels_per_connection": $LIMIT },
+	"stratum_v2": { "listen_addr": "127.0.0.1", "listen_port": $V2, "authority_key_file": "$W/authority.key", "max_threads": 1, "max_clients_per_thread": 256, "max_clients": 256, "max_channels_per_connection": $LIMIT, "require_address_usernames": true },
 	"mining": { "pool_address": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "coinbase_tag_primary": "sv2.cc", "coinbase_tag_secondary": "end-to-end" },
 	"api": { "listen_addr": "127.0.0.1", "listen_port": $API, "admin_password": "" },
 	"logger": { "log_to_console": true, "log_level_console": 1, "log_to_file": false },
@@ -133,6 +133,12 @@ if [ "$LATE" -gt 0 ]; then
 	# there would leave the miners' ntime past what later templates allow.
 	BLOCKS=$((BLOCKS + 1))
 fi
+
+# with stratum_v2.require_address_usernames a channel needs an address for
+# its username; every other miner here has one, with a worker name
+"$MINER" --port $V2 --authority "$AUTH" --user bitaxe1 --jobs 1 > "$W/username.log" 2>&1 && { echo "a channel for the username bitaxe1 was accepted"; exit 1; }
+grep -q "channel open rejected: unknown-user" "$W/username.log" || { echo "the username bitaxe1 was not refused with unknown-user"; tail -5 "$W/username.log"; exit 1; }
+echo "  username | bitaxe1 refused: unknown-user"
 
 # The proxy-shaped miner: its own share on every channel, the replacement's
 # too, so CHANNELS + 1 more blocks

@@ -208,6 +208,13 @@ uint64_t datum_sv2_diff_from_max_target(const unsigned char max_target[32]);
 // id a connection's first channel gets.
 uint32_t datum_sv2_session_id(int thread_id, int cid, int slot);
 
+// Is the username a Bitcoin address, optionally followed by .worker or a
+// ~modifier, on the same network as pool_address?  With
+// stratum_v2.require_address_usernames, channels for any other username are
+// refused, since datum.pool_pass_full_users sends it to the pool as the
+// payout address.
+bool datum_sv2_username_is_address(const char *username, const char *pool_address);
+
 // The open channels of an SV2 client, for the API and the stats: start with
 // *pos = 0 and call until it returns NULL.  Like the V1 API code this reads
 // another thread's data without a lock; channel memory is never freed, so
