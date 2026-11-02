@@ -222,6 +222,16 @@ int sv2_noise_responder_keys_refresh(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1
 	return SV2_OK;
 }
 
+int sv2_noise_responder_keys_load(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char authority_pk[32], const unsigned char static_sk[32], const unsigned char cert[SV2_NOISE_CERT_SIZE], uint32_t now) {
+	(void)secp;
+	(void)authority_pk;
+	(void)static_sk;
+	(void)cert;
+	(void)now;
+	memset(keys, 0, sizeof(*keys));
+	return SV2_ERR_UNSUPPORTED;
+}
+
 int sv2_noise_authority_pk_to_base58(const unsigned char pk[32], char *out, size_t out_sz) {
 	return sv2_sri_authority_pubkey_to_base58(pk, out, out_sz);
 }

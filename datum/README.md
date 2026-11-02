@@ -26,7 +26,9 @@ submodule.
   The authority key lives in `stratum_v2.authority_key_file` (created on
   first start, mode 0600). Its public key is printed at startup in the
   base58 form the Bitaxe UI expects. Every thread holds its own static key
-  and certificate, renewed at half of `certificate_validity_hours`.
+  and certificate, renewed at half of `certificate_validity_hours`. With
+  `stratum_v2.certificate_file` the authority secret is not on the gateway
+  at all; see "Keeping the authority key off the gateway" below.
 - **Channels.** Up to `stratum_v2.max_channels_per_connection` (64)
   mining channels per connection, extended or standard in any mix; a
   proxy without channel aggregation opens one per miner. Each channel is a
@@ -87,6 +89,40 @@ gateway's address, port 23335, channel type extended, authority key as
 printed by the gateway. `doc/BITAXE.md` at the repository root has the
 step-by-step guide, the API equivalent and the troubleshooting table;
 `doc/RUNNING.md` has the whole operator path from the node to the miners.
+
+### Keeping the authority key off the gateway
+
+The authority key is what miners trust: whoever holds its secret can pose
+as the gateway to every miner that pins its public key. sv2-spec#234
+(section 4.8) asks that it stay off the internet-facing server, which
+should hold only its own static key and a certificate the authority signed
+elsewhere. `sv2_cert`, built with the sv2.cc tools, does the signing on the
+machine that keeps the authority key:
+
+    sv2_cert keygen authority.key          # or use an existing authority_key_file
+    sv2_cert issue -a authority.key -o gateway.bundle -d 30
+
+Copy `gateway.bundle` (0600) to the gateway and set
+
+```json
+"stratum_v2": {
+	"certificate_file": "gateway.bundle"
+}
+```
+
+The gateway then never reads or creates `authority_key_file`, warns if
+that file is still on its host, and refuses to start on a bundle that does
+not verify, has expired or is not valid yet. Nothing changes for the
+miners: they keep the public key they pin. A certificate cannot be renewed
+on the gateway, so it logs a warning every hour once less than a quarter
+of the validity is left, and an error after it has expired; issue a new
+bundle (a new static key, as the spec has it) and restart the gateway.
+`sv2_cert show gateway.bundle` prints the validity.
+
+The SRI build cannot serve a pre-issued certificate: SRI's `noise_sv2`
+builds its responder from the authority key and signs a certificate per
+handshake, until stratum#2437. It refuses to start with `certificate_file`
+and says so.
 
 ## Several channels per connection
 
@@ -247,6 +283,14 @@ suites, the pinned SRI revisions and how to run it, natively, in Docker
 
     tests/sri/build.sh build/sri
     tests/datum_sri_interop.sh build/datum/build/datum_gateway
+
+`tests/datum_certificate_file.sh` issues a bundle with `sv2_cert` from an
+authority key kept in another directory and starts the gateway on it: a
+miner pinning the authority key takes a job, one pinning another key is
+refused, no authority key file appears, and the gateway refuses a
+certificate over another key and a short bundle, and warns about an
+authority key file left next to it. With `SRI=1` it checks that the SRI
+build refuses to start and says why.
 
 ## SRI interoperability
 

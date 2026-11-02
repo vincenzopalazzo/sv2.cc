@@ -300,7 +300,9 @@ What still differs, and may show up in a side by side run:
    `noise_sv2` offers no responder built from a static key and a
    pre-issued certificate. [stratum#2437](https://github.com/stratum-mining/stratum/issues/2437)
    asks for one; `sv2_sri_noise_responder_new()` is the call that changes
-   when it lands.
+   when it lands. Until then the SRI build refuses
+   `stratum_v2.certificate_file`, which the default build serves (the shim's
+   `sv2_noise_responder_keys_load()` returns `SV2_ERR_UNSUPPORTED`).
 2. **Certificate timing.** SRI's certificate is valid from the moment of
    the handshake; sv2.cc's from when it was last signed, up to half the
    validity earlier. An initiator that checks the validity window with a

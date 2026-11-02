@@ -95,6 +95,10 @@ typedef struct {
 
 int sv2_noise_responder_keys_init(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char *authority_sk, uint32_t cert_validity_seconds, uint32_t now);
 int sv2_noise_responder_keys_refresh(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, uint32_t now, bool *renewed);
+// noise_sv2 builds its responder from the authority key and signs a
+// certificate per handshake; until stratum#2437 it cannot serve one issued
+// elsewhere, so this returns SV2_ERR_UNSUPPORTED.
+int sv2_noise_responder_keys_load(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char authority_pk[32], const unsigned char static_sk[32], const unsigned char cert[SV2_NOISE_CERT_SIZE], uint32_t now);
 
 int sv2_noise_authority_pk_to_base58(const unsigned char pk[32], char *out, size_t out_sz);
 int sv2_noise_authority_pk_from_base58(const char *in, unsigned char pk[32]);
