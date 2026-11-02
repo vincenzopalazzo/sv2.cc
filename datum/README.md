@@ -113,10 +113,22 @@ Copy `gateway.bundle` (0600) to the gateway and set
 The gateway then never reads or creates `authority_key_file`, warns if
 that file is still on its host, and refuses to start on a bundle that does
 not verify, has expired or is not valid yet. Nothing changes for the
-miners: they keep the public key they pin. A certificate cannot be renewed
-on the gateway, so it logs a warning every hour once less than a quarter
-of the validity is left, and an error after it has expired; issue a new
-bundle (a new static key, as the spec has it) and restart the gateway.
+miners: they keep the public key they pin.
+
+A certificate cannot be renewed on the gateway. Issue a new bundle (a new
+static key, as the spec has it) and replace the file, in one rename:
+
+    sv2_cert issue -a authority.key -o next.bundle -d 30
+    scp next.bundle gateway:datum/next.bundle && ssh gateway mv datum/next.bundle datum/gateway.bundle
+
+The gateway reads the file every minute and serves a changed bundle that
+passes the startup checks to the next handshakes, with no restart;
+connected miners keep their sessions. A bundle that does not pass is
+refused, with the reason in the log, and the one in use stays. A bundle
+from another authority is taken as well, with a warning, since miners that
+pin only the old public key will refuse the gateway from then on. Until a
+new bundle comes the gateway logs a warning every hour once less than a
+quarter of the validity is left, and an error after it has expired.
 `sv2_cert show gateway.bundle` prints the validity.
 
 The SRI build cannot serve a pre-issued certificate: SRI's `noise_sv2`
@@ -283,9 +295,12 @@ suites, the pinned SRI revisions and how to run it, natively, in Docker
 `tests/datum_certificate_file.sh` issues a bundle with `sv2_cert` from an
 authority key kept in another directory and starts the gateway on it: a
 miner pinning the authority key takes a job, one pinning another key is
-refused, no authority key file appears, and the gateway refuses a
-certificate over another key and a short bundle, and warns about an
-authority key file left next to it. With `SRI=1` it checks that the SRI
+refused, no authority key file appears. Bundles dropped in while it runs:
+a bad one is refused and the certificate in use stays, a good one from
+another authority serves the next handshakes within a minute with no
+restart, and a miner connected before keeps its session and gets the next
+tip. The gateway refuses to start on a certificate over another key and on
+a short bundle, and warns about an authority key file left next to it. With `SRI=1` it checks that the SRI
 build refuses to start and says why.
 
 ## SRI interoperability
