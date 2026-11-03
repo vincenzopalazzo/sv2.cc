@@ -81,7 +81,16 @@ typedef struct {
 	uint32_t accepted;
 	uint32_t rejected;
 	uint32_t activations;
+	// --update-max-target: the UpdateChannel sent once the channel has
+	// work, and whether the SetTarget it calls for has come
+	bool update_sent;
+	bool update_done;
+	unsigned char update_max[32];
+	time_t update_deadline;
 } T_MINER;
+
+// --update-max-target's pool difficulty, 0 for none
+static uint64_t update_diff;
 
 
 // Approximate pool difficulty for a little endian target, for logs only
@@ -236,7 +245,30 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 			if (t.channel_id != m->channel_id) return SV2_OK;
 			memcpy(m->target, t.maximum_target, 32);
 			sv2_tool_log("SetTarget diff=%g", target_to_diff(m->target));
+			if (m->update_sent) {
+				// after an UpdateChannel, no target above its max_target
+				if (!sv2_share_meets_target(m->target, m->update_max)) {
+					sv2_tool_log("SetTarget above the max_target of UpdateChannel");
+					return SV2_ERR_INVALID;
+				}
+				if (!m->update_done) {
+					// the jobs sent before it keep the target they were sent
+					// at, so the next share waits for one sent after it
+					unsigned int i;
+					for (i = 0; i < MAX_JOBS; i++) m->jobs[i].active = false;
+					sv2_tool_log("SetTarget at or below the new max_target");
+				}
+				m->update_done = true;
+			}
 			return SV2_OK;
+		}
+		case SV2_MSG_UPDATE_CHANNEL_ERROR: {
+			T_SV2_MSG_UPDATE_CHANNEL_ERROR e;
+			char code[256];
+			if (sv2_msg_update_channel_error_decode(payload, plen, &e) != SV2_OK) return SV2_ERR_INVALID;
+			sv2_str_copy(code, sizeof(code), e.error_code);
+			sv2_tool_log("UpdateChannel.Error: %s channel=%08x", code, e.channel_id);
+			return SV2_ERR_STATE;
 		}
 		case SV2_MSG_SUBMIT_SHARES_SUCCESS: {
 			T_SV2_MSG_SUBMIT_SHARES_SUCCESS s;
@@ -482,6 +514,28 @@ static int mine_and_submit(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job) {
 	}
 }
 
+// A miner that wants harder work than it was given: UpdateChannel with the
+// max_target of --update-max-target.  The pool MUST accept a max_target
+// below the channel's target and answer it with a SetTarget at or below
+// it (spec 5.3.7); the miner waits for that before mining on.
+static int update_channel(T_SV2_TOOL_CONN *c, T_MINER *m) {
+	T_SV2_MSG_UPDATE_CHANNEL u;
+	unsigned int shift = 32;
+	u.channel_id = m->channel_id;
+	u.nominal_hash_rate = 1.0e6f;
+	// difficulty 2^k's target is just under 2^(224 - k), so the easiest
+	// max_target that still asks for it has the top 32 + k bits clear
+	while (shift < 95 && ((uint64_t)1 << (shift - 32)) < update_diff) shift++;
+	sv2_share_target_from_shift(shift, u.maximum_target);
+	memcpy(m->update_max, u.maximum_target, 32);
+	m->update_sent = true;
+	m->update_deadline = time(NULL) + 30;
+	// a max_target that does not lower the target calls for no SetTarget
+	m->update_done = sv2_share_meets_target(m->target, m->update_max);
+	sv2_tool_log("UpdateChannel max_target diff=%llu on channel %08x, %s the target of diff=%g", (unsigned long long)update_diff, m->channel_id, m->update_done ? "at or above" : "below", target_to_diff(m->target));
+	return sv2_tool_send_frame(c, ENC_BUF(c), (uint32_t)sv2_msg_update_channel_encode(ENC_BUF(c), ENC_CAP(c), &u));
+}
+
 static const char *open_user;
 
 // Ask for channel m; the answer comes back through open_channels()
@@ -687,7 +741,10 @@ static void usage(void) {
 		"               small for the answers and read nothing for MS ms, so the\n"
 		"               pool's write buffer fills however the opens arrive\n"
 		"  --vendor     the vendor in SetupConnection (default sv2.cc); bitaxe gets\n"
-		"               what a gateway gives a Bitaxe\n");
+		"               what a gateway gives a Bitaxe\n"
+		"  --update-max-target D  once a channel has work, send UpdateChannel with\n"
+		"               the max_target of pool difficulty D, a power of two; fail\n"
+		"               on UpdateChannel.Error or without a SetTarget at or below it\n");
 }
 
 int main(int argc, char **argv) {
@@ -708,6 +765,7 @@ int main(int argc, char **argv) {
 		{ "churn", no_argument, NULL, 'C' },
 		{ "hold-answers", required_argument, NULL, 'A' },
 		{ "vendor", required_argument, NULL, 'V' },
+		{ "update-max-target", required_argument, NULL, 'U' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0, 0, 0, 0 }
 	};
@@ -725,7 +783,7 @@ int main(int argc, char **argv) {
 	int ch, r, i;
 	
 	nminers = 1;
-	while ((ch = getopt_long(argc, argv, "H:p:a:x:u:s:j:t:Sn:MChA:V:", opts, NULL)) != -1) {
+	while ((ch = getopt_long(argc, argv, "H:p:a:x:u:s:j:t:Sn:MChA:V:U:", opts, NULL)) != -1) {
 		switch (ch) {
 			case 'H': host = optarg; break;
 			case 'p': port = (uint16_t)atoi(optarg); break;
@@ -757,10 +815,12 @@ int main(int argc, char **argv) {
 			case 'C': churn = true; break;
 			case 'A': hold_ms = atoi(optarg); break;
 			case 'V': vendor = optarg; break;
+			case 'U': update_diff = strtoull(optarg, NULL, 10); break;
 			default: usage(); return 2;
 		}
 	}
-	if (nminers < 1 || nminers > 1024 || (churn && nminers < 2)) {
+	// --update-max-target needs a share to mine after the SetTarget
+	if (nminers < 1 || nminers > 1024 || (churn && nminers < 2) || (update_diff && want_jobs)) {
 		usage();
 		return 2;
 	}
@@ -880,6 +940,13 @@ int main(int argc, char **argv) {
 				return 1;
 			}
 			if (want_jobs ? x->activations < want_jobs : x->accepted < want_shares) all_done = false;
+			if (x->update_sent && !x->update_done) {
+				if (time(NULL) > x->update_deadline) {
+					sv2_tool_log("no SetTarget at or below the new max_target on channel %08x in 30 s", x->channel_id);
+					return 1;
+				}
+				continue;
+			}
 			if (!want_jobs && x->accepted < want_shares && xj && x->has_prev_hash && (!m || x->accepted < m->accepted)) {
 				m = x;
 				job = xj;
@@ -895,6 +962,10 @@ int main(int argc, char **argv) {
 				continue;
 			}
 			break;
+		}
+		if (m && update_diff && !m->update_sent) {
+			if (update_channel(&conn, m) != SV2_OK) return 1;
+			continue;
 		}
 		if (m) {
 			r = mine_and_submit(&conn, m, job);

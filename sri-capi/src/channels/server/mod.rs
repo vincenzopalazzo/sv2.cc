@@ -77,6 +77,7 @@ pub(crate) unsafe fn prebuilt(j: *const Sv2SriPrebuiltJob) -> Result<PrebuiltJob
         hashes.push(U256Owned::from(a));
     }
     Ok(PrebuiltJob {
+        ntime_start: j.has_ntime_start.then_some(j.ntime_start),
         version: j.version,
         coinbase_tx_prefix: B064KOwned::new(prefix.to_vec()).map_err(|_| SV2_SRI_ERR_INVALID)?,
         coinbase_tx_suffix: B064KOwned::new(suffix.to_vec()).map_err(|_| SV2_SRI_ERR_INVALID)?,

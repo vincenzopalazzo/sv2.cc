@@ -32,7 +32,7 @@ same binary, byte for byte, as before this change.
 
 | Path | Purpose |
 |------|---------|
-| `sri-capi/Cargo.toml`, `sri-capi/src/` | The `sv2_sri` crate: a `staticlib` over `codec_sv2`, `parsers_sv2`, `noise_sv2`, `framing_sv2`, `binary_sv2`, `common_messages_sv2`, `mining_sv2` and `channels_sv2`, pinned to stratum-mining/stratum `d1d30f3` (main on 2026-10-30, the merge of [stratum#2445](https://github.com/stratum-mining/stratum/pull/2445)), plus `key-utils` 1.2.0 for the authority key text form and `bitcoin` 0.32 for `channels_sv2`'s target and hash types. `Cargo.lock` pins the rest. `codec.rs` is the Noise session (handshake and transport through `codec_sv2`), `messages.rs` the records with one decoder and one encoder through `parsers_sv2`, `frame.rs` the header, `keys.rs` the authority key. |
+| `sri-capi/Cargo.toml`, `sri-capi/src/` | The `sv2_sri` crate: a `staticlib` over `codec_sv2`, `parsers_sv2`, `noise_sv2`, `framing_sv2`, `binary_sv2`, `common_messages_sv2`, `mining_sv2` and `channels_sv2`, pinned to stratum-mining/stratum `7b85f90` (main on 2026-11-03, the merge of [stratum#2452](https://github.com/stratum-mining/stratum/pull/2452)), plus `key-utils` 1.2.0 for the authority key text form and `bitcoin` 0.32 for `channels_sv2`'s target and hash types. `Cargo.lock` pins the rest. `codec.rs` is the Noise session (handshake and transport through `codec_sv2`), `messages.rs` the records with one decoder and one encoder through `parsers_sv2`, `frame.rs` the header, `keys.rs` the authority key. |
 | `sri-capi/src/channels/` | The server channels, laid out as sv2-uniffi's `channels` module is: `extranonce.rs` the `ExtranonceAllocator`, `server/extended.rs` and `server/standard.rs` the two channel types as opaque objects, `server/mod.rs` the conversions. A channel takes its jobs as the bytes the server sends (`Sv2SriPrebuiltJob`) and validates the shares. |
 | `sri-capi/shim/datum_sv2_channel_sri.c` | The gateway's channel-layer interface (`datum/datum_sv2_channel.h`) on the `channels` functions of `sv2_sri.h`. Installed as `src/datum_sv2_channel.c` for the SRI build in place of `datum/datum_sv2_channel.c`. |
 | `datum/datum_sv2_channel.h`, `datum/datum_sv2_channel.c` | The channel-layer interface, and the default build's implementation of it: what `datum_sv2.c` did itself before, behind the interface. |
@@ -109,7 +109,7 @@ match sv2.cc's `SV2_ERR_*` by value, and the channel codes
 | Framing | `sv2_sri_frame_header_decode`, `sv2_sri_frame_header_encode`, `sv2_sri_msg_has_channel_bit` | `framing_sv2::header::Header`, the `CHANNEL_BIT_*` constants of the subprotocol crates |
 | Messages | `sv2_sri_message_decode`, `sv2_sri_message_encode`, and the `Sv2SriMessage` record (a message type and a union of the records of the 5 common messages: SetupConnection, .Success, .Error, ChannelEndpointChanged, Reconnect, and the 18 mining messages: Open{Standard,Extended}MiningChannel and .Success, OpenMiningChannel.Error, UpdateChannel, .Error, CloseChannel, SetExtranoncePrefix, SetTarget, SetGroupChannel, NewMiningJob, NewExtendedMiningJob, SetNewPrevHash, SubmitShares{Standard,Extended}, .Success, .Error) | `parsers_sv2::AnyMessage` decides which message a header and payload hold, whether it belongs to an extension, and that the channel_msg bit fits it; `parsers_sv2::TlvList` what follows the message; the message structs of `common_messages_sv2` and `mining_sv2`, written with `framing_sv2::framing::MessageFrame` |
 | Utility | `sv2_sri_random`, `sv2_sri_sha256` | `rand::thread_rng`, `secp256k1::hashes::sha256` |
-| Channels | `sv2_sri_extranonce_allocator_new/free/rollable_size`; for each of `extended_channel` and `standard_channel`: `_new`, `_free`, `_extranonce_prefix`, `_set_target`, `_update`, `_prebuilt_job`, `_activate_job`, `_validate_share`; `sv2_sri_channel_error_code` | `channels_sv2::extranonce_manager::ExtranonceAllocator`; `channels_sv2::server::{extended::ExtendedChannel, standard::StandardChannel}` with `new_for_pool`, `set_target`, `update_channel`, `on_prebuilt_job`, `activate_future_job`, `validate_share`; the `ERROR_CODE_*` constants of `mining_sv2` |
+| Channels | `sv2_sri_extranonce_allocator_new/free/rollable_size`; for each of `extended_channel` and `standard_channel`: `_new`, `_free`, `_extranonce_prefix`, `_set_target`, `_update`, `_prebuilt_job`, `_job_target`, `_activate_job`, `_validate_share`; `sv2_sri_channel_error_code` | `channels_sv2::extranonce_manager::ExtranonceAllocator`; `channels_sv2::server::{extended::ExtendedChannel, standard::StandardChannel}` with `new_for_pool`, `set_target`, `update_channel`, `on_prebuilt_job`, `get_job_target`, `activate_future_job`, `validate_share`; the `ERROR_CODE_*` constants of `mining_sv2` |
 
 The encoder takes a record and writes the complete plaintext frame, with
 the message type and the channel_msg bit the subprotocol crate assigns
@@ -199,7 +199,13 @@ tier is encoded in it, so the gateway issues a job per tier under one
 `prev_hash`. [stratum#2445](https://github.com/stratum-mining/stratum/pull/2445)
 added that (`PrebuiltJob`, `on_prebuilt_job()`, `activate_future_job()` on
 the three server channel types, the bytes used as given) and the pin moved
-past it.
+past it. Then [stratum#2455](https://github.com/stratum-mining/stratum/pull/2455)
+added `get_job_target()`, the target a share on a job is checked against
+and credited at, [stratum#2456](https://github.com/stratum-mining/stratum/pull/2456)
+had `set_target()` refuse a target above the channel's `max_target`, and
+[stratum#2452](https://github.com/stratum-mining/stratum/pull/2452) gave a
+prebuilt job its own `ntime_start`; the pin is at the merge of the last
+([#24](https://github.com/vincenzopalazzo/sv2.cc/issues/24)).
 
 `datum/datum_sv2_channel.h` is the seam, a second one next to the
 transport's: what the mining protocol keeps per channel and decides about
@@ -252,19 +258,34 @@ The SRI build's (`sri-capi/shim/datum_sv2_channel_sri.c`):
   with; the crate keeps at most one active, 16 past and their stale
   predecessors, so the ring never wraps onto a live job.
 - **Targets.** DATUM's vardiff decides; `set_target` tells the crate,
-  which keeps the target each job was created under. `UpdateChannel` goes
+  which keeps the target each job was created or activated under and
+  refuses one above the channel's `max_target`. `UpdateChannel` goes
   through the crate after DATUM's own `max_target` check: the crate refuses
-  a zero `max_target` and sets a target of its own from the hashrate, and
-  the shim puts the gateway's last target straight back, so the jobs that
-  follow keep the target the miner was sent.
+  a zero `max_target` and sets a target of its own from the hashrate, at
+  or below `max_target`, and the shim puts the gateway's last target
+  straight back while `max_target` allows it, so the jobs that follow keep
+  the target the miner was sent. A `max_target` below that target is
+  accepted all the same (§5.3.7): the gateway, in both builds, answers it
+  with a `SetTarget` for the new floor before the next job.
 - **Shares.** `validate_share` hashes the share and applies the crate's
   rules. The gateway does not hash it again: `datum_protocol_pow_submit()`
   needs `ntime`, `nonce`, `version` and the difficulty byte, which the
-  gateway has, and the merkle root only for a block. The ring hands back
-  the difficulty each job was sent at, since the crate keeps validating
-  an earlier sending of a job index. A hash easier than difficulty 1 is
-  refused as DATUM refuses it: the crate calls any hash under the network
-  target a block, and only regtest's target is that easy.
+  gateway has, and the merkle root only for a block. A share is credited
+  at the difficulty of its job's target as the crate holds it
+  (`get_job_target()`), since the crate keeps validating an earlier
+  sending of a job index at its own target. DATUM's difficulties are
+  powers of two, so the target gives back exactly the difficulty the job's
+  coinbase, difficulty byte included, was built with. A share on a job the
+  crate no longer holds gets the crate's code. A hash easier than
+  difficulty 1 is refused as DATUM refuses it: the crate calls any hash
+  under the network target a block, and only regtest's target is that
+  easy.
+- **Blocks under the job's target.** The crate credits a block that misses
+  its job's target at the network difficulty, which can only happen where
+  the network target is the easier one, on a test network. The shim keeps
+  DATUM's rule instead: the block goes to the node, but the share is
+  refused with `difficulty-too-low` unless it meets its job's target, as
+  in the default build and on V1, since the pool would refuse it too.
 - **Accounting.** `share_batch_size` 1, as the gateway answers every share;
   `expected_shares_per_minute` is the vardiff target, which sizes the
   crate's set of accepted hashes per `prev_hash`. When that set is full
@@ -331,7 +352,8 @@ What still differs, and may show up in a side by side run:
 7. **Share rules.** On the SRI build they are `channels_sv2`'s: the
    rollable version bits are `0x1fffffe0` (the default build's are BIP
    320's `0x1fffe000`); `ntime` must lie within two hours after the tip's
-   `ntime_start`, on top of the template's `mintime` and `curtime` rules
+   `ntime_start` (a job active at once is given the tip's, the bound the
+   crate held every job to before a prebuilt job carried its own), on top of the template's `mintime` and `curtime` rules
    the gateway applies on both; the error codes are the crate's,
    `bad-extranonce-size` and `invalid-non-rollable-version-bit`, where the
    default build says `invalid-extranonce-size` and `invalid-version`;
@@ -385,7 +407,7 @@ about 0.65 MB of text, is the Rust code and the parts of `std` it pulls in;
 |-|----------------|-------------|
 | Build tools | C compiler, CMake, pkg-config | the same, plus cargo and rustc (Debian 13 ships 1.85) |
 | Libraries to build against | libsodium, libcurl, jansson, libmicrohttpd, **libsecp256k1 >= 0.4** with the ellswift, schnorrsig and extrakeys modules | libsodium, libcurl, jansson, libmicrohttpd |
-| Sources fetched at build time | none | 111 crates pinned by `Cargo.lock` (13 from stratum-mining/stratum at `d1d30f3`, 98 from crates.io; `channels_sv2` brought `bitcoin`, `primitive-types` and `tracing` with their trees, 59 crates over the 52 before it); `cargo vendor` would make the build offline |
+| Sources fetched at build time | none | 111 crates pinned by `Cargo.lock` (13 from stratum-mining/stratum at `7b85f90`, 98 from crates.io; `channels_sv2` brought `bitcoin`, `primitive-types` and `tracing` with their trees, 59 crates over the 52 before it); `cargo vendor` would make the build offline |
 | Shared libraries at run time | libc, libm, libcurl, libjansson, libsodium, libmicrohttpd, **libsecp256k1.so.6** | libc, libm, libcurl, libjansson, libsodium, libmicrohttpd, **libgcc_s.so.1** |
 | First build of the protocol layer | seconds | 40 s of CPU on the i7-4790, 23 s wall on the M4 Pro's 14 cores, plus the download |
 

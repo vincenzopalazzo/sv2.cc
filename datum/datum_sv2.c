@@ -1176,10 +1176,12 @@ static int sv2_handle_frame(T_DATUM_CLIENT_DATA *c, const unsigned char *frame, 
 				return sv2_send_update_channel_error(c, u->channel_id, error_code);
 			}
 			ch->m.forced_high_min_diff = (d > cl->fingerprint_min_diff) ? d : cl->fingerprint_min_diff;
-			if (ch->m.current_diff < ch->m.forced_high_min_diff) {
-				ch->m.current_diff = ch->m.forced_high_min_diff;
-				return sv2_send_job(c, ch, false, true, false);
-			}
+			if (ch->m.current_diff < ch->m.forced_high_min_diff) ch->m.current_diff = ch->m.forced_high_min_diff;
+			// The miner MUST get a SetTarget at or below the new max_target
+			// (spec 5.3.7): it follows whenever the target it was last sent
+			// is easier, even with a harder one from vardiff still waiting
+			// for the next job.
+			if (ch->m.last_sent_diff < ch->m.forced_high_min_diff) return sv2_send_job(c, ch, false, true, false);
 			return 0;
 		}
 		case SV2_MSG_CLOSE_CHANNEL: {

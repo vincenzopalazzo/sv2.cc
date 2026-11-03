@@ -13,6 +13,12 @@
 # be refused, and a replacement opened on the same connection mines one
 # more.  Every channel has its own channel id and extranonce prefix.
 #
+# A miner that asks for harder work than it was given sends UpdateChannel
+# with the max_target of difficulty UPDATE_DIFF (2), below its channel's
+# difficulty 1 target: the gateway must accept it and send a SetTarget at
+# or below it (spec 5.3.7), and the share that follows, one more block, is
+# credited at difficulty 2.
+#
 # Last, MANY (200) channels on one connection that only take work: the
 # answers to their opening burst, and every round of jobs for them, are
 # larger than a connection's write buffer, so the gateway has to hold jobs
@@ -30,7 +36,8 @@
 #
 #   tests/datum_end_to_end.sh <datum_gateway> <sv2_miner_sim> [blocks]
 #
-# CHANNELS=0 skips the proxy-shaped miner, MANY=0 the jobs-only one.
+# CHANNELS=0 skips the proxy-shaped miner, UPDATE_DIFF=0 the UpdateChannel
+# one, MANY=0 the jobs-only one.
 set -eu
 DATUM="$1"
 # the gateway runs from its work directory, so a relative path must be resolved first
@@ -38,6 +45,7 @@ case "$DATUM" in /*) ;; *) DATUM="$PWD/$DATUM" ;; esac
 MINER="$2"
 BLOCKS="${3:-1}"
 CHANNELS=${CHANNELS:-3}
+UPDATE_DIFF=${UPDATE_DIFF:-2}
 MANY=${MANY:-200}
 LIMIT=$MANY; [ "$LIMIT" -gt 0 ] || LIMIT=64
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -83,6 +91,16 @@ MINER_RC=0
 "$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.e2e --shares "$BLOCKS" > "$W/miner.log" 2>&1 || MINER_RC=$?
 grep -E "found share|SubmitShares|activates|done:|diff=|abandon|exhausted" "$W/miner.log"
 [ "$MINER_RC" -eq 0 ] || { echo "miner exited with $MINER_RC"; tail -20 "$W/miner.log"; exit 1; }
+
+# UpdateChannel with a max_target below the channel's target
+if [ "$UPDATE_DIFF" -gt 0 ]; then
+	"$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.update --update-max-target "$UPDATE_DIFF" --shares 1 > "$W/update.log" 2>&1 || MINER_RC=$?
+	grep -E "UpdateChannel|SetTarget|found share|SubmitShares|done:" "$W/update.log" | sed 's/^/  update | /'
+	[ "$MINER_RC" -eq 0 ] || { echo "the UpdateChannel miner exited with $MINER_RC"; tail -20 "$W/update.log"; exit 1; }
+	grep -q "SetTarget at or below the new max_target" "$W/update.log" || { echo "UpdateChannel did not lower the channel's target"; exit 1; }
+	grep -q "SubmitSharesSuccess .* sum=$UPDATE_DIFF " "$W/update.log" || { echo "the share after UpdateChannel was not credited at difficulty $UPDATE_DIFF"; exit 1; }
+	BLOCKS=$((BLOCKS + 1))
+fi
 
 # The proxy-shaped miner: its own share on every channel, the replacement's
 # too, so CHANNELS + 1 more blocks
@@ -137,6 +155,7 @@ grep -q "Stratum V2 Server Info" "$W/home.html" || { echo "dashboard lacks the S
 grep -q "$AUTH" "$W/home.html" || { echo "dashboard lacks the authority key"; exit 1; }
 grep -q "Listening on port $V2" "$W/home.html" || { echo "dashboard lacks the SV2 status"; exit 1; }
 SUMMARY="$BLOCKS blocks mined over SV2"
+[ "$UPDATE_DIFF" -eq 0 ] || SUMMARY="$SUMMARY, one after UpdateChannel raised the difficulty to $UPDATE_DIFF"
 [ "$CHANNELS" -eq 0 ] || SUMMARY="$SUMMARY, $((CHANNELS + 1)) of them on $CHANNELS channels of one connection and a replacement"
 [ "$MANY" -eq 0 ] || SUMMARY="$SUMMARY; $MANY channels on one connection kept up with their jobs"
 echo "datum end-to-end: $SUMMARY; chain height $H"

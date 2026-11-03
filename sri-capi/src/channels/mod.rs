@@ -7,7 +7,8 @@
 //! hands a channel each job as the bytes of the `NewExtendedMiningJob` it
 //! sends, a `Sv2SriPrebuiltJob` (`channels_sv2::server::jobs::PrebuiltJob`).
 //! The crate allocates the extranonce prefix, issues the job ids, keeps the
-//! future, active, past and stale jobs with the target each was sent at,
+//! future, active, past and stale jobs with the target each was sent at
+//! (`sv2_sri_*_channel_job_target()`, the target a share is credited at),
 //! and validates the shares: unknown or stale job id, extranonce size,
 //! version bits, ntime against the tip, the job's target, duplicates, and
 //! whether the hash meets the network target.
@@ -41,16 +42,19 @@ pub const SV2_SRI_ERR_CH_NOMINAL_HASHRATE: i32 = -21;
 pub const SV2_SRI_ERR_CH_EXTRANONCE_SIZE: i32 = -22;
 /// The allocator has no prefix left: "channel-capacity-exhausted"
 pub const SV2_SRI_ERR_CH_CAPACITY: i32 = -23;
-/// No future job with that id
+/// No job with that id: no future one to activate, or none the channel
+/// takes shares on for its target
 pub const SV2_SRI_ERR_CH_JOB_ID: i32 = -24;
 /// A non-future job before the channel has a chain tip
 pub const SV2_SRI_ERR_CH_CHAIN_TIP: i32 = -25;
 /// The job's bytes do not form a coinbase around the extranonce slot
 pub const SV2_SRI_ERR_CH_COINBASE: i32 = -26;
-/// A zero target
+/// A zero target, or one above the channel's `max_target`
 pub const SV2_SRI_ERR_CH_TARGET: i32 = -27;
 /// Another channel error, one of the crate's own invariants
 pub const SV2_SRI_ERR_CH_OTHER: i32 = -28;
+/// An active job whose `ntime_start` is below the chain tip's
+pub const SV2_SRI_ERR_CH_NTIME_START: i32 = -29;
 
 /// The share is invalid for another reason: "invalid-share"
 pub const SV2_SRI_ERR_SHARE_INVALID: i32 = -30;
@@ -116,9 +120,15 @@ pub struct Sv2SriChannelOpen {
 /// given: no tag is added, nothing is parsed out of them.  The extranonce
 /// slot between prefix and suffix is the channel's full extranonce size,
 /// and the bytes around it must form a coinbase transaction.
+/// `has_ntime_start` false is a future job, which waits for its
+/// SetNewPrevHash; true is a job active at once under the channel's chain
+/// tip, whose shares are bounded by `ntime_start` (the message's own field:
+/// no lower than the tip's).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Sv2SriPrebuiltJob {
+    pub has_ntime_start: bool,
+    pub ntime_start: u32,
     /// Block header version
     pub version: u32,
     /// Coinbase bytes before the extranonce
@@ -190,12 +200,40 @@ mod tests {
         }
     }
 
+    // A future job
     fn job(prefix: &[u8], suffix: &[u8]) -> Sv2SriPrebuiltJob {
         Sv2SriPrebuiltJob {
+            has_ntime_start: false,
+            ntime_start: 0,
             version: 0x20000000,
             coinbase_tx_prefix: Sv2SriBytes::from_slice(prefix),
             coinbase_tx_suffix: Sv2SriBytes::from_slice(suffix),
             merkle_path: Sv2SriBytes::EMPTY,
+        }
+    }
+
+    // A job active at once, from `ntime_start`
+    fn active(prefix: &[u8], suffix: &[u8], ntime_start: u32) -> Sv2SriPrebuiltJob {
+        Sv2SriPrebuiltJob {
+            has_ntime_start: true,
+            ntime_start,
+            ..job(prefix, suffix)
+        }
+    }
+
+    // A target with its most significant byte (the last one, little
+    // endian) set to `top` and every other byte 0xff
+    fn target_top(top: u8) -> [u8; 32] {
+        let mut t = [0xffu8; 32];
+        t[31] = top;
+        t
+    }
+
+    unsafe fn ext_job_target(ch: *const Sv2SriExtendedChannel, job_id: u32) -> Result<[u8; 32], i32> {
+        let mut t = [0u8; 32];
+        match unsafe { sv2_sri_extended_channel_job_target(ch, job_id, t.as_mut_ptr()) } {
+            SV2_SRI_OK => Ok(t),
+            e => Err(e),
         }
     }
 
@@ -236,7 +274,7 @@ mod tests {
 
             // the first job is a future one, activated by SetNewPrevHash
             let mut job_id = 0;
-            assert_eq!(sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix, &suffix), true, &mut job_id), SV2_SRI_OK);
+            assert_eq!(sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix, &suffix), &mut job_id), SV2_SRI_OK);
             assert_eq!(sv2_sri_extended_channel_activate_job(ch, job_id + 1, [0u8; 32].as_ptr(), 0x1d00ffff, 1_700_000_000), SV2_SRI_ERR_CH_JOB_ID);
             assert_eq!(sv2_sri_extended_channel_activate_job(ch, job_id, [0u8; 32].as_ptr(), 0x1d00ffff, 1_700_000_000), SV2_SRI_OK);
 
@@ -267,10 +305,16 @@ mod tests {
 
             // a second job under the same tip is active at once
             let mut second = 0;
-            assert_eq!(sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix, &suffix), false, &mut second), SV2_SRI_OK);
+            assert_eq!(
+                sv2_sri_extended_channel_prebuilt_job(ch, &active(&prefix, &suffix, 1_700_000_000), &mut second),
+                SV2_SRI_OK
+            );
             assert_ne!(second, job_id);
             // bytes that are not a coinbase are refused
-            assert_eq!(sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix[..3], &suffix), false, &mut second), SV2_SRI_ERR_CH_COINBASE);
+            assert_eq!(
+                sv2_sri_extended_channel_prebuilt_job(ch, &active(&prefix[..3], &suffix, 1_700_000_000), &mut second),
+                SV2_SRI_ERR_CH_COINBASE
+            );
 
             sv2_sri_extended_channel_free(ch);
             sv2_sri_extranonce_allocator_free(a);
@@ -293,7 +337,7 @@ mod tests {
 
             let (mut job_id, mut root) = (0, [0u8; 32]);
             assert_eq!(
-                sv2_sri_standard_channel_prebuilt_job(ch, &job(&prefix, &suffix), true, &mut job_id, root.as_mut_ptr()),
+                sv2_sri_standard_channel_prebuilt_job(ch, &job(&prefix, &suffix), &mut job_id, root.as_mut_ptr()),
                 SV2_SRI_OK
             );
             assert_ne!(root, [0u8; 32]);
@@ -308,6 +352,19 @@ mod tests {
             };
             let mut hash = [0u8; 32];
             assert_eq!(validate_std(ch, &share, &mut hash), SV2_SRI_SHARE_VALID);
+            let mut t = [0u8; 32];
+            assert_eq!(sv2_sri_standard_channel_job_target(ch, job_id, t.as_mut_ptr()), SV2_SRI_OK);
+            assert_eq!(t, easy);
+            assert_eq!(sv2_sri_standard_channel_job_target(ch, job_id + 1, t.as_mut_ptr()), SV2_SRI_ERR_CH_JOB_ID);
+
+            // a job active at once has its merkle root too
+            let (mut second, mut second_root) = (0, [0u8; 32]);
+            assert_eq!(
+                sv2_sri_standard_channel_prebuilt_job(ch, &active(&prefix, &suffix, 1_700_000_000), &mut second, second_root.as_mut_ptr()),
+                SV2_SRI_OK
+            );
+            assert_ne!(second, job_id);
+            assert_ne!(second_root, [0u8; 32]);
 
             // a zero max_target is refused at open
             let mut status = 0;
@@ -334,7 +391,7 @@ mod tests {
             assert_eq!(sv2_sri_extended_channel_set_target(ch, easy.as_ptr()), SV2_SRI_OK);
             let mut job_id = 0;
             assert_eq!(
-                sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix, &suffix), true, &mut job_id),
+                sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix, &suffix), &mut job_id),
                 SV2_SRI_OK
             );
             // regtest's network target takes about half of all hashes
@@ -423,7 +480,7 @@ mod tests {
             assert_eq!(sv2_sri_extended_channel_set_target(ch, easy.as_ptr()), SV2_SRI_OK);
             let mut job_id = 0;
             assert_eq!(
-                sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix, &suffix), true, &mut job_id),
+                sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix, &suffix), &mut job_id),
                 SV2_SRI_OK
             );
             assert_eq!(
@@ -456,6 +513,124 @@ mod tests {
                 SV2_SRI_SHARE_VALID
             );
 
+            sv2_sri_extended_channel_free(ch);
+            sv2_sri_extranonce_allocator_free(a);
+        }
+    }
+
+    #[test]
+    fn each_job_keeps_the_target_it_was_sent_at() {
+        let easy = [0xffu8; 32];
+        let (prefix, suffix) = coinbase();
+        let (t1, t2) = (target_top(0x7f), target_top(0x3f));
+        unsafe {
+            let a = sv2_sri_extranonce_allocator_new([0xaa, 0xbb].as_ptr(), 2, 12, 65535);
+            let mut status = 99;
+            let ch = sv2_sri_extended_channel_new(a, &open(7, &easy), &mut status);
+            assert!(!ch.is_null(), "{status}");
+            assert_eq!(sv2_sri_extended_channel_set_target(ch, t1.as_ptr()), SV2_SRI_OK);
+
+            // a future job takes no shares, so it has no target until its
+            // SetNewPrevHash
+            let mut first = 0;
+            assert_eq!(sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix, &suffix), &mut first), SV2_SRI_OK);
+            assert_eq!(ext_job_target(ch, first), Err(SV2_SRI_ERR_CH_JOB_ID));
+            assert_eq!(
+                sv2_sri_extended_channel_activate_job(ch, first, [0u8; 32].as_ptr(), 0x1d00ffff, 1_700_000_000),
+                SV2_SRI_OK
+            );
+            assert_eq!(ext_job_target(ch, first), Ok(t1));
+
+            // a SetTarget is for the jobs that follow: the active job retires
+            // to the past jobs with its own
+            assert_eq!(sv2_sri_extended_channel_set_target(ch, t2.as_ptr()), SV2_SRI_OK);
+            let mut second = 0;
+            assert_eq!(
+                sv2_sri_extended_channel_prebuilt_job(ch, &active(&prefix, &suffix, 1_700_000_010), &mut second),
+                SV2_SRI_OK
+            );
+            assert_eq!(ext_job_target(ch, first), Ok(t1));
+            assert_eq!(ext_job_target(ch, second), Ok(t2));
+            assert_eq!(ext_job_target(ch, second + 1), Err(SV2_SRI_ERR_CH_JOB_ID));
+
+            // a new tip leaves only the job activated under it
+            let mut third = 0;
+            assert_eq!(sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix, &suffix), &mut third), SV2_SRI_OK);
+            assert_eq!(
+                sv2_sri_extended_channel_activate_job(ch, third, [1u8; 32].as_ptr(), 0x1d00ffff, 1_700_000_600),
+                SV2_SRI_OK
+            );
+            assert_eq!(ext_job_target(ch, first), Err(SV2_SRI_ERR_CH_JOB_ID));
+            assert_eq!(ext_job_target(ch, second), Err(SV2_SRI_ERR_CH_JOB_ID));
+            assert_eq!(ext_job_target(ch, third), Ok(t2));
+
+            sv2_sri_extended_channel_free(ch);
+            sv2_sri_extranonce_allocator_free(a);
+        }
+    }
+
+    #[test]
+    fn a_target_stays_at_or_below_max_target() {
+        let (max, current, lower) = (target_top(0x7f), target_top(0x3f), target_top(0x0f));
+        unsafe {
+            let a = sv2_sri_extranonce_allocator_new([0xaa, 0xbb].as_ptr(), 2, 12, 65535);
+            let mut status = 99;
+            let ch = sv2_sri_extended_channel_new(a, &open(7, &max), &mut status);
+            assert!(!ch.is_null(), "{status}");
+            // a SetTarget never goes above max_target (spec 5.3.21)
+            assert_eq!(sv2_sri_extended_channel_set_target(ch, [0xffu8; 32].as_ptr()), SV2_SRI_ERR_CH_TARGET);
+            assert_eq!(sv2_sri_extended_channel_set_target(ch, current.as_ptr()), SV2_SRI_OK);
+
+            // An UpdateChannel lowering max_target under the current target is
+            // accepted (5.3.7); the old target cannot come back, the server's
+            // SetTarget for the new max_target has to be at or below it
+            let hashrate = 1.0e6;
+            assert_eq!(sv2_sri_extended_channel_update(ch, hashrate, lower.as_ptr()), SV2_SRI_OK);
+            assert_eq!(sv2_sri_extended_channel_set_target(ch, current.as_ptr()), SV2_SRI_ERR_CH_TARGET);
+            assert_eq!(sv2_sri_extended_channel_set_target(ch, lower.as_ptr()), SV2_SRI_OK);
+            sv2_sri_extended_channel_free(ch);
+
+            // the same on a standard channel
+            let ch = sv2_sri_standard_channel_new(a, &open(9, &max), &mut status);
+            assert!(!ch.is_null(), "{status}");
+            assert_eq!(sv2_sri_standard_channel_set_target(ch, current.as_ptr()), SV2_SRI_OK);
+            assert_eq!(sv2_sri_standard_channel_update(ch, hashrate, lower.as_ptr()), SV2_SRI_OK);
+            assert_eq!(sv2_sri_standard_channel_set_target(ch, current.as_ptr()), SV2_SRI_ERR_CH_TARGET);
+            assert_eq!(sv2_sri_standard_channel_set_target(ch, lower.as_ptr()), SV2_SRI_OK);
+            sv2_sri_standard_channel_free(ch);
+            sv2_sri_extranonce_allocator_free(a);
+        }
+    }
+
+    #[test]
+    fn an_active_job_needs_the_tip_and_starts_no_earlier() {
+        let easy = [0xffu8; 32];
+        let (prefix, suffix) = coinbase();
+        unsafe {
+            let a = sv2_sri_extranonce_allocator_new([0xaa, 0xbb].as_ptr(), 2, 12, 65535);
+            let mut status = 99;
+            let ch = sv2_sri_extended_channel_new(a, &open(7, &easy), &mut status);
+            assert!(!ch.is_null(), "{status}");
+            let mut job_id = 0;
+            assert_eq!(
+                sv2_sri_extended_channel_prebuilt_job(ch, &active(&prefix, &suffix, 1_700_000_000), &mut job_id),
+                SV2_SRI_ERR_CH_CHAIN_TIP
+            );
+            assert_eq!(sv2_sri_extended_channel_prebuilt_job(ch, &job(&prefix, &suffix), &mut job_id), SV2_SRI_OK);
+            assert_eq!(
+                sv2_sri_extended_channel_activate_job(ch, job_id, [0u8; 32].as_ptr(), 0x1d00ffff, 1_700_000_000),
+                SV2_SRI_OK
+            );
+            let mut second = 0;
+            assert_eq!(
+                sv2_sri_extended_channel_prebuilt_job(ch, &active(&prefix, &suffix, 1_699_999_999), &mut second),
+                SV2_SRI_ERR_CH_NTIME_START
+            );
+            assert_eq!(
+                sv2_sri_extended_channel_prebuilt_job(ch, &active(&prefix, &suffix, 1_700_000_000), &mut second),
+                SV2_SRI_OK
+            );
+            assert_eq!(second, job_id + 1);
             sv2_sri_extended_channel_free(ch);
             sv2_sri_extranonce_allocator_free(a);
         }

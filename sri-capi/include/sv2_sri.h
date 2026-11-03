@@ -114,7 +114,8 @@
 // The allocator has no prefix left: "channel-capacity-exhausted"
 #define SV2_SRI_ERR_CH_CAPACITY -23
 
-// No future job with that id
+// No job with that id: no future one to activate, or none the channel
+// takes shares on for its target
 #define SV2_SRI_ERR_CH_JOB_ID -24
 
 // A non-future job before the channel has a chain tip
@@ -123,11 +124,14 @@
 // The job's bytes do not form a coinbase around the extranonce slot
 #define SV2_SRI_ERR_CH_COINBASE -26
 
-// A zero target
+// A zero target, or one above the channel's `max_target`
 #define SV2_SRI_ERR_CH_TARGET -27
 
 // Another channel error, one of the crate's own invariants
 #define SV2_SRI_ERR_CH_OTHER -28
+
+// An active job whose `ntime_start` is below the chain tip's
+#define SV2_SRI_ERR_CH_NTIME_START -29
 
 // The share is invalid for another reason: "invalid-share"
 #define SV2_SRI_ERR_SHARE_INVALID -30
@@ -291,7 +295,13 @@ typedef struct Sv2SriChannelOpen {
 // given: no tag is added, nothing is parsed out of them.  The extranonce
 // slot between prefix and suffix is the channel's full extranonce size,
 // and the bytes around it must form a coinbase transaction.
+// `has_ntime_start` false is a future job, which waits for its
+// SetNewPrevHash; true is a job active at once under the channel's chain
+// tip, whose shares are bounded by `ntime_start` (the message's own field:
+// no lower than the tip's).
 typedef struct Sv2SriPrebuiltJob {
+  bool has_ntime_start;
+  uint32_t ntime_start;
   // Block header version
   uint32_t version;
   // Coinbase bytes before the extranonce
@@ -597,7 +607,9 @@ int32_t sv2_sri_extended_channel_extranonce_prefix(const struct Sv2SriExtendedCh
                                                    uint32_t cap);
 
 // The target of the jobs that follow: what SetTarget tells the miner.
-// Jobs already created keep theirs.  A zero target is refused.
+// Jobs already created keep theirs.  A zero target, or one above the
+// channel's `max_target` (at open, or from the last UpdateChannel), is
+// refused with `SV2_SRI_ERR_CH_TARGET`.
 //
 // # Safety
 // `ch` must be a live channel and `target` must point at 32 readable bytes.
@@ -605,8 +617,9 @@ int32_t sv2_sri_extended_channel_set_target(struct Sv2SriExtendedChannel *ch,
                                             const uint8_t *target_);
 
 // UpdateChannel: the new nominal hashrate and `maximum_target`.  The
-// crate derives a target from them, which `sv2_sri_extended_channel_set_target()`
-// overrides.
+// crate derives a target from them, at or below `maximum_target`, which
+// `sv2_sri_extended_channel_set_target()` overrides; from now on a target
+// above `maximum_target` is refused.
 //
 // # Safety
 // `ch` must be a live channel and `max_target` must point at 32 readable
@@ -615,19 +628,32 @@ int32_t sv2_sri_extended_channel_update(struct Sv2SriExtendedChannel *ch,
                                         float nominal_hash_rate,
                                         const uint8_t *max_target);
 
-// A job for the channel, as the bytes the server sends it.  With `future`
-// the job waits for `sv2_sri_extended_channel_activate_job()`; without it
-// the job is active under the channel's chain tip and the previous one
-// retires to the past jobs, still accepting shares.  `*job_id` is the id
-// the miner is told.
+// A job for the channel, as the bytes the server sends it.  A future job
+// (`has_ntime_start` false) waits for `sv2_sri_extended_channel_activate_job()`;
+// otherwise the job is active under the channel's chain tip and the
+// previous one retires to the past jobs, still accepting shares.  An
+// active job needs the chain tip (`SV2_SRI_ERR_CH_CHAIN_TIP`) and an
+// `ntime_start` no lower than the tip's (`SV2_SRI_ERR_CH_NTIME_START`).
+// `*job_id` is the id the miner is told.
 //
 // # Safety
 // `ch` must be a live channel, `job` must point at a record whose byte
 // fields describe readable memory, and `job_id` must be writable.
 int32_t sv2_sri_extended_channel_prebuilt_job(struct Sv2SriExtendedChannel *ch,
                                               const struct Sv2SriPrebuiltJob *job,
-                                              bool future,
                                               uint32_t *job_id);
+
+// The target shares on job `job_id` are checked against, and the one an
+// accepted share is credited at: the channel's target when the job was
+// created or activated, written to `out` (32 bytes, as on the wire).
+// Returns `SV2_SRI_ERR_CH_JOB_ID` for a job the channel takes no shares
+// on: unknown, future, evicted from the past jobs, or stale.
+//
+// # Safety
+// `ch` must be a live channel and `out` must point at 32 writable bytes.
+int32_t sv2_sri_extended_channel_job_target(const struct Sv2SriExtendedChannel *ch,
+                                            uint32_t job_id,
+                                            uint8_t *out);
 
 // SetNewPrevHash: the future job `job_id` is the active job under the tip
 // `prev_hash` (32 bytes as on the wire), `nbits`, `ntime_start`.  Every
@@ -715,9 +741,16 @@ int32_t sv2_sri_standard_channel_update(struct Sv2SriStandardChannel *ch,
 // `merkle_root` must point at 32 writable bytes.
 int32_t sv2_sri_standard_channel_prebuilt_job(struct Sv2SriStandardChannel *ch,
                                               const struct Sv2SriPrebuiltJob *job,
-                                              bool future,
                                               uint32_t *job_id,
                                               uint8_t *merkle_root);
+
+// As `sv2_sri_extended_channel_job_target()`.
+//
+// # Safety
+// `ch` must be a live channel and `out` must point at 32 writable bytes.
+int32_t sv2_sri_standard_channel_job_target(const struct Sv2SriStandardChannel *ch,
+                                            uint32_t job_id,
+                                            uint8_t *out);
 
 // As `sv2_sri_extended_channel_activate_job()`.
 //
