@@ -57,7 +57,7 @@ unsafe fn new(
         prefix,
         max_target,
         o.nominal_hash_rate,
-        true,
+        !o.no_version_rolling,
         rollable,
         o.share_batch_size as usize,
         o.expected_shares_per_minute,
@@ -70,8 +70,9 @@ unsafe fn new(
 
 /// Open an extended channel with a prefix from `allocator`; the miner rolls
 /// the allocator's rollable bytes (`sv2_sri_extranonce_allocator_rollable_size()`).
-/// Version rolling is allowed.  Returns NULL with `*status` set when the
-/// request is refused.  Free with `sv2_sri_extended_channel_free()`.
+/// Version rolling is allowed unless `no_version_rolling` is set.  Returns
+/// NULL with `*status` set when the request is refused.  Free with
+/// `sv2_sri_extended_channel_free()`.
 ///
 /// # Safety
 /// `allocator` must be a live allocator, `o` must point at a record whose
@@ -215,17 +216,25 @@ pub unsafe extern "C" fn sv2_sri_extended_channel_activate_job(
 
 /// Validate a SubmitSharesExtended.  Returns `SV2_SRI_SHARE_VALID` or
 /// `SV2_SRI_SHARE_BLOCK` with the share hash in `hash` (32 bytes), or a
-/// `SV2_SRI_ERR_SHARE_*` code.
+/// `SV2_SRI_ERR_SHARE_*` code.  With a block, `*coinbase_len` gets the
+/// length of the block's coinbase, the job's prefix, the extranonce and the
+/// job's suffix as handed over (no witness data), and the bytes go to
+/// `coinbase` when they fit in `coinbase_cap`; otherwise `*coinbase_len` is
+/// 0.  Pass NULL, 0, NULL to skip the coinbase.
 ///
 /// # Safety
 /// `ch` must be a live channel, `share` must point at a record whose
-/// `extranonce` describes readable memory, and `hash` must point at 32
-/// writable bytes.
+/// `extranonce` describes readable memory, `hash` must point at 32
+/// writable bytes, `coinbase` must be NULL or point at `coinbase_cap`
+/// writable bytes, and `coinbase_len` must be NULL or writable.
 #[no_mangle]
 pub unsafe extern "C" fn sv2_sri_extended_channel_validate_share(
     ch: *mut Sv2SriExtendedChannel,
     share: *const Sv2SriSubmitSharesExtended,
     hash: *mut u8,
+    coinbase: *mut u8,
+    coinbase_cap: u32,
+    coinbase_len: *mut u32,
 ) -> i32 {
     ret((|| {
         // SAFETY: forwarded to the caller
@@ -242,6 +251,6 @@ pub unsafe extern "C" fn sv2_sri_extended_channel_validate_share(
             extranonce: B032Owned::new(extranonce.to_vec()).map_err(|_| SV2_SRI_ERR_INVALID)?,
         };
         // SAFETY: forwarded to the caller
-        Ok(unsafe { share_status(ch.inner.validate_share(share), hash) })
+        Ok(unsafe { share_status(ch.inner.validate_share(share), hash, coinbase, coinbase_cap, coinbase_len) })
     })())
 }

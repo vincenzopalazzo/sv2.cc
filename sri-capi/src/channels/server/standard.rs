@@ -212,13 +212,18 @@ pub unsafe extern "C" fn sv2_sri_standard_channel_activate_job(
 /// `sv2_sri_extended_channel_validate_share()`.
 ///
 /// # Safety
-/// `ch` must be a live channel, `share` must be readable and `hash` must
-/// point at 32 writable bytes.
+/// `ch` must be a live channel, `share` must be readable, `hash` must
+/// point at 32 writable bytes, `coinbase` must be NULL or point at
+/// `coinbase_cap` writable bytes, and `coinbase_len` must be NULL or
+/// writable.
 #[no_mangle]
 pub unsafe extern "C" fn sv2_sri_standard_channel_validate_share(
     ch: *mut Sv2SriStandardChannel,
     share: *const Sv2SriSubmitSharesStandard,
     hash: *mut u8,
+    coinbase: *mut u8,
+    coinbase_cap: u32,
+    coinbase_len: *mut u32,
 ) -> i32 {
     ret((|| {
         // SAFETY: forwarded to the caller
@@ -232,6 +237,6 @@ pub unsafe extern "C" fn sv2_sri_standard_channel_validate_share(
             version: s.version,
         };
         // SAFETY: forwarded to the caller
-        Ok(unsafe { share_status(ch.inner.validate_share(share), hash) })
+        Ok(unsafe { share_status(ch.inner.validate_share(share), hash, coinbase, coinbase_cap, coinbase_len) })
     })())
 }

@@ -345,7 +345,12 @@ What still differs, and may show up in a side by side run:
    rule) activates a new tip, which makes the shares still coming on the
    older jobs stale, where the default build takes them. The two-hour
    window is anchored at the tip's activation, so the gateway activates
-   the tip again an hour after its `min_ntime` when no block comes.
+   the tip again an hour after its `min_ntime` when no block comes. A
+   share the crate accepts and the gateway then refuses (a stale previous
+   block, the template's time rules, the job's age, a recycled job index)
+   stays in the crate's set of accepted hashes: sent again, it gets
+   `duplicate-share` rather than the gateway's code, and the crate's share
+   counters, which nothing reads, run ahead of the gateway's.
 8. **Allocation while serving.** The default build allocates nothing after
    startup except when DATUM's per-thread duplicate table fills: it is
    sized from the V1 settings (`max_clients_per_thread` times the vardiff

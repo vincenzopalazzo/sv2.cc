@@ -85,41 +85,73 @@ pub(crate) unsafe fn prebuilt(j: *const Sv2SriPrebuiltJob) -> Result<PrebuiltJob
 }
 
 /// Fold the crate's verdict into a status.  A share that passes has its
-/// hash written to `hash` (32 bytes, the double SHA-256 as bytes).  The
-/// coinbase the crate returns with a block is dropped: the application has
-/// the bytes it gave.
+/// hash written to `hash` (32 bytes, the double SHA-256 as bytes).  With a
+/// block, `*coinbase_len` gets the length of the coinbase the crate returns
+/// and the bytes go to `coinbase` when they fit in `coinbase_cap`; for
+/// anything else `*coinbase_len` is 0.  Either pointer may be NULL.
 ///
 /// # Safety
-/// `hash` must point at 32 writable bytes.
-pub(crate) unsafe fn share_status(r: Result<ShareValidationResult, ShareValidationError>, hash: *mut u8) -> i32 {
+/// `hash` must point at 32 writable bytes, `coinbase` must be NULL or point
+/// at `coinbase_cap` writable bytes, and `coinbase_len` must be NULL or
+/// writable.
+pub(crate) unsafe fn share_status(
+    r: Result<ShareValidationResult, ShareValidationError>,
+    hash: *mut u8,
+    coinbase: *mut u8,
+    coinbase_cap: u32,
+    coinbase_len: *mut u32,
+) -> i32 {
+    // SAFETY: forwarded to the caller
+    let coinbase_len = unsafe { coinbase_len.as_mut() };
     match r {
         Ok(v) => {
-            let (status, h) = match v {
-                ShareValidationResult::Valid(h) => (SV2_SRI_SHARE_VALID, h),
-                ShareValidationResult::BlockFound(h, _, _) => (SV2_SRI_SHARE_BLOCK, h),
+            let (status, h, block_coinbase) = match v {
+                ShareValidationResult::Valid(h) => (SV2_SRI_SHARE_VALID, h, Vec::new()),
+                ShareValidationResult::BlockFound(h, _, c) => (SV2_SRI_SHARE_BLOCK, h, c),
             };
             // SAFETY: forwarded to the caller
             match unsafe { output(hash, 32) } {
                 Ok(out) => out.copy_from_slice(&h.to_byte_array()),
                 Err(e) => return e,
             }
+            if let Some(len) = coinbase_len {
+                *len = block_coinbase.len() as u32;
+            }
+            if !coinbase.is_null() && !block_coinbase.is_empty() && block_coinbase.len() <= coinbase_cap as usize {
+                // SAFETY: forwarded to the caller
+                match unsafe { output(coinbase, block_coinbase.len()) } {
+                    Ok(out) => out.copy_from_slice(&block_coinbase),
+                    Err(e) => return e,
+                }
+            }
             status
         }
-        Err(ShareValidationError::Invalid(code)) => {
+        Err(e) => {
+            if let Some(len) = coinbase_len {
+                *len = 0;
+            }
+            share_error(e)
+        }
+    }
+}
+
+fn share_error(e: ShareValidationError) -> i32 {
+    match e {
+        ShareValidationError::Invalid(code) => {
             if code == ERROR_CODE_SUBMIT_SHARES_INVALID_NON_ROLLABLE_VERSION_BIT {
                 SV2_SRI_ERR_SHARE_VERSION_BIT
             } else {
                 SV2_SRI_ERR_SHARE_INVALID
             }
         }
-        Err(ShareValidationError::Stale(_)) => SV2_SRI_ERR_SHARE_STALE,
-        Err(ShareValidationError::InvalidJobId(_)) => SV2_SRI_ERR_SHARE_JOB_ID,
-        Err(ShareValidationError::DoesNotMeetTarget(_)) => SV2_SRI_ERR_SHARE_TARGET,
-        Err(ShareValidationError::VersionRollingNotAllowed(_)) => SV2_SRI_ERR_SHARE_VERSION,
-        Err(ShareValidationError::DuplicateShare(_)) => SV2_SRI_ERR_SHARE_DUPLICATE,
-        Err(ShareValidationError::BadExtranonceSize(_)) => SV2_SRI_ERR_SHARE_EXTRANONCE_SIZE,
-        Err(ShareValidationError::NoChainTip) => SV2_SRI_ERR_SHARE_NO_CHAIN_TIP,
-        Err(ShareValidationError::SeenSharesBudgetExhausted) => SV2_SRI_ERR_SHARE_BUDGET,
+        ShareValidationError::Stale(_) => SV2_SRI_ERR_SHARE_STALE,
+        ShareValidationError::InvalidJobId(_) => SV2_SRI_ERR_SHARE_JOB_ID,
+        ShareValidationError::DoesNotMeetTarget(_) => SV2_SRI_ERR_SHARE_TARGET,
+        ShareValidationError::VersionRollingNotAllowed(_) => SV2_SRI_ERR_SHARE_VERSION,
+        ShareValidationError::DuplicateShare(_) => SV2_SRI_ERR_SHARE_DUPLICATE,
+        ShareValidationError::BadExtranonceSize(_) => SV2_SRI_ERR_SHARE_EXTRANONCE_SIZE,
+        ShareValidationError::NoChainTip => SV2_SRI_ERR_SHARE_NO_CHAIN_TIP,
+        ShareValidationError::SeenSharesBudgetExhausted => SV2_SRI_ERR_SHARE_BUDGET,
     }
 }
 

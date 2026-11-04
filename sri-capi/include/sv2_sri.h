@@ -254,7 +254,11 @@ typedef struct Sv2SriBytes {
 } Sv2SriBytes;
 
 // What OpenStandardMiningChannel or OpenExtendedMiningChannel asked for,
-// and the server's policy for the channel
+// and the server's policy for the channel.  The crate's pool tag is left
+// out on purpose: the crate adds it
+// only to the coinbases it builds from templates, and the jobs here are
+// prebuilt ones it uses as given, so a tag would only take scriptSig room
+// from the extranonce at open.
 typedef struct Sv2SriChannelOpen {
   // The server's id for the channel
   uint32_t channel_id;
@@ -276,6 +280,11 @@ typedef struct Sv2SriChannelOpen {
   // coming on them, each with its coinbase bytes; 0 for the crate's
   // default (16)
   uint32_t max_past_jobs;
+  // Extended channels: refuse shares that roll the header version
+  // (`version-rolling-not-allowed`); false allows rolling the
+  // general-purpose bits.  Standard channels always allow it: the crate
+  // has no such setting for them.
+  bool no_version_rolling;
 } Sv2SriChannelOpen;
 
 // A job as the bytes of the NewExtendedMiningJob the server sends, used as
@@ -561,8 +570,9 @@ int32_t sv2_sri_extranonce_allocator_rollable_size(const struct Sv2SriExtranonce
 
 // Open an extended channel with a prefix from `allocator`; the miner rolls
 // the allocator's rollable bytes (`sv2_sri_extranonce_allocator_rollable_size()`).
-// Version rolling is allowed.  Returns NULL with `*status` set when the
-// request is refused.  Free with `sv2_sri_extended_channel_free()`.
+// Version rolling is allowed unless `no_version_rolling` is set.  Returns
+// NULL with `*status` set when the request is refused.  Free with
+// `sv2_sri_extended_channel_free()`.
 //
 // # Safety
 // `allocator` must be a live allocator, `o` must point at a record whose
@@ -634,15 +644,23 @@ int32_t sv2_sri_extended_channel_activate_job(struct Sv2SriExtendedChannel *ch,
 
 // Validate a SubmitSharesExtended.  Returns `SV2_SRI_SHARE_VALID` or
 // `SV2_SRI_SHARE_BLOCK` with the share hash in `hash` (32 bytes), or a
-// `SV2_SRI_ERR_SHARE_*` code.
+// `SV2_SRI_ERR_SHARE_*` code.  With a block, `*coinbase_len` gets the
+// length of the block's coinbase, the job's prefix, the extranonce and the
+// job's suffix as handed over (no witness data), and the bytes go to
+// `coinbase` when they fit in `coinbase_cap`; otherwise `*coinbase_len` is
+// 0.  Pass NULL, 0, NULL to skip the coinbase.
 //
 // # Safety
 // `ch` must be a live channel, `share` must point at a record whose
-// `extranonce` describes readable memory, and `hash` must point at 32
-// writable bytes.
+// `extranonce` describes readable memory, `hash` must point at 32
+// writable bytes, `coinbase` must be NULL or point at `coinbase_cap`
+// writable bytes, and `coinbase_len` must be NULL or writable.
 int32_t sv2_sri_extended_channel_validate_share(struct Sv2SriExtendedChannel *ch,
                                                 const struct Sv2SriSubmitSharesExtended *share,
-                                                uint8_t *hash);
+                                                uint8_t *hash,
+                                                uint8_t *coinbase,
+                                                uint32_t coinbase_cap,
+                                                uint32_t *coinbase_len);
 
 // Open a standard channel with a prefix from `allocator`: the whole
 // extranonce, with the rollable part zero.  Returns NULL with `*status`
@@ -716,11 +734,16 @@ int32_t sv2_sri_standard_channel_activate_job(struct Sv2SriStandardChannel *ch,
 // `sv2_sri_extended_channel_validate_share()`.
 //
 // # Safety
-// `ch` must be a live channel, `share` must be readable and `hash` must
-// point at 32 writable bytes.
+// `ch` must be a live channel, `share` must be readable, `hash` must
+// point at 32 writable bytes, `coinbase` must be NULL or point at
+// `coinbase_cap` writable bytes, and `coinbase_len` must be NULL or
+// writable.
 int32_t sv2_sri_standard_channel_validate_share(struct Sv2SriStandardChannel *ch,
                                                 const struct Sv2SriSubmitSharesStandard *share,
-                                                uint8_t *hash);
+                                                uint8_t *hash,
+                                                uint8_t *coinbase,
+                                                uint32_t coinbase_cap,
+                                                uint32_t *coinbase_len);
 
 // Create a responder from the authority key pair (x-only public key and
 // secret key, 32 bytes each).  Returns NULL when they do not match.

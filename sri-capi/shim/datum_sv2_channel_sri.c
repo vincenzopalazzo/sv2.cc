@@ -184,7 +184,9 @@ T_DATUM_SV2_CHANNEL_PROTO *datum_sv2_channel_open(int thread_id, T_DATUM_MINER_D
 		past = 2 * ((datum_config.stratum_v1_share_stale_seconds + datum_config.bitcoind_work_update_seconds) / datum_config.bitcoind_work_update_seconds + 1);
 	}
 	so.max_past_jobs = (uint32_t)(past < 4 ? 4 : (past > 16 ? 16 : past));
-	
+	// miners roll the version bits on SV2 as on V1
+	so.no_version_rolling = false;
+
 	if (o->extended) {
 		ch->ext = sv2_sri_extended_channel_new(sv2_allocators[thread_id], &so, &status);
 		if (ch->ext) {
@@ -323,7 +325,7 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 		rec.version = s->version;
 		rec.extranonce.data = s->extranonce;
 		rec.extranonce.len = s->extranonce_len;
-		status = sv2_sri_extended_channel_validate_share(ch->ext, &rec, r->hash);
+		status = sv2_sri_extended_channel_validate_share(ch->ext, &rec, r->hash, NULL, 0, NULL);
 	} else {
 		Sv2SriSubmitSharesStandard rec;
 		rec.channel_id = 0;
@@ -332,7 +334,7 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 		rec.nonce = s->nonce;
 		rec.ntime = s->ntime;
 		rec.version = s->version;
-		status = sv2_sri_standard_channel_validate_share(ch->std, &rec, r->hash);
+		status = sv2_sri_standard_channel_validate_share(ch->std, &rec, r->hash, NULL, 0, NULL);
 	}
 	
 	// the crate's job ids start at 1, so a cleared ring entry matches nothing
