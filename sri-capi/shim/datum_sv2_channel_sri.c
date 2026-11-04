@@ -75,9 +75,6 @@ struct T_DATUM_SV2_CHANNEL_PROTO {
 	// one the miner was sent
 	unsigned char target[32];
 	
-	// the ntime_start of the tip the channel's jobs are under
-	uint32_t tip_ntime;
-	
 	// the crate's job ids to the gateway's references
 	struct {
 		uint32_t job_id;
@@ -283,13 +280,10 @@ int datum_sv2_channel_new_job(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_SV2_C
 	unsigned char root[32];
 	int status;
 	
-	// A job active at once is bounded by the tip's ntime_start, the bound
-	// the crate held every job to before a prebuilt job carried its own:
-	// the miner rolls ntime from the job's min_ntime, which is no lower,
-	// and datum_sv2.c renews the tip within the hour, well inside the two
-	// hours the crate allows past it.
+	// A job active at once carries its own ntime_start, the min_ntime the
+	// miner is sent, and takes shares from there to two hours past it.
 	j.has_ntime_start = !job->future;
-	j.ntime_start = ch->tip_ntime;
+	j.ntime_start = job->min_ntime;
 	j.version = job->version;
 	j.coinbase_tx_prefix.data = job->coinbase_prefix;
 	j.coinbase_tx_prefix.len = job->coinbase_prefix_len;
@@ -318,7 +312,6 @@ int datum_sv2_channel_activate_job(T_DATUM_SV2_CHANNEL_PROTO *ch, uint32_t job_i
 		DLOG_ERROR("channels_sv2 refused to activate job %u (%d)", job_id, status);
 		return -1;
 	}
-	ch->tip_ntime = min_ntime;
 	return 0;
 }
 

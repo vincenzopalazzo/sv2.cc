@@ -19,6 +19,12 @@
 # or below it (spec 5.3.7), and the share that follows, one more block, is
 # credited at difficulty 2.
 #
+# A miner whose tip is older than two hours, LATE (7300) seconds, mines
+# on a job sent after the node's clock moved on (setmocktime), with no
+# SetNewPrevHash for the same tip in between: the job carries its own
+# min_ntime, which the SRI build takes the job's shares from (#23).  The
+# clock stays there for the rest of the test.
+#
 # Last, MANY (200) channels on one connection that only take work: the
 # answers to their opening burst, and every round of jobs for them, are
 # larger than a connection's write buffer, so the gateway has to hold jobs
@@ -37,7 +43,7 @@
 #   tests/datum_end_to_end.sh <datum_gateway> <sv2_miner_sim> [blocks]
 #
 # CHANNELS=0 skips the proxy-shaped miner, UPDATE_DIFF=0 the UpdateChannel
-# one, MANY=0 the jobs-only one.
+# one, LATE=0 the late job's, MANY=0 the jobs-only one.
 set -eu
 DATUM="$1"
 # the gateway runs from its work directory, so a relative path must be resolved first
@@ -46,6 +52,7 @@ MINER="$2"
 BLOCKS="${3:-1}"
 CHANNELS=${CHANNELS:-3}
 UPDATE_DIFF=${UPDATE_DIFF:-2}
+LATE=${LATE:-7300}
 MANY=${MANY:-200}
 LIMIT=$MANY; [ "$LIMIT" -gt 0 ] || LIMIT=64
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -99,6 +106,31 @@ if [ "$UPDATE_DIFF" -gt 0 ]; then
 	[ "$MINER_RC" -eq 0 ] || { echo "the UpdateChannel miner exited with $MINER_RC"; tail -20 "$W/update.log"; exit 1; }
 	grep -q "SetTarget at or below the new max_target" "$W/update.log" || { echo "UpdateChannel did not lower the channel's target"; exit 1; }
 	grep -q "SubmitSharesSuccess .* sum=$UPDATE_DIFF " "$W/update.log" || { echo "the share after UpdateChannel was not credited at difficulty $UPDATE_DIFF"; exit 1; }
+	BLOCKS=$((BLOCKS + 1))
+fi
+
+# A job more than two hours past its tip: once the miner's tip is the
+# node's (not the block before, which the gateway may still be leaving),
+# the node's clock moves on and the gateway fetches a template at once.
+# The clock stands still from there, so a SetNewPrevHash for the same tip
+# would leave the miner without a late job.
+if [ "$LATE" -gt 0 ]; then
+	"$MINER" --port $V2 --authority "$AUTH" --user bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.late --late-job "$LATE" --shares 1 > "$W/late.log" 2>&1 &
+	LATE_PID=$!
+	# the node's tip in the header's byte order, as the miner logs it
+	tip() { python3 -c 'import json, sys; print(bytes.fromhex(json.load(open(sys.argv[1]))["tip"])[::-1].hex())' "$W/state.json"; }
+	i=0; while ! grep "SetNewPrevHash activates job" "$W/late.log" | tail -n 1 | grep -q " on $(tip)$"; do
+		kill -0 $LATE_PID 2>/dev/null || { echo "the late-job miner exited before its tip"; tail -20 "$W/late.log"; exit 1; }
+		i=$((i+1)); [ $i -lt 600 ] || { echo "the late-job miner never got the node's tip"; tail -20 "$W/late.log"; exit 1; }; sleep 0.1
+	done
+	curl -s -o /dev/null --data-binary "{\"method\":\"setmocktime\",\"params\":[$(($(date +%s) + LATE + 60))],\"id\":1}" "http://127.0.0.1:$RPC/"
+	curl -s -o /dev/null "http://127.0.0.1:$API/NOTIFY"
+	LATE_RC=0; wait $LATE_PID || LATE_RC=$?
+	grep -E "after its tip|found share|SubmitShares|done:|no job" "$W/late.log" | head -n 6 | sed 's/^/  late | /'
+	[ "$LATE_RC" -eq 0 ] || { echo "the late-job miner exited with $LATE_RC"; tail -20 "$W/late.log"; exit 1; }
+	# The clock stays ahead for the rest: the gateway may already have the
+	# next block's template at the late time, and going back two hours from
+	# there would leave the miners' ntime past what later templates allow.
 	BLOCKS=$((BLOCKS + 1))
 fi
 

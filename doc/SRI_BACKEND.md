@@ -204,8 +204,9 @@ added `get_job_target()`, the target a share on a job is checked against
 and credited at, [stratum#2456](https://github.com/stratum-mining/stratum/pull/2456)
 had `set_target()` refuse a target above the channel's `max_target`, and
 [stratum#2452](https://github.com/stratum-mining/stratum/pull/2452) gave a
-prebuilt job its own `ntime_start`; the pin is at the merge of the last
-([#24](https://github.com/vincenzopalazzo/sv2.cc/issues/24)).
+prebuilt job its own `ntime_start`, which a job active at once now carries
+([#23](https://github.com/vincenzopalazzo/sv2.cc/issues/23)); the pin is at
+the merge of the last ([#24](https://github.com/vincenzopalazzo/sv2.cc/issues/24)).
 
 `datum/datum_sv2_channel.h` is the seam, a second one next to the
 transport's: what the mining protocol keeps per channel and decides about
@@ -351,10 +352,12 @@ What still differs, and may show up in a side by side run:
    bytes either way, and the channel id is the session id in both.
 7. **Share rules.** On the SRI build they are `channels_sv2`'s: the
    rollable version bits are `0x1fffffe0` (the default build's are BIP
-   320's `0x1fffe000`); `ntime` must lie within two hours after the tip's
-   `ntime_start` (a job active at once is given the tip's, the bound the
-   crate held every job to before a prebuilt job carried its own), on top of the template's `mintime` and `curtime` rules
-   the gateway applies on both; the error codes are the crate's,
+   320's `0x1fffe000`); `ntime` must lie within two hours after the job's
+   `ntime_start`, the `min_ntime` it was sent with (a job active at once
+   carries its own, [#23](https://github.com/vincenzopalazzo/sv2.cc/issues/23),
+   so the window moves with every template however long the tip lasts), on
+   top of the template's `mintime` and `curtime` rules the gateway applies
+   on both; the error codes are the crate's,
    `bad-extranonce-size` and `invalid-non-rollable-version-bit`, where the
    default build says `invalid-extranonce-size` and `invalid-version`;
    duplicates are found by hash, per channel and `prev_hash`, where the
@@ -365,9 +368,7 @@ What still differs, and may show up in a side by side run:
    keeps twice the routine jobs of that window, 10 at the defaults, at
    most 16); and a change of `nbits` alone (testnet's minimum-difficulty
    rule) activates a new tip, which makes the shares still coming on the
-   older jobs stale, where the default build takes them. The two-hour
-   window is anchored at the tip's activation, so the gateway activates
-   the tip again an hour after its `min_ntime` when no block comes. A
+   older jobs stale, where the default build takes them. A
    share the crate accepts and the gateway then refuses (a stale previous
    block, the template's time rules, the job's age, a recycled job index)
    stays in the crate's set of accepted hashes: sent again, it gets

@@ -13,7 +13,8 @@ on the new tip.
 --nbits starts the chain at a harder target, so shares are only shares.  A
 test can then make the next block easy again with the non-bitcoind RPC
 method "setnbits" (one hex string parameter); templates use the new target
-from the next getblocktemplate on.
+from the next getblocktemplate on.  "setmocktime" sets the clock templates
+take their time from, as bitcoind's does (0 for the real one).
 
 The state file records the height, every accepted block hash and each
 block's coinbase scriptSig, so a test can assert on them after the run (the
@@ -85,6 +86,7 @@ class Chain:
         self.blocks = []
         self.coinbase_scripts = []
         self.template_serial = 0
+        self.mocktime = 0
         self.save()
 
     def save(self):
@@ -97,7 +99,7 @@ class Chain:
 
     def template(self):
         self.template_serial += 1
-        now = int(time.time())
+        now = self.mocktime or int(time.time())
         txs = [fake_tx(self.height * 10 + i) for i in range(3)]
         return {
             "capabilities": ["proposal"],
@@ -185,6 +187,9 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "setnbits" and params:
             self.chain.nbits = int(params[0], 16)
             print("fake_bitcoind: nbits now %08x" % self.chain.nbits, flush=True)
+        elif method == "setmocktime" and params:
+            self.chain.mocktime = int(params[0])
+            print("fake_bitcoind: mocktime %d" % self.chain.mocktime, flush=True)
         else:
             error = {"code": -32601, "message": "Method not found"}
         out = json.dumps({"result": result, "error": error, "id": req.get("id")}).encode()

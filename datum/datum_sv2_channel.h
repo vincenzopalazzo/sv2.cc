@@ -104,6 +104,7 @@ typedef struct {
 	// otherwise active under the channel's chain tip, with the previous job
 	// kept for the shares still coming on it
 	bool future;
+	uint32_t min_ntime;                   // an active job's min_ntime as sent, never below the tip's
 	uint32_t version;
 	const unsigned char *coinbase_prefix; // with the difficulty byte and the quick diff tail in place
 	unsigned int coinbase_prefix_len;
