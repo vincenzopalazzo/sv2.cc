@@ -11,7 +11,7 @@ use crate::channels::server::{chain_tip, prebuilt, share_status, target, user_id
 use crate::channels::{
     alloc_err, Sv2SriChannelOpen, Sv2SriExtranonceAllocator, Sv2SriPrebuiltJob, SV2_SRI_ERR_CH_CHAIN_TIP,
     SV2_SRI_ERR_CH_COINBASE, SV2_SRI_ERR_CH_EXTRANONCE_SIZE, SV2_SRI_ERR_CH_JOB_ID, SV2_SRI_ERR_CH_MAX_TARGET,
-    SV2_SRI_ERR_CH_NOMINAL_HASHRATE, SV2_SRI_ERR_CH_OTHER, SV2_SRI_ERR_CH_TARGET,
+    SV2_SRI_ERR_CH_NOMINAL_HASHRATE, SV2_SRI_ERR_CH_NTIME_START, SV2_SRI_ERR_CH_OTHER, SV2_SRI_ERR_CH_TARGET,
 };
 use crate::ffi::{obj, obj_mut, output, ret};
 use crate::messages::Sv2SriSubmitSharesExtended;
@@ -33,6 +33,7 @@ fn err(e: ExtendedChannelError) -> i32 {
         ExtendedChannelError::InvalidTarget => SV2_SRI_ERR_CH_TARGET,
         ExtendedChannelError::JobIdNotFound | ExtendedChannelError::TemplateIdNotFound => SV2_SRI_ERR_CH_JOB_ID,
         ExtendedChannelError::ChainTipNotSet => SV2_SRI_ERR_CH_CHAIN_TIP,
+        ExtendedChannelError::JobNtimeStartBelowChainTip => SV2_SRI_ERR_CH_NTIME_START,
         ExtendedChannelError::JobFactoryError(JobFactoryError::InvalidPrebuiltCoinbase) => SV2_SRI_ERR_CH_COINBASE,
         _ => SV2_SRI_ERR_CH_OTHER,
     }
@@ -132,7 +133,9 @@ pub unsafe extern "C" fn sv2_sri_extended_channel_extranonce_prefix(
 }
 
 /// The target of the jobs that follow: what SetTarget tells the miner.
-/// Jobs already created keep theirs.  A zero target is refused.
+/// Jobs already created keep theirs.  A zero target, or one above the
+/// channel's `max_target` (at open, or from the last UpdateChannel), is
+/// refused with `SV2_SRI_ERR_CH_TARGET`.
 ///
 /// # Safety
 /// `ch` must be a live channel and `target` must point at 32 readable bytes.
@@ -147,8 +150,9 @@ pub unsafe extern "C" fn sv2_sri_extended_channel_set_target(ch: *mut Sv2SriExte
 }
 
 /// UpdateChannel: the new nominal hashrate and `maximum_target`.  The
-/// crate derives a target from them, which `sv2_sri_extended_channel_set_target()`
-/// overrides.
+/// crate derives a target from them, at or below `maximum_target`, which
+/// `sv2_sri_extended_channel_set_target()` overrides; from now on a target
+/// above `maximum_target` is refused.
 ///
 /// # Safety
 /// `ch` must be a live channel and `max_target` must point at 32 readable
@@ -167,11 +171,13 @@ pub unsafe extern "C" fn sv2_sri_extended_channel_update(
     })())
 }
 
-/// A job for the channel, as the bytes the server sends it.  With `future`
-/// the job waits for `sv2_sri_extended_channel_activate_job()`; without it
-/// the job is active under the channel's chain tip and the previous one
-/// retires to the past jobs, still accepting shares.  `*job_id` is the id
-/// the miner is told.
+/// A job for the channel, as the bytes the server sends it.  A future job
+/// (`has_ntime_start` false) waits for `sv2_sri_extended_channel_activate_job()`;
+/// otherwise the job is active under the channel's chain tip and the
+/// previous one retires to the past jobs, still accepting shares.  An
+/// active job needs the chain tip (`SV2_SRI_ERR_CH_CHAIN_TIP`) and an
+/// `ntime_start` no lower than the tip's (`SV2_SRI_ERR_CH_NTIME_START`).
+/// `*job_id` is the id the miner is told.
 ///
 /// # Safety
 /// `ch` must be a live channel, `job` must point at a record whose byte
@@ -180,13 +186,35 @@ pub unsafe extern "C" fn sv2_sri_extended_channel_update(
 pub unsafe extern "C" fn sv2_sri_extended_channel_prebuilt_job(
     ch: *mut Sv2SriExtendedChannel,
     job: *const Sv2SriPrebuiltJob,
-    future: bool,
     job_id: *mut u32,
 ) -> i32 {
     ret((|| {
         // SAFETY: forwarded to the caller
         let (ch, job, job_id) = unsafe { (obj_mut(ch)?, prebuilt(job)?, obj_mut(job_id)?) };
-        *job_id = ch.inner.on_prebuilt_job(job, future).map_err(err)?;
+        *job_id = ch.inner.on_prebuilt_job(job).map_err(err)?;
+        Ok(SV2_SRI_OK)
+    })())
+}
+
+/// The target shares on job `job_id` are checked against, and the one an
+/// accepted share is credited at: the channel's target when the job was
+/// created or activated, written to `out` (32 bytes, as on the wire).
+/// Returns `SV2_SRI_ERR_CH_JOB_ID` for a job the channel takes no shares
+/// on: unknown, future, evicted from the past jobs, or stale.
+///
+/// # Safety
+/// `ch` must be a live channel and `out` must point at 32 writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sv2_sri_extended_channel_job_target(
+    ch: *const Sv2SriExtendedChannel,
+    job_id: u32,
+    out: *mut u8,
+) -> i32 {
+    ret((|| {
+        // SAFETY: forwarded to the caller
+        let (ch, out) = unsafe { (obj(ch)?, output(out, 32)?) };
+        let t = ch.inner.get_job_target(job_id).ok_or(SV2_SRI_ERR_CH_JOB_ID)?;
+        out.copy_from_slice(&t.to_le_bytes());
         Ok(SV2_SRI_OK)
     })())
 }

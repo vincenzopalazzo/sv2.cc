@@ -320,10 +320,6 @@ static int sv2_send_set_target(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch) 
 
 #define SV2_SESSION_ID_XOR 0xB10CF00Du
 
-// How long after its min_ntime a channel's tip is activated again when no
-// block has come (see sv2_send_job())
-#define SV2_TIP_RENEW_SECONDS 3600u
-
 // The channel slot sits in bits 12..21 of the session id, next to a client
 // slot that has to fit in bits 0..11.
 #if MAX_CLIENTS_THREAD > 4096 || MAX_THREADS + 512 > 1024
@@ -557,7 +553,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	T_DATUM_SV2_CHANNEL_JOB job;
 	unsigned int cbselect;
 	unsigned int flags = 0;
-	uint32_t job_id;
+	uint32_t job_id, min_ntime;
 	int prefix_len, len;
 	
 	if (!j || !ch->m.subscribed) return -1;
@@ -574,15 +570,17 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	// miner would keep hashing on the old prev hash and every share would be
 	// rejected.  The same holds for nbits alone, which testnet's
 	// minimum-difficulty rule changes without a new block.
-	// The tip is also activated again an hour after its min_ntime: the SRI
-	// crate refuses shares more than two hours past the min_ntime of the
-	// tip a job was activated under, and with no block for that long every
-	// share, a block among them, would be refused.
-	if (!ch->has_active_prevhash || memcmp(ch->active_prevhash, j->prevhash_bin, 32) != 0 || ch->active_nbits != j->nbits_uint
-		|| (uint32_t)j->block_template->curtime > ch->active_min_ntime + SV2_TIP_RENEW_SECONDS) {
+	if (!ch->has_active_prevhash || memcmp(ch->active_prevhash, j->prevhash_bin, 32) != 0 || ch->active_nbits != j->nbits_uint) {
 		quickdiff = false;
 		activate_prev_hash = true;
 	}
+	
+	// The miner starts its ntime at the job's min_ntime, the template's
+	// curtime, and the SRI build takes the job's shares up to two hours past
+	// it.  A job active at once may not start below its tip, should a
+	// template's curtime ever step back.
+	min_ntime = (uint32_t)j->block_template->curtime;
+	if (!activate_prev_hash && min_ntime < ch->active_min_ntime) min_ntime = ch->active_min_ntime;
 	
 	// coinbase selection follows the V1 rules exactly
 	if (new_block) {
@@ -636,6 +634,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	// comes back with every share on it.  A standard channel's merkle root
 	// is the layer's too: the whole extranonce is fixed.
 	job.future = activate_prev_hash;
+	job.min_ntime = min_ntime;
 	job.version = j->version_uint;
 	job.coinbase_prefix = prefix;
 	job.coinbase_prefix_len = (unsigned int)prefix_len;
@@ -655,7 +654,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 		msg.channel_id = ch->channel_id;
 		msg.job_id = job_id;
 		msg.has_min_ntime = !activate_prev_hash;
-		msg.min_ntime = (uint32_t)j->block_template->curtime;
+		msg.min_ntime = min_ntime;
 		msg.version = j->version_uint;
 		msg.version_rolling_allowed = true;
 		msg.merkle_path_count = job.merkle_path_count;
@@ -668,7 +667,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 		msg.channel_id = ch->channel_id;
 		msg.job_id = job_id;
 		msg.has_min_ntime = !activate_prev_hash;
-		msg.min_ntime = (uint32_t)j->block_template->curtime;
+		msg.min_ntime = min_ntime;
 		msg.version = j->version_uint;
 		memcpy(msg.merkle_root, merkle_root, 32);
 		len = sv2_msg_new_mining_job_encode(td->frame, sizeof(td->frame), &msg);
@@ -680,7 +679,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 		p.channel_id = ch->channel_id;
 		p.job_id = job_id;
 		memcpy(p.prev_hash, j->prevhash_bin, 32);
-		p.min_ntime = (uint32_t)j->block_template->curtime;
+		p.min_ntime = min_ntime;
 		p.nbits = j->nbits_uint;
 		if (datum_sv2_channel_activate_job(ch->proto, job_id, p.prev_hash, p.nbits, p.min_ntime) < 0) return -1;
 		if (sv2_queue_frame(c, sv2_msg_set_new_prev_hash_encode(td->frame, sizeof(td->frame), &p)) < 0) return -1;
@@ -1176,10 +1175,12 @@ static int sv2_handle_frame(T_DATUM_CLIENT_DATA *c, const unsigned char *frame, 
 				return sv2_send_update_channel_error(c, u->channel_id, error_code);
 			}
 			ch->m.forced_high_min_diff = (d > cl->fingerprint_min_diff) ? d : cl->fingerprint_min_diff;
-			if (ch->m.current_diff < ch->m.forced_high_min_diff) {
-				ch->m.current_diff = ch->m.forced_high_min_diff;
-				return sv2_send_job(c, ch, false, true, false);
-			}
+			if (ch->m.current_diff < ch->m.forced_high_min_diff) ch->m.current_diff = ch->m.forced_high_min_diff;
+			// The miner MUST get a SetTarget at or below the new max_target
+			// (spec 5.3.7): it follows whenever the target it was last sent
+			// is easier, even with a harder one from vardiff still waiting
+			// for the next job.
+			if (ch->m.last_sent_diff < ch->m.forced_high_min_diff) return sv2_send_job(c, ch, false, true, false);
 			return 0;
 		}
 		case SV2_MSG_CLOSE_CHANNEL: {

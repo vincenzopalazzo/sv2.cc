@@ -12,7 +12,7 @@ use crate::channels::server::{chain_tip, prebuilt, share_status, target, user_id
 use crate::channels::{
     alloc_err, Sv2SriChannelOpen, Sv2SriExtranonceAllocator, Sv2SriPrebuiltJob, SV2_SRI_ERR_CH_CHAIN_TIP,
     SV2_SRI_ERR_CH_COINBASE, SV2_SRI_ERR_CH_JOB_ID, SV2_SRI_ERR_CH_MAX_TARGET, SV2_SRI_ERR_CH_NOMINAL_HASHRATE,
-    SV2_SRI_ERR_CH_OTHER, SV2_SRI_ERR_CH_TARGET,
+    SV2_SRI_ERR_CH_NTIME_START, SV2_SRI_ERR_CH_OTHER, SV2_SRI_ERR_CH_TARGET,
 };
 use crate::ffi::{obj, obj_mut, output, ret};
 use crate::messages::Sv2SriSubmitSharesStandard;
@@ -33,6 +33,7 @@ fn err(e: StandardChannelError) -> i32 {
         StandardChannelError::InvalidTarget => SV2_SRI_ERR_CH_TARGET,
         StandardChannelError::JobIdNotFound | StandardChannelError::TemplateIdNotFound => SV2_SRI_ERR_CH_JOB_ID,
         StandardChannelError::ChainTipNotSet => SV2_SRI_ERR_CH_CHAIN_TIP,
+        StandardChannelError::JobNtimeStartBelowChainTip => SV2_SRI_ERR_CH_NTIME_START,
         StandardChannelError::JobFactoryError(JobFactoryError::InvalidPrebuiltCoinbase) => SV2_SRI_ERR_CH_COINBASE,
         _ => SV2_SRI_ERR_CH_OTHER,
     }
@@ -172,17 +173,36 @@ pub unsafe extern "C" fn sv2_sri_standard_channel_update(
 pub unsafe extern "C" fn sv2_sri_standard_channel_prebuilt_job(
     ch: *mut Sv2SriStandardChannel,
     job: *const Sv2SriPrebuiltJob,
-    future: bool,
     job_id: *mut u32,
     merkle_root: *mut u8,
 ) -> i32 {
     ret((|| {
         // SAFETY: forwarded to the caller
         let (ch, job, job_id, root) = unsafe { (obj_mut(ch)?, prebuilt(job)?, obj_mut(job_id)?, output(merkle_root, 32)?) };
-        let id = ch.inner.on_prebuilt_job(job, future).map_err(err)?;
+        let future = job.ntime_start.is_none();
+        let id = ch.inner.on_prebuilt_job(job).map_err(err)?;
         let j = if future { ch.inner.get_future_job(id) } else { ch.inner.get_active_job() };
         root.copy_from_slice(&j.ok_or(SV2_SRI_ERR_CH_OTHER)?.get_merkle_root().to_array());
         *job_id = id;
+        Ok(SV2_SRI_OK)
+    })())
+}
+
+/// As `sv2_sri_extended_channel_job_target()`.
+///
+/// # Safety
+/// `ch` must be a live channel and `out` must point at 32 writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sv2_sri_standard_channel_job_target(
+    ch: *const Sv2SriStandardChannel,
+    job_id: u32,
+    out: *mut u8,
+) -> i32 {
+    ret((|| {
+        // SAFETY: forwarded to the caller
+        let (ch, out) = unsafe { (obj(ch)?, output(out, 32)?) };
+        let t = ch.inner.get_job_target(job_id).ok_or(SV2_SRI_ERR_CH_JOB_ID)?;
+        out.copy_from_slice(&t.to_le_bytes());
         Ok(SV2_SRI_OK)
     })())
 }

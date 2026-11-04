@@ -31,7 +31,9 @@
 // can meet), issues the job ids, keeps every job it is given with the
 // target it was sent at, and validates the shares: unknown or stale job
 // id, extranonce size, version bits, ntime against the tip, the job's
-// target, duplicates, and whether the hash meets the network target.
+// target, duplicates, and whether the hash meets the network target.  A
+// share is credited at the difficulty of its job's target as the crate
+// holds it.
 //
 // What stays here: the gateway's references for the jobs, which the crate
 // knows nothing of.  Its job ids are sequential per channel, so a small
@@ -73,12 +75,10 @@ struct T_DATUM_SV2_CHANNEL_PROTO {
 	// one the miner was sent
 	unsigned char target[32];
 	
-	// the crate's job ids to the gateway's references, and the difficulty
-	// each job was sent at
+	// the crate's job ids to the gateway's references
 	struct {
 		uint32_t job_id;
 		uint32_t ref;
-		uint64_t diff;
 	} refs[SV2_SRI_JOB_REFS];
 	
 	struct T_DATUM_SV2_CHANNEL_PROTO *next_free;
@@ -255,15 +255,19 @@ int datum_sv2_channel_set_target(T_DATUM_SV2_CHANNEL_PROTO *ch, const unsigned c
 }
 
 // The crate checks the hashrate and max_target, then sets a target of its
-// own from the hashrate; the gateway's vardiff decides the target, so the
-// last one it set goes back.  A max_target that raises the floor reaches
-// the layer through the gateway's next SetTarget.
+// own from the hashrate, at or below max_target; the gateway's vardiff
+// decides the target, so the last one it set goes back.  A max_target
+// below that one is accepted all the same (spec 5.3.7), but the crate
+// takes no target above max_target any more: its own stands until the
+// gateway's SetTarget for the new floor, which the UpdateChannel's answer
+// sends before the next job (datum_sv2.c).
 int datum_sv2_channel_update(T_DATUM_SV2_CHANNEL_PROTO *ch, float nominal_hash_rate, const unsigned char max_target[32], char error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX]) {
 	int status = ch->extended ? sv2_sri_extended_channel_update(ch->ext, nominal_hash_rate, max_target) : sv2_sri_standard_channel_update(ch->std, nominal_hash_rate, max_target);
 	if (status != SV2_SRI_OK) {
 		datum_sv2_channel_error(error_code, status, SV2_ERROR_MAX_TARGET_OUT_OF_RANGE);
 		return -1;
 	}
+	if (compare_hashes(ch->target, max_target) > 0) return 0;
 	if (datum_sv2_channel_set_target(ch, ch->target) < 0) {
 		datum_sv2_channel_error(error_code, SV2_SRI_ERR_CH_TARGET, SV2_ERROR_MAX_TARGET_OUT_OF_RANGE);
 		return -1;
@@ -276,6 +280,10 @@ int datum_sv2_channel_new_job(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_SV2_C
 	unsigned char root[32];
 	int status;
 	
+	// A job active at once carries its own ntime_start, the min_ntime the
+	// miner is sent, and takes shares from there to two hours past it.
+	j.has_ntime_start = !job->future;
+	j.ntime_start = job->min_ntime;
 	j.version = job->version;
 	j.coinbase_tx_prefix.data = job->coinbase_prefix;
 	j.coinbase_tx_prefix.len = job->coinbase_prefix_len;
@@ -285,9 +293,9 @@ int datum_sv2_channel_new_job(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_SV2_C
 	j.merkle_path.len = job->merkle_path_count * 32;
 	
 	if (ch->extended) {
-		status = sv2_sri_extended_channel_prebuilt_job(ch->ext, &j, job->future, job_id);
+		status = sv2_sri_extended_channel_prebuilt_job(ch->ext, &j, job_id);
 	} else {
-		status = sv2_sri_standard_channel_prebuilt_job(ch->std, &j, job->future, job_id, merkle_root ? merkle_root : root);
+		status = sv2_sri_standard_channel_prebuilt_job(ch->std, &j, job_id, merkle_root ? merkle_root : root);
 	}
 	if (status != SV2_SRI_OK) {
 		DLOG_ERROR("channels_sv2 refused the job (%d)", status);
@@ -295,7 +303,6 @@ int datum_sv2_channel_new_job(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_SV2_C
 	}
 	ch->refs[*job_id % SV2_SRI_JOB_REFS].job_id = *job_id;
 	ch->refs[*job_id % SV2_SRI_JOB_REFS].ref = job->ref;
-	ch->refs[*job_id % SV2_SRI_JOB_REFS].diff = job->diff;
 	return 0;
 }
 
@@ -306,6 +313,28 @@ int datum_sv2_channel_activate_job(T_DATUM_SV2_CHANNEL_PROTO *ch, uint32_t job_i
 		return -1;
 	}
 	return 0;
+}
+
+// The difficulty job_id was sent at, from the target the crate holds for
+// it, which goes to target; 0 for a job the crate takes no shares on.  The
+// gateway sets only DATUM difficulties, powers of two, so a job's target
+// gives back exactly the difficulty its coinbase was built with.  Any
+// other target is one the crate derived itself after an UpdateChannel,
+// which no job is sent under: the share is refused, not credited at a
+// guess.
+static uint64_t datum_sv2_channel_job_diff(T_DATUM_SV2_CHANNEL_PROTO *ch, uint32_t job_id, unsigned char target[32]) {
+	unsigned char t[32];
+	uint64_t d;
+	int status = ch->extended ? sv2_sri_extended_channel_job_target(ch->ext, job_id, target) : sv2_sri_standard_channel_job_target(ch->std, job_id, target);
+	if (status != SV2_SRI_OK) return 0;
+	d = datum_sv2_diff_from_max_target(target);
+	if (!d || d == DATUM_SV2_DIFF_UNREACHABLE) return 0;
+	get_target_from_diff(t, d);
+	if (memcmp(t, target, 32) != 0) {
+		DLOG_ERROR("channels_sv2 holds job %u at a target that is no DATUM difficulty", job_id);
+		return 0;
+	}
+	return d;
 }
 
 void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_SV2_CHANNEL_SHARE *s, T_DATUM_SV2_CHANNEL_SHARE_RESULT *r) {
@@ -337,11 +366,12 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 		status = sv2_sri_standard_channel_validate_share(ch->std, &rec, r->hash, NULL, 0, NULL);
 	}
 	
-	// the crate's job ids start at 1, so a cleared ring entry matches nothing
-	if (s->job_id && ch->refs[slot].job_id == s->job_id) {
+	// the crate's job ids start at 1, so a cleared ring entry matches
+	// nothing; a job the crate has dropped (stale, or past the jobs it
+	// keeps) has no target, and the crate's verdict on the share stands
+	if (s->job_id && ch->refs[slot].job_id == s->job_id && (r->diff = datum_sv2_channel_job_diff(ch, s->job_id, job_target)) > 0) {
 		r->known_job = true;
 		r->ref = ch->refs[slot].ref;
-		r->diff = ch->refs[slot].diff;
 		memcpy(r->extranonce, ch->extranonce_prefix, ch->extranonce_prefix_len);
 		if (ch->extended && s->extranonce_len == ch->extranonce_size && ch->extranonce_prefix_len + s->extranonce_len <= sizeof(r->extranonce)) {
 			memcpy(r->extranonce + ch->extranonce_prefix_len, s->extranonce, s->extranonce_len);
@@ -367,12 +397,13 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 			return;
 		}
 		r->block = status == SV2_SRI_SHARE_BLOCK;
-		// The crate checks the network target before the job's, so on a
-		// test network's easy target a block need not meet the job's.  The
-		// block goes to the node either way; the share is credited only if it
-		// meets its job's target, as in the default layer.
+		// The crate checks the network target before the job's and credits
+		// a block that misses the job's at the network difficulty.  That
+		// only happens where the network target is the easier one, on a
+		// test network.  The block goes to the node either way; the share is
+		// credited only if it meets its job's target, as in the default
+		// layer and on V1, since the pool would refuse it below that.
 		if (r->block) {
-			get_target_from_diff(job_target, r->diff);
 			if (compare_hashes(r->hash, job_target) > 0) {
 				strncpy(r->error_code, SV2_ERROR_DIFFICULTY_TOO_LOW, DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1);
 				r->error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX - 1] = 0;

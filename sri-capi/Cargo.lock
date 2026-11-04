@@ -36,7 +36,7 @@ checksum = "32637268377fc7b10a8c6d51de3e7fba1ce5dd371a96e342b34e6078db558e7f"
 [[package]]
 name = "binary_sv2"
 version = "8.0.0"
-source = "git+https://github.com/stratum-mining/stratum?rev=d1d30f3e755b0a5108633e1be7012034a8caaecd#d1d30f3e755b0a5108633e1be7012034a8caaecd"
+source = "git+https://github.com/stratum-mining/stratum?rev=7b85f90ca0ae6990a8eab35f00dbc468f83a8145#7b85f90ca0ae6990a8eab35f00dbc468f83a8145"
 dependencies = [
  "derive_codec_sv2",
 ]
@@ -144,7 +144,7 @@ dependencies = [
 [[package]]
 name = "buffer_sv2"
 version = "4.0.0"
-source = "git+https://github.com/stratum-mining/stratum?rev=d1d30f3e755b0a5108633e1be7012034a8caaecd#d1d30f3e755b0a5108633e1be7012034a8caaecd"
+source = "git+https://github.com/stratum-mining/stratum?rev=7b85f90ca0ae6990a8eab35f00dbc468f83a8145#7b85f90ca0ae6990a8eab35f00dbc468f83a8145"
 
 [[package]]
 name = "byte-slice-cast"
@@ -201,7 +201,7 @@ dependencies = [
 [[package]]
 name = "channels_sv2"
 version = "9.0.0"
-source = "git+https://github.com/stratum-mining/stratum?rev=d1d30f3e755b0a5108633e1be7012034a8caaecd#d1d30f3e755b0a5108633e1be7012034a8caaecd"
+source = "git+https://github.com/stratum-mining/stratum?rev=7b85f90ca0ae6990a8eab35f00dbc468f83a8145#7b85f90ca0ae6990a8eab35f00dbc468f83a8145"
 dependencies = [
  "binary_sv2",
  "bitcoin",
@@ -225,7 +225,7 @@ dependencies = [
 [[package]]
 name = "codec_sv2"
 version = "8.0.0"
-source = "git+https://github.com/stratum-mining/stratum?rev=d1d30f3e755b0a5108633e1be7012034a8caaecd#d1d30f3e755b0a5108633e1be7012034a8caaecd"
+source = "git+https://github.com/stratum-mining/stratum?rev=7b85f90ca0ae6990a8eab35f00dbc468f83a8145#7b85f90ca0ae6990a8eab35f00dbc468f83a8145"
 dependencies = [
  "binary_sv2",
  "buffer_sv2",
@@ -237,7 +237,7 @@ dependencies = [
 [[package]]
 name = "common_messages_sv2"
 version = "10.0.0"
-source = "git+https://github.com/stratum-mining/stratum?rev=d1d30f3e755b0a5108633e1be7012034a8caaecd#d1d30f3e755b0a5108633e1be7012034a8caaecd"
+source = "git+https://github.com/stratum-mining/stratum?rev=7b85f90ca0ae6990a8eab35f00dbc468f83a8145#7b85f90ca0ae6990a8eab35f00dbc468f83a8145"
 dependencies = [
  "binary_sv2",
 ]
@@ -291,7 +291,7 @@ dependencies = [
 [[package]]
 name = "derive_codec_sv2"
 version = "2.0.0"
-source = "git+https://github.com/stratum-mining/stratum?rev=d1d30f3e755b0a5108633e1be7012034a8caaecd#d1d30f3e755b0a5108633e1be7012034a8caaecd"
+source = "git+https://github.com/stratum-mining/stratum?rev=7b85f90ca0ae6990a8eab35f00dbc468f83a8145#7b85f90ca0ae6990a8eab35f00dbc468f83a8145"
 
 [[package]]
 name = "digest"
@@ -311,7 +311,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 [[package]]
 name = "extensions_sv2"
 version = "0.4.0"
-source = "git+https://github.com/stratum-mining/stratum?rev=d1d30f3e755b0a5108633e1be7012034a8caaecd#d1d30f3e755b0a5108633e1be7012034a8caaecd"
+source = "git+https://github.com/stratum-mining/stratum?rev=7b85f90ca0ae6990a8eab35f00dbc468f83a8145#7b85f90ca0ae6990a8eab35f00dbc468f83a8145"
 dependencies = [
  "binary_sv2",
 ]
@@ -337,7 +337,7 @@ dependencies = [
 [[package]]
 name = "framing_sv2"
 version = "9.0.0"
-source = "git+https://github.com/stratum-mining/stratum?rev=d1d30f3e755b0a5108633e1be7012034a8caaecd#d1d30f3e755b0a5108633e1be7012034a8caaecd"
+source = "git+https://github.com/stratum-mining/stratum?rev=7b85f90ca0ae6990a8eab35f00dbc468f83a8145#7b85f90ca0ae6990a8eab35f00dbc468f83a8145"
 dependencies = [
  "binary_sv2",
 ]
@@ -453,7 +453,7 @@ dependencies = [
 [[package]]
 name = "job_declaration_sv2"
 version = "11.0.0"
-source = "git+https://github.com/stratum-mining/stratum?rev=d1d30f3e755b0a5108633e1be7012034a8caaecd#d1d30f3e755b0a5108633e1be7012034a8caaecd"
+source = "git+https://github.com/stratum-mining/stratum?rev=7b85f90ca0ae6990a8eab35f00dbc468f83a8145#7b85f90ca0ae6990a8eab35f00dbc468f83a8145"
 dependencies = [
  "binary_sv2",
 ]
@@ -501,7 +501,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "mining_sv2"
 version = "13.0.0"
-source = "git+https://github.com/stratum-mining/stratum?rev=d1d30f3e755b0a5108633e1be7012034a8caaecd#d1d30f3e755b0a5108633e1be7012034a8caaecd"
+source = "git+https://github.com/stratum-mining/stratum?rev=7b85f90ca0ae6990a8eab35f00dbc468f83a8145#7b85f90ca0ae6990a8eab35f00dbc468f83a8145"
 dependencies = [
  "binary_sv2",
 ]
@@ -509,7 +509,7 @@ dependencies = [
 [[package]]
 name = "noise_sv2"
 version = "2.1.0"
-source = "git+https://github.com/stratum-mining/stratum?rev=d1d30f3e755b0a5108633e1be7012034a8caaecd#d1d30f3e755b0a5108633e1be7012034a8caaecd"
+source = "git+https://github.com/stratum-mining/stratum?rev=7b85f90ca0ae6990a8eab35f00dbc468f83a8145#7b85f90ca0ae6990a8eab35f00dbc468f83a8145"
 dependencies = [
  "chacha20poly1305",
  "rand",
@@ -560,7 +560,7 @@ dependencies = [
 [[package]]
 name = "parsers_sv2"
 version = "0.7.0"
-source = "git+https://github.com/stratum-mining/stratum?rev=d1d30f3e755b0a5108633e1be7012034a8caaecd#d1d30f3e755b0a5108633e1be7012034a8caaecd"
+source = "git+https://github.com/stratum-mining/stratum?rev=7b85f90ca0ae6990a8eab35f00dbc468f83a8145#7b85f90ca0ae6990a8eab35f00dbc468f83a8145"
 dependencies = [
  "binary_sv2",
  "common_messages_sv2",
@@ -832,7 +832,7 @@ checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 [[package]]
 name = "template_distribution_sv2"
 version = "8.0.0"
-source = "git+https://github.com/stratum-mining/stratum?rev=d1d30f3e755b0a5108633e1be7012034a8caaecd#d1d30f3e755b0a5108633e1be7012034a8caaecd"
+source = "git+https://github.com/stratum-mining/stratum?rev=7b85f90ca0ae6990a8eab35f00dbc468f83a8145#7b85f90ca0ae6990a8eab35f00dbc468f83a8145"
 dependencies = [
  "binary_sv2",
 ]

@@ -167,10 +167,6 @@ threads, and all of a connection's channels live on its thread.
 - On a new block the template thread holds the full job until every
   thread, V1's and SV2's, has sent the empty one, so no SV2 channel is
   left on the old tip while the full job waits for the coinbaser.
-- A channel's tip is activated again (a future job and `SetNewPrevHash`
-  with the same previous block) an hour after its `min_ntime` when no
-  block has come, since the SRI build refuses shares more than two hours
-  past it.
 - The V1 idle rules run per channel: a channel V1 would kick gets a
   `CloseChannel` from the gateway, and a connection whose every channel
   would be kicked is dropped, which for one channel is what V1 does.

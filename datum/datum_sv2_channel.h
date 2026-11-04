@@ -93,7 +93,9 @@ uint16_t datum_sv2_channel_extranonce_size(const T_DATUM_SV2_CHANNEL_PROTO *ch);
 // Jobs already sent keep the target they were sent at.
 int datum_sv2_channel_set_target(T_DATUM_SV2_CHANNEL_PROTO *ch, const unsigned char target[32]);
 
-// UpdateChannel: 0, or -1 with the UpdateChannel.Error code
+// UpdateChannel: 0, or -1 with the UpdateChannel.Error code.  A max_target
+// below the channel's target is accepted (spec 5.3.7); the gateway answers
+// it with a SetTarget at or below it before the next job.
 int datum_sv2_channel_update(T_DATUM_SV2_CHANNEL_PROTO *ch, float nominal_hash_rate, const unsigned char max_target[32], char error_code[DATUM_SV2_CHANNEL_ERROR_CODE_MAX]);
 
 // A job as the bytes of the NewExtendedMiningJob the gateway sends
@@ -102,6 +104,7 @@ typedef struct {
 	// otherwise active under the channel's chain tip, with the previous job
 	// kept for the shares still coming on it
 	bool future;
+	uint32_t min_ntime;                   // an active job's min_ntime as sent, never below the tip's
 	uint32_t version;
 	const unsigned char *coinbase_prefix; // with the difficulty byte and the quick diff tail in place
 	unsigned int coinbase_prefix_len;
