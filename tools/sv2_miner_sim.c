@@ -61,6 +61,7 @@ typedef struct {
 	uint32_t suffix_len;
 	unsigned char merkle_path[255 * 32];
 	uint8_t merkle_path_count;
+	uint32_t ntime_roll; // standard channels: ntime offsets already scanned
 } T_MINER_JOB;
 
 typedef struct {
@@ -68,6 +69,7 @@ typedef struct {
 	uint32_t request_id;
 	bool extended;
 	uint32_t channel_id;
+	uint32_t group_channel_id; // 0: in no group, as DATUM's server answers
 	unsigned char extranonce_prefix[32];
 	uint8_t extranonce_prefix_len;
 	uint16_t extranonce_size;
@@ -91,6 +93,7 @@ typedef struct {
 	// for a job that starts late enough past it
 	uint32_t tip_ntime;
 	time_t late_deadline;
+	uint32_t jobs_received;
 } T_MINER;
 
 // --update-max-target's pool difficulty, 0 for none
@@ -161,6 +164,12 @@ static T_MINER_JOB *active_job(T_MINER *m) {
 	return NULL;
 }
 
+// Jobs and prev hashes may be addressed to the channel itself or to the
+// group channel the pool put it in; SRI's pool sends them to the group.
+static bool for_channel(const T_MINER *m, uint32_t channel_id) {
+	return channel_id == m->channel_id || (m->group_channel_id != 0 && channel_id == m->group_channel_id);
+}
+
 // Returns SV2_OK on a handled message, positive 2 when a share reply
 // arrived (accepted or rejected), negative on a fatal problem.
 // --late-job: a job that starts late enough past its tip to be mined
@@ -188,8 +197,7 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 			T_SV2_MSG_NEW_EXTENDED_MINING_JOB j;
 			T_MINER_JOB *slot;
 			if (sv2_msg_new_extended_mining_job_decode(payload, plen, &j) != SV2_OK) return SV2_ERR_INVALID;
-			if (j.channel_id != m->channel_id) return SV2_OK;
-			if (!m->extended) return SV2_OK;
+			if (!for_channel(m, j.channel_id)) return SV2_OK;
 			slot = job_slot(m, j.job_id);
 			memset(slot, 0, sizeof(*slot));
 			slot->valid = true;
@@ -202,6 +210,12 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 			memcpy(slot->suffix, j.coinbase_tx_suffix.data, slot->suffix_len);
 			slot->merkle_path_count = j.merkle_path_count;
 			memcpy(slot->merkle_path, j.merkle_path.data, j.merkle_path.len);
+			if (!m->extended) {
+				// a standard channel in a group gets the group's extended jobs and
+				// builds the merkle root with its own extranonce prefix
+				sv2_share_merkle_root(sv2_bytes(slot->prefix, slot->prefix_len), sv2_bytes(m->extranonce_prefix, m->extranonce_prefix_len), sv2_bytes(m->extranonce_prefix, 0), sv2_bytes(slot->suffix, slot->suffix_len), slot->merkle_path, slot->merkle_path_count, slot->merkle_root);
+			}
+			m->jobs_received++;
 			if (j.has_min_ntime) {
 				// a non-future job replaces the active one on the current chain tip
 				unsigned int i;
@@ -209,7 +223,7 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 				slot->active = m->has_prev_hash;
 				if (j.min_ntime > m->min_ntime) m->min_ntime = j.min_ntime;
 			}
-			sv2_tool_log("NewExtendedMiningJob id=%u future=%d prefix=%u suffix=%u path=%u, extranonce %s", j.job_id, !j.has_min_ntime, slot->prefix_len, slot->suffix_len, slot->merkle_path_count,
+			sv2_tool_log("NewExtendedMiningJob id=%u channel=%u future=%d prefix=%u suffix=%u path=%u, extranonce %s", j.job_id, j.channel_id, !j.has_min_ntime, slot->prefix_len, slot->suffix_len, slot->merkle_path_count,
 				extranonce_ends_scriptsig(slot, (size_t)m->extranonce_prefix_len + m->extranonce_size) ? "ends the scriptSig" : "not at the end of the scriptSig");
 			log_late_job(m, j.has_min_ntime, j.min_ntime, j.job_id);
 			return SV2_OK;
@@ -218,20 +232,21 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 			T_SV2_MSG_NEW_MINING_JOB j;
 			T_MINER_JOB *slot;
 			if (sv2_msg_new_mining_job_decode(payload, plen, &j) != SV2_OK) return SV2_ERR_INVALID;
-			if (j.channel_id != m->channel_id || m->extended) return SV2_OK;
+			if (!for_channel(m, j.channel_id) || m->extended) return SV2_OK;
 			slot = job_slot(m, j.job_id);
 			memset(slot, 0, sizeof(*slot));
 			slot->valid = true;
 			slot->job_id = j.job_id;
 			slot->version = j.version;
 			memcpy(slot->merkle_root, j.merkle_root, 32);
+			m->jobs_received++;
 			if (j.has_min_ntime) {
 				unsigned int i;
 				for (i = 0; i < MAX_JOBS; i++) m->jobs[i].active = false;
 				slot->active = m->has_prev_hash;
 				if (j.min_ntime > m->min_ntime) m->min_ntime = j.min_ntime;
 			}
-			sv2_tool_log("NewMiningJob id=%u future=%d", j.job_id, !j.has_min_ntime);
+			sv2_tool_log("NewMiningJob id=%u channel=%u future=%d", j.job_id, j.channel_id, !j.has_min_ntime);
 			log_late_job(m, j.has_min_ntime, j.min_ntime, j.job_id);
 			return SV2_OK;
 		}
@@ -240,7 +255,7 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 			T_MINER_JOB *slot;
 			unsigned int i;
 			if (sv2_msg_set_new_prev_hash_decode(payload, plen, &p) != SV2_OK) return SV2_ERR_INVALID;
-			if (p.channel_id != m->channel_id) return SV2_OK;
+			if (!for_channel(m, p.channel_id)) return SV2_OK;
 			memcpy(m->prev_hash, p.prev_hash, 32);
 			m->min_ntime = p.min_ntime;
 			m->tip_ntime = p.min_ntime;
@@ -368,6 +383,18 @@ static int dispatch_frame(const unsigned char *frame, uint32_t len) {
 	channel_id = (uint32_t)frame[6] | ((uint32_t)frame[7] << 8) | ((uint32_t)frame[8] << 16) | ((uint32_t)frame[9] << 24);
 	m = miner_by_channel(channel_id);
 	if (m) return handle_frame(m, frame, len);
+	if (channel_id != 0) {
+		// a message for a group channel is for every channel in the group
+		bool in_group = false;
+		int i, r = SV2_OK;
+		for (i = 0; i < nminers; i++) {
+			if (!miners[i].open || miners[i].group_channel_id != channel_id) continue;
+			in_group = true;
+			r = handle_frame(&miners[i], frame, len);
+			if (r < 0) return r;
+		}
+		if (in_group) return r;
+	}
 	if (nminers == 1 || was_closed(channel_id)) return SV2_OK;
 	sv2_tool_log("message 0x%02x for channel %08x, which was never opened", h.msg_type, channel_id);
 	return SV2_ERR_INVALID;
@@ -381,6 +408,7 @@ static int next_frame(T_SV2_TOOL_CONN *c) {
 }
 
 static int mine_threads = 0;
+static uint32_t want_shares = 1;
 
 typedef struct {
 	uint32_t version;
@@ -408,9 +436,10 @@ static void *scan_thread(void *arg) {
 
 // While the scan threads run, watch the socket: a SetNewPrevHash or a job
 // that replaces the active one makes the current scan pointless, so it is
-// abandoned the way a real miner drops stale work.  Messages for the other
-// channels are handled on the way.  Returns 1 when the scan finished on its
-// own, 0 when it was abandoned, negative on a connection problem.
+// abandoned the way a real miner drops stale work.  So is a share verdict
+// that gives this channel all the shares it was asked for.  Messages for the
+// other channels are handled on the way.  Returns 1 when the scan finished
+// on its own, 0 when it was abandoned, negative on a connection problem.
 static int watch_socket_while_scanning(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job, volatile int *stop, volatile int *done, int nthreads) {
 	struct pollfd pfd;
 	uint32_t activations = m->activations;
@@ -427,7 +456,12 @@ static int watch_socket_while_scanning(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_J
 			r = sv2_tool_recv_frame(c);
 		}
 		if (r < 0) return r;
-		if (dispatch_frame(c->frame, (uint32_t)r) < 0) return -1;
+		r = dispatch_frame(c->frame, (uint32_t)r);
+		if (r < 0) return -1;
+		if (r == 2 && (m->accepted >= want_shares || m->rejected >= want_shares)) {
+			*stop = 1;
+			return 0;
+		}
 		if (m->activations != activations || !job->active) {
 			sv2_tool_log("work changed, abandoning the current scan");
 			*stop = 1;
@@ -462,8 +496,10 @@ static int mine_and_submit(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job) {
 	if (m->extended) {
 		sv2_share_merkle_root(sv2_bytes(job->prefix, job->prefix_len), sv2_bytes(m->extranonce_prefix, m->extranonce_prefix_len), sv2_bytes(extranonce, m->extranonce_size), sv2_bytes(job->suffix, job->suffix_len), job->merkle_path, job->merkle_path_count, root);
 	} else {
+		// a fresh ntime per pass, kept across calls so a second share on
+		// the same job is not the first one found again
 		memcpy(root, job->merkle_root, 32);
-		ntime = m->min_ntime + (uint32_t)pass;
+		ntime = m->min_ntime + job->ntime_roll++;
 	}
 	stop = 0;
 	done = 0;
@@ -613,11 +649,12 @@ static int open_channels(T_SV2_TOOL_CONN *c) {
 				return 1;
 			}
 			m->channel_id = ok.channel_id;
+			m->group_channel_id = ok.group_channel_id;
 			memcpy(m->target, ok.target, 32);
 			m->extranonce_size = ok.extranonce_size;
 			m->extranonce_prefix_len = (uint8_t)ok.extranonce_prefix.len;
 			memcpy(m->extranonce_prefix, ok.extranonce_prefix.data, ok.extranonce_prefix.len);
-			sv2_tool_log("OpenExtendedMiningChannelSuccess channel=%u extranonce_size=%u prefix_len=%u diff=%g", ok.channel_id, ok.extranonce_size, (unsigned)ok.extranonce_prefix.len, target_to_diff(m->target));
+			sv2_tool_log("OpenExtendedMiningChannelSuccess channel=%u group=%u extranonce_size=%u prefix_len=%u diff=%g", ok.channel_id, ok.group_channel_id, ok.extranonce_size, (unsigned)ok.extranonce_prefix.len, target_to_diff(m->target));
 		} else if (h.msg_type == SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS) {
 			T_SV2_MSG_OPEN_STANDARD_MINING_CHANNEL_SUCCESS ok;
 			if (sv2_msg_open_standard_mining_channel_success_decode(c->frame + 6, h.msg_length, &ok) != SV2_OK) return 1;
@@ -627,10 +664,12 @@ static int open_channels(T_SV2_TOOL_CONN *c) {
 				return 1;
 			}
 			m->channel_id = ok.channel_id;
+			m->group_channel_id = ok.group_channel_id;
 			memcpy(m->target, ok.target, 32);
+			// the whole extranonce, also what a group's extended jobs need
 			m->extranonce_prefix_len = (uint8_t)ok.extranonce_prefix.len;
 			memcpy(m->extranonce_prefix, ok.extranonce_prefix.data, ok.extranonce_prefix.len);
-			sv2_tool_log("OpenStandardMiningChannelSuccess channel=%u diff=%g", ok.channel_id, target_to_diff(m->target));
+			sv2_tool_log("OpenStandardMiningChannelSuccess channel=%u group=%u prefix_len=%u diff=%g", ok.channel_id, ok.group_channel_id, (unsigned)ok.extranonce_prefix.len, target_to_diff(m->target));
 		} else if (h.msg_type == SV2_MSG_OPEN_MINING_CHANNEL_ERROR) {
 			T_SV2_MSG_OPEN_MINING_CHANNEL_ERROR e;
 			char code[256] = "";
@@ -752,6 +791,8 @@ static void usage(void) {
 		"  --shares     stop after N accepted shares on every channel (default 1)\n"
 		"  --jobs       do not mine; exit 0 after N job activations (SetNewPrevHash)\n"
 		"               on every channel\n"
+		"  --new-jobs   do not mine; exit 0 after N jobs of any kind on every channel,\n"
+		"               for pools that send a new job long before a new block\n"
 		"  --threads    CPU threads for the nonce search (default: all)\n"
 		"  --standard   open standard channels instead of extended ones\n"
 		"  --channels   open N channels on the one connection (default 1)\n"
@@ -781,6 +822,7 @@ int main(int argc, char **argv) {
 		{ "user", required_argument, NULL, 'u' },
 		{ "shares", required_argument, NULL, 's' },
 		{ "jobs", required_argument, NULL, 'j' },
+		{ "new-jobs", required_argument, NULL, 'N' },
 		{ "threads", required_argument, NULL, 't' },
 		{ "standard", no_argument, NULL, 'S' },
 		{ "channels", required_argument, NULL, 'n' },
@@ -798,8 +840,8 @@ int main(int argc, char **argv) {
 	const char *vendor = "sv2.cc";
 	char **users;
 	uint16_t port = 34254;
-	uint32_t want_shares = 1;
 	uint32_t want_jobs = 0;
+	uint32_t want_new_jobs = 0;
 	bool standard = false, mixed = false, churn = false, churned = false;
 	unsigned char authority_pk[32];
 	bool have_authority = false;
@@ -807,7 +849,7 @@ int main(int argc, char **argv) {
 	int ch, r, i;
 	
 	nminers = 1;
-	while ((ch = getopt_long(argc, argv, "H:p:a:x:u:s:j:t:Sn:MChA:V:U:L:", opts, NULL)) != -1) {
+	while ((ch = getopt_long(argc, argv, "H:p:a:x:u:s:j:N:t:Sn:MChA:V:U:L:", opts, NULL)) != -1) {
 		switch (ch) {
 			case 'H': host = optarg; break;
 			case 'p': port = (uint16_t)atoi(optarg); break;
@@ -832,6 +874,7 @@ int main(int argc, char **argv) {
 			case 'u': user = optarg; break;
 			case 's': want_shares = (uint32_t)atoi(optarg); break;
 			case 'j': want_jobs = (uint32_t)atoi(optarg); break;
+			case 'N': want_new_jobs = (uint32_t)atoi(optarg); break;
 			case 't': mine_threads = atoi(optarg); break;
 			case 'S': standard = true; break;
 			case 'n': nminers = atoi(optarg); break;
@@ -845,7 +888,7 @@ int main(int argc, char **argv) {
 		}
 	}
 	// --update-max-target and --late-job need a share to mine
-	if (nminers < 1 || nminers > 1024 || (churn && nminers < 2) || ((update_diff || late_job) && want_jobs)) {
+	if (nminers < 1 || nminers > 1024 || (churn && nminers < 2) || ((update_diff || late_job) && (want_jobs || want_new_jobs))) {
 		usage();
 		return 2;
 	}
@@ -920,6 +963,13 @@ int main(int argc, char **argv) {
 		T_SV2_MSG_SETUP_CONNECTION_SUCCESS ok;
 		r = sv2_tool_recv_frame(&conn);
 		if (r < 0 || sv2_frame_header_parse(conn.frame, (uint32_t)r, &h) != SV2_OK) return 1;
+		if (h.msg_type == SV2_MSG_SETUP_CONNECTION_ERROR) {
+			T_SV2_MSG_SETUP_CONNECTION_ERROR e;
+			char code[256] = "";
+			if (sv2_msg_setup_connection_error_decode(conn.frame + 6, h.msg_length, &e) == SV2_OK) sv2_str_copy(code, sizeof(code), e.error_code);
+			sv2_tool_log("SetupConnection rejected: %s", code);
+			return 1;
+		}
 		if (h.msg_type != SV2_MSG_SETUP_CONNECTION_SUCCESS) {
 			sv2_tool_log("SetupConnection rejected (msg 0x%02x)", h.msg_type);
 			return 1;
@@ -956,7 +1006,8 @@ int main(int argc, char **argv) {
 		T_MINER_JOB *job = NULL;
 		bool all_done = true;
 		
-		// the channel furthest behind that has work
+		// the channel with work that has submitted the fewest shares, so the
+		// channels take turns while their verdicts are still on the way
 		for (i = 0; i < nminers; i++) {
 			T_MINER *x = &miners[i];
 			T_MINER_JOB *xj = active_job(x);
@@ -964,7 +1015,7 @@ int main(int argc, char **argv) {
 				sv2_tool_log("giving up: %u rejected on channel %08x", x->rejected, x->channel_id);
 				return 1;
 			}
-			if (want_jobs ? x->activations < want_jobs : x->accepted < want_shares) all_done = false;
+			if (want_jobs ? x->activations < want_jobs : want_new_jobs ? x->jobs_received < want_new_jobs : x->accepted < want_shares) all_done = false;
 			if (x->update_sent && !x->update_done) {
 				if (time(NULL) > x->update_deadline) {
 					sv2_tool_log("no SetTarget at or below the new max_target on channel %08x in 30 s", x->channel_id);
@@ -979,7 +1030,7 @@ int main(int argc, char **argv) {
 				}
 				continue;
 			}
-			if (!want_jobs && x->accepted < want_shares && xj && x->has_prev_hash && (!m || x->accepted < m->accepted)) {
+			if (!want_jobs && !want_new_jobs && x->accepted < want_shares && xj && x->has_prev_hash && (!m || x->seq < m->seq)) {
 				m = x;
 				job = xj;
 			}
@@ -1000,20 +1051,12 @@ int main(int argc, char **argv) {
 			continue;
 		}
 		if (m) {
+			// no waiting for the verdict before mining the next share: a pool
+			// may acknowledge several in one SubmitShares.Success, and SRI's
+			// acknowledges ten at a time
 			r = mine_and_submit(&conn, m, job);
-			if (r == SV2_NEED_MORE) continue; // new work arrived mid-scan
+			if (r == SV2_NEED_MORE) continue; // new work or a verdict arrived mid-scan
 			if (r != SV2_OK) return 1;
-			// wait for the verdict before mining the next one
-			for (;;) {
-				r = next_frame(&conn);
-				if (r < 0) {
-					sv2_tool_log("connection lost: %d", r);
-					return 1;
-				}
-				r = dispatch_frame(conn.frame, (uint32_t)r);
-				if (r < 0) return 1;
-				if (r == 2) break;
-			}
 			continue;
 		}
 		r = next_frame(&conn);
@@ -1026,16 +1069,19 @@ int main(int argc, char **argv) {
 	
 	if (want_jobs) {
 		sv2_tool_log("done: %u job activations observed", miners[0].activations);
+	} else if (want_new_jobs) {
+		sv2_tool_log("done: %u jobs received", miners[0].jobs_received);
 	} else {
-		uint32_t acc = 0, rej = 0;
+		uint32_t acc = 0, rej = 0, sub = 0;
 		for (i = 0; i < nminers; i++) {
 			acc += miners[i].accepted;
 			rej += miners[i].rejected;
+			sub += miners[i].seq;
 		}
 		if (nminers > 1) {
 			for (i = 0; i < nminers; i++) sv2_tool_log("channel %08x (%s, %s): %u accepted, %u rejected", miners[i].channel_id, miners[i].extended ? "extended" : "standard", users[i], miners[i].accepted, miners[i].rejected);
 		}
-		sv2_tool_log("done: %u accepted, %u rejected", acc, rej);
+		sv2_tool_log("done: %u accepted, %u rejected, %u submitted", acc, rej, sub);
 	}
 	close(conn.fd);
 	secp256k1_context_destroy(secp);

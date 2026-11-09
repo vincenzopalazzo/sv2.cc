@@ -118,6 +118,16 @@ SRI side at pinned revisions; `tests/sri/docker.sh` runs it all in Docker.
     tests/sri/build.sh build/sri
     tests/datum_sri_interop.sh build/datum/build/datum_gateway
 
+`tests/live_pool.sh` points `sv2_miner_sim` at two public SV2 pools, the
+SRI pool and CKpool's solo pool, on both channel types. It needs the
+internet, so it is not part of ctest. On the SRI pool it mines until three
+shares are acknowledged. CKpool's minimum difficulty is out of reach for a
+CPU, so there it checks the handshake, the channel and that a second job
+arrives. CKpool pays a solo block to the user identity, so those cases run
+only with your own address set:
+
+    CKPOOL_USER=bc1q....worker tests/live_pool.sh build/sv2_miner_sim
+
 ## Running it
 
 `doc/RUNNING.md` covers the whole path: the node, building the gateway with
