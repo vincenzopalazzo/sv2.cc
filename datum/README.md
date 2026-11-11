@@ -58,7 +58,10 @@ submodule.
   root, H-not-zero, block detection with `assembleBlockAndSubmit`, stale
   and time checks, per-job target, duplicate detection, DATUM pool
   submission. Vardiff is the V1 policy; a quick difficulty bump sends
-  `SetTarget` plus a new job.
+  `SetTarget` plus a new job. A channel's first job is always the first
+  message after its Success (spec 5.3.15, 5.3.16): on a pool a channel
+  opens at the pool's minimum difficulty, and a `SetTarget` that is due
+  with the first job goes out after it.
 - **Policy.** Difficulty, idle timeouts and fingerprinting reuse the
   `stratum` (V1) settings, applied per channel; the fingerprint comes from
   the connection's `SetupConnection` and holds for all its channels.
@@ -229,7 +232,8 @@ and standard, each with its own worker name: the pool must credit shares to
 every one of them, each worker's shares must carry one extranonce prefix
 that no other worker's do, and the JSON API must list the three channels.
 With `POOL_MIN_DIFF=131072` the test instead checks that the pool's minimum
-difficulty reaches every SV2 channel.
+difficulty reaches every SV2 channel: each one opens at it, and its first
+job is the first message after the Success.
 
 `tests/datum_rpc_reset.sh` puts `tests/rpc_reset_proxy.py` between the
 gateway and the fake node. The proxy keeps connections alive and resets

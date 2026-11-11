@@ -183,8 +183,8 @@ User** to the Bitcoin address OCEAN should credit, optionally with a
 `.worker` suffix; the gateway passes it to OCEAN as is.
 
 Expect a higher difficulty than in solo mode. OCEAN sends the gateway a
-minimum share difficulty (131072 in October 2026), and the gateway raises
-the Bitaxe's channel to it before the first job. At about 1 TH/s that is one
+minimum share difficulty (131072 in October 2026), and the Bitaxe's channel
+opens at it. At about 1 TH/s that is one
 accepted share every nine to ten minutes. The Bitaxe's own accepted share
 count and the dashboard's DATUM accepted share count should rise together;
 the DATUM count is the number of shares OCEAN accepted.
