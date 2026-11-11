@@ -298,19 +298,29 @@ static int sv2_send_close_channel(T_DATUM_CLIENT_DATA *c, uint32_t channel_id, c
 	return sv2_queue_frame(c, sv2_msg_close_channel_encode(td->frame, sizeof(td->frame), &m));
 }
 
-static int sv2_send_set_target(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch) {
-	T_DATUM_SV2_THREAD_DATA *td = (T_DATUM_SV2_THREAD_DATA *)c->datum_thread->app_thread_data;
+// The channel moves to its current difficulty: the jobs that follow are
+// built and checked at it.  The miner learns it from the SetTarget frame,
+// which is queued apart (sv2_queue_set_target()) because a channel's first
+// job has to reach the miner before it.
+static int sv2_apply_target(T_DATUM_SV2_CHANNEL *ch) {
 	T_DATUM_MINER_DATA *m = &ch->m;
-	T_SV2_MSG_SET_TARGET t;
+	unsigned char target[32];
 	
 	if (!m->current_diff) {
 		m->current_diff = datum_config.stratum_v1_vardiff_min;
 	}
-	t.channel_id = ch->channel_id;
-	get_target_from_diff(t.maximum_target, m->current_diff);
+	get_target_from_diff(target, m->current_diff);
 	m->last_sent_diff = m->current_diff;
-	// the jobs that follow are checked against it
-	if (datum_sv2_channel_set_target(ch->proto, t.maximum_target) < 0) return -1;
+	return datum_sv2_channel_set_target(ch->proto, target);
+}
+
+// SetTarget for the difficulty the channel was last moved to
+static int sv2_queue_set_target(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch) {
+	T_DATUM_SV2_THREAD_DATA *td = (T_DATUM_SV2_THREAD_DATA *)c->datum_thread->app_thread_data;
+	T_SV2_MSG_SET_TARGET t;
+
+	t.channel_id = ch->channel_id;
+	get_target_from_diff(t.maximum_target, ch->m.last_sent_diff);
 	return sv2_queue_frame(c, sv2_msg_set_target_encode(td->frame, sizeof(td->frame), &t));
 }
 
@@ -555,6 +565,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 	unsigned int flags = 0;
 	uint32_t job_id, min_ntime;
 	int prefix_len, len;
+	bool set_target_after_job = false;
 	
 	if (!j || !ch->m.subscribed) return -1;
 	
@@ -614,7 +625,22 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 		m->current_diff = datum_config.override_vardiff_min;
 	}
 	if (m->last_sent_diff != m->current_diff) {
-		if (sv2_send_set_target(c, ch) < 0) return -1;
+		// The job is built and checked at the new difficulty either way.
+		// The miner is normally told first.  Not for a channel's first job,
+		// which MUST be the first message after the channel's Success (spec
+		// 5.3.15 and 5.3.16): there the SetTarget follows the job, which is a
+		// future job, so the new target holds for it, and comes before the
+		// SetNewPrevHash that starts the miner on it.  A channel opens at the
+		// difficulty of its first job (sv2_open_channel()), so this is only
+		// for a first job that had to wait for the write buffer and goes out
+		// under another difficulty: the pool's minimum once the job is the
+		// pool's, or a vardiff step.
+		if (sv2_apply_target(ch) < 0) return -1;
+		if (!ch->has_active_prevhash) {
+			set_target_after_job = true;
+		} else if (sv2_queue_set_target(c, ch) < 0) {
+			return -1;
+		}
 	}
 	
 	if (!quickdiff) {
@@ -673,6 +699,7 @@ static int sv2_send_job(T_DATUM_CLIENT_DATA *c, T_DATUM_SV2_CHANNEL *ch, bool ac
 		len = sv2_msg_new_mining_job_encode(td->frame, sizeof(td->frame), &msg);
 	}
 	if (sv2_queue_frame(c, len) < 0) return -1;
+	if (set_target_after_job && sv2_queue_set_target(c, ch) < 0) return -1;
 	
 	if (activate_prev_hash) {
 		T_SV2_MSG_SET_NEW_PREV_HASH p;
@@ -1068,6 +1095,15 @@ static int sv2_open_channel(T_DATUM_CLIENT_DATA *c, uint32_t request_id, T_SV2_B
 		}
 	}
 	
+	// A pool's job is never sent below the pool's minimum difficulty
+	// (sv2_send_job()), and the channel's first job MUST be the first message
+	// after the Success (spec 5.3.15 and 5.3.16), which leaves no room for a
+	// SetTarget between the two: the channel opens at the minimum, and the
+	// Success carries it, as V1's first mining.set_difficulty does.
+	if (td->sdata.cur_stratum_job && td->sdata.cur_stratum_job->is_datum_job && m->current_diff < datum_config.override_vardiff_min) {
+		m->current_diff = datum_config.override_vardiff_min;
+	}
+
 	// the channel layer's side: the extranonce prefix, and the rules of the
 	// protocol on the request
 	get_target_from_diff(target, m->current_diff);

@@ -35,9 +35,11 @@
 # hashes; use a release build.  KEEP_WORKDIR=1 keeps the logs.
 #
 # POOL_MIN_DIFF=131072 (what OCEAN sends today) checks the pool minimum
-# instead: the pool configures the gateway with it, and the SV2 channel must
-# be raised to it before its first job.  No CPU reaches that difficulty, so
-# this mode stops once the channel is open and checked.
+# instead: the pool configures the gateway with it, and every SV2 channel must
+# open at it.  The channel's Success carries the minimum and the first message
+# after the Success is the channel's first job, as the spec requires (5.3.15
+# and 5.3.16): no SetTarget comes in between.  No CPU reaches that difficulty,
+# so this mode stops once the channels are open and checked.
 #
 # VENDOR=bitaxe makes sv2_miner_sim announce itself as a Bitaxe, and checks
 # the coinbase the gateway gives it: ESP-Miner reads the payouts it shows
@@ -137,7 +139,22 @@ conns = [v for cs in json.load(sys.stdin).values() for v in cs.values()]
 print(min([v["vdiff"] for v in conns] + [c["vdiff"] for v in conns for c in v.get("channels", [])]))')
 	grep -E "DATUM Pool Min Diff|SV2 extended channel" "$W/datum.log" | sed 's/^/  gateway | /'
 	[ "$VDIFF" -ge "$POOL_MIN_DIFF" ] || { echo "FAIL: SV2 channel at difficulty $VDIFF, below the pool minimum $POOL_MIN_DIFF"; exit 1; }
-	echo "datum pooled end-to-end: the pool minimum $POOL_MIN_DIFF reached every SV2 channel ($CHANNELS on the connection, lowest difficulty $VDIFF)"
+	FIRST=""
+	if grep -q "MiningChannelSuccess channel=" "$W/miner.log"; then
+		# sv2_miner_sim logs what it receives in the order of the wire, and
+		# says so when a channel gets anything before its first job
+		i=0; while [ "$(grep -c "SetNewPrevHash activates job" "$W/miner.log")" -lt "$CHANNELS" ]; do
+			i=$((i+1)); [ $i -lt 300 ] || { echo "FAIL: not every channel got its first job"; tail -30 "$W/miner.log"; exit 1; }
+			sleep 0.1
+		done
+		grep -E "MiningChannelSuccess|SetTarget|Mining(Extended)?Job id=|SetNewPrevHash" "$W/miner.log" | head -$((CHANNELS * 4)) | sed 's/^/  miner | /'
+		! grep -q "before the channel's first job" "$W/miner.log" || { echo "FAIL: a channel's first job was not the first message after its Success (spec 5.3.15, 5.3.16)"; grep "before the channel's first job" "$W/miner.log"; exit 1; }
+		# every Success at the pool minimum, so no SetTarget has to follow it
+		OPENED=$(awk -v min="$POOL_MIN_DIFF" '/MiningChannelSuccess channel=/ { n++; for (i = 1; i <= NF; i++) if ($i ~ /^diff=/ && substr($i, 6) + 0 < min * 0.999) low++ } END { print n + 0, low + 0 }' "$W/miner.log")
+		[ "$OPENED" = "$CHANNELS 0" ] || { echo "FAIL: $CHANNELS channels must open at the pool minimum $POOL_MIN_DIFF; opened and below it: $OPENED"; grep "MiningChannelSuccess" "$W/miner.log"; exit 1; }
+		FIRST="; each opened at it, with its first job right after the Success"
+	fi
+	echo "datum pooled end-to-end: the pool minimum $POOL_MIN_DIFF reached every SV2 channel ($CHANNELS on the connection, lowest difficulty $VDIFF$FIRST)"
 	exit 0
 fi
 

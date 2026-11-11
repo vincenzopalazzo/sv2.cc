@@ -72,6 +72,8 @@ typedef struct {
 	uint8_t extranonce_prefix_len;
 	uint16_t extranonce_size;
 	unsigned char target[32];
+	// whether the channel's first job has come
+	bool has_job;
 	bool has_prev_hash;
 	unsigned char prev_hash[32];
 	uint32_t min_ntime;
@@ -170,6 +172,14 @@ static void log_late_job(const T_MINER *m, bool has_min_ntime, uint32_t min_ntim
 	}
 }
 
+// A channel's first job MUST be the first message after its Success (spec
+// 5.3.15 and 5.3.16).  Another message before it is logged, for the tests to
+// find, and the channel goes on: a pool that gets this wrong can still be
+// mined on.
+static void note_before_first_job(const T_MINER *m, const char *msg) {
+	if (!m->has_job) sv2_tool_log("%s before the channel's first job", msg);
+}
+
 static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 	T_SV2_FRAME_HEADER h;
 	const unsigned char *payload = frame + SV2_FRAME_HEADER_SIZE;
@@ -190,6 +200,7 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 			if (sv2_msg_new_extended_mining_job_decode(payload, plen, &j) != SV2_OK) return SV2_ERR_INVALID;
 			if (j.channel_id != m->channel_id) return SV2_OK;
 			if (!m->extended) return SV2_OK;
+			m->has_job = true;
 			slot = job_slot(m, j.job_id);
 			memset(slot, 0, sizeof(*slot));
 			slot->valid = true;
@@ -219,6 +230,7 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 			T_MINER_JOB *slot;
 			if (sv2_msg_new_mining_job_decode(payload, plen, &j) != SV2_OK) return SV2_ERR_INVALID;
 			if (j.channel_id != m->channel_id || m->extended) return SV2_OK;
+			m->has_job = true;
 			slot = job_slot(m, j.job_id);
 			memset(slot, 0, sizeof(*slot));
 			slot->valid = true;
@@ -241,6 +253,7 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 			unsigned int i;
 			if (sv2_msg_set_new_prev_hash_decode(payload, plen, &p) != SV2_OK) return SV2_ERR_INVALID;
 			if (p.channel_id != m->channel_id) return SV2_OK;
+			note_before_first_job(m, "SetNewPrevHash");
 			memcpy(m->prev_hash, p.prev_hash, 32);
 			m->min_ntime = p.min_ntime;
 			m->tip_ntime = p.min_ntime;
@@ -266,6 +279,7 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 			if (t.channel_id != m->channel_id) return SV2_OK;
 			memcpy(m->target, t.maximum_target, 32);
 			sv2_tool_log("SetTarget diff=%g", target_to_diff(m->target));
+			note_before_first_job(m, "SetTarget");
 			if (m->update_sent) {
 				// after an UpdateChannel, no target above its max_target
 				if (!sv2_share_meets_target(m->target, m->update_max)) {

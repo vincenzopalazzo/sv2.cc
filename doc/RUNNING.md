@@ -170,8 +170,9 @@ DATUM Pool Min Diff:         131072
 ```
 
 The minimum difficulty applies to Stratum V2 channels exactly as to V1
-connections: the gateway raises every channel to it with `SetTarget` before
-the first job. A Bitaxe at about 1 TH/s therefore finds an accepted share
+connections: a channel opens at it, so its `Open*MiningChannel.Success`
+carries the minimum and the channel's first job follows with no `SetTarget`
+in between. A Bitaxe at about 1 TH/s therefore finds an accepted share
 every nine to ten minutes on OCEAN. That is expected, not a fault; shares
 are credited by difficulty, so fewer, harder shares earn the same.
 
