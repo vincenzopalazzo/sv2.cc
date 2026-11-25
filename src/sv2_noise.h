@@ -74,19 +74,18 @@ typedef struct {
 	bool has_k;
 } T_SV2_CIPHER_STATE;
 
-// Long-term responder material.  Fill with sv2_noise_responder_keys_init()
-// and refresh the certificate with sv2_noise_responder_keys_refresh() before
-// it expires.  Read-only during handshakes, so a copy per thread needs no
-// locking.
+// Long-term responder material: the static key and the certificate the
+// authority issued for it, never the authority secret.  Fill with
+// sv2_noise_responder_keys_load(), or in tests and tools with
+// sv2_noise_responder_keys_init().  Read-only during handshakes, so a copy
+// per thread needs no locking.
 typedef struct {
-	unsigned char authority_sk[32];
 	unsigned char authority_pk[32]; // x-only, what miners configure
-	
+
 	unsigned char static_sk[32];
 	unsigned char static_ellswift[SV2_NOISE_ELLSWIFT_SIZE];
 	unsigned char static_xonly[32];
-	
-	uint32_t cert_validity_seconds;
+
 	uint32_t cert_valid_from;
 	uint32_t cert_not_valid_after;
 	unsigned char cert[SV2_NOISE_CERT_SIZE];
@@ -123,7 +122,6 @@ typedef struct {
 	const T_SV2_NOISE_RESPONDER_KEYS *keys;
 	
 	// initiator only
-	bool has_authority_pk;
 	unsigned char authority_pk[32];
 	T_SV2_NOISE_CERT_INFO cert;
 	
@@ -141,16 +139,6 @@ typedef struct {
 /////////////////////////////////
 // Responder keys and certificate
 /////////////////////////////////
-
-// Derive everything from a 32 byte authority secret key, generating a fresh
-// static key and signing a certificate valid from now.  Pass a NULL
-// authority_sk to generate a new authority key as well (its secret is left
-// in keys->authority_sk for the caller to persist).
-int sv2_noise_responder_keys_init(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char *authority_sk, uint32_t cert_validity_seconds, uint32_t now);
-
-// Re-sign the certificate when it is past half of its validity.  Returns
-// SV2_OK and sets *renewed accordingly.
-int sv2_noise_responder_keys_refresh(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, uint32_t now, bool *renewed);
 
 // Certificates issued where the authority key is kept (sv2-spec 4.8): the
 // authority signs a certificate over a server's static key there, and the
@@ -178,6 +166,13 @@ int sv2_noise_cert_verify(secp256k1_context *secp, const unsigned char authority
 // The keys hold no authority secret.
 int sv2_noise_responder_keys_load(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char authority_pk[32], const unsigned char static_sk[32], const unsigned char cert[SV2_NOISE_CERT_SIZE], uint32_t now);
 
+// For tests and tools: a new static key and a certificate over it signed
+// here with authority_sk, or with a new authority key when NULL, valid from
+// now for cert_validity_seconds.  Like noise_sv2's Responder::new, the
+// server signs its own certificate, which a gateway never does; the
+// authority secret is not kept.
+int sv2_noise_responder_keys_init(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char *authority_sk, uint32_t cert_validity_seconds, uint32_t now);
+
 // Text form of the authority public key in the format SRI tools and the
 // Bitaxe UI expect: base58check of (version 0x0001 LE || x-only key) with a
 // 4 byte double-SHA256 checksum.  Buffer needs at least 64 bytes.
@@ -190,8 +185,9 @@ int sv2_noise_authority_pk_from_base58(const char *in, unsigned char pk[32]);
 
 int sv2_noise_init_responder(T_SV2_NOISE *n, secp256k1_context *secp, const T_SV2_NOISE_RESPONDER_KEYS *keys);
 
-// authority_pk may be NULL to accept any responder (unauthenticated, only
-// acceptable on a trusted local network).
+// authority_pk is the key the responder's certificate must be signed by,
+// and is required (SV2_ERR_INVALID without one): the handshake of the spec
+// always authenticates the responder, as noise_sv2's initiator does.
 int sv2_noise_init_initiator(T_SV2_NOISE *n, secp256k1_context *secp, const unsigned char *authority_pk);
 
 // Initiator: produce act 1 (64 bytes) to send.

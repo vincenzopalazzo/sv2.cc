@@ -759,8 +759,8 @@ static void usage(void) {
 		"usage: sv2_miner_sim [--host H] [--port P] [--authority B58] [--user U] [--shares N] [--standard]\n"
 		"  --host       pool host (default 127.0.0.1)\n"
 		"  --port       pool port (default 34254)\n"
-		"  --authority  pool authority public key, base58 (default: unauthenticated,\n"
-		"               which the build on the SRI crates cannot do: there it is required)\n"
+		"  --authority  pool authority public key, base58 (required: the handshake\n"
+		"               always authenticates the pool)\n"
 		"  --authority-hex  the same key as 64 hex characters\n"
 		"  --user       user identity (default bc1qexample.sim); with several channels\n"
 		"               each gets it with .<n> appended\n"
@@ -865,6 +865,11 @@ int main(int argc, char **argv) {
 		return 2;
 	}
 	
+	if (!have_authority) {
+		usage();
+		return 2;
+	}
+
 	signal(SIGPIPE, SIG_IGN);
 	if (sv2_crypto_init() != SV2_OK) return 1;
 	if (!sv2_share_scan_selftest()) {
@@ -906,9 +911,8 @@ int main(int argc, char **argv) {
 		sv2_tool_log("connect to %s:%u failed", host, (unsigned)port);
 		return 1;
 	}
-	if (sv2_noise_init_initiator(&conn.noise, secp, have_authority ? authority_pk : NULL) != SV2_OK) {
-		// noise_sv2 has no handshake without a pinned key
-		sv2_tool_log(have_authority ? "the authority key is not a valid public key" : "this build needs --authority: its Noise layer does not connect without a key to pin");
+	if (sv2_noise_init_initiator(&conn.noise, secp, authority_pk) != SV2_OK) {
+		sv2_tool_log("the authority key is not a valid public key");
 		return 1;
 	}
 	r = sv2_tool_handshake_initiator(&conn, sv2_tool_now());
@@ -916,7 +920,7 @@ int main(int argc, char **argv) {
 		sv2_tool_log("handshake failed: %d%s", r, r == SV2_ERR_CERT ? " (certificate rejected)" : "");
 		return 1;
 	}
-	sv2_tool_log("handshake complete, responder %s", conn.noise.cert.authenticated ? "authenticated" : "NOT authenticated");
+	sv2_tool_log("handshake complete, responder authenticated");
 	
 	{
 		T_SV2_MSG_SETUP_CONNECTION s;

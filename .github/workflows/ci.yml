@@ -90,6 +90,8 @@ jobs:
         run: PKG_CONFIG_PATH=$HOME/.local/lib/pkgconfig datum/build.sh
       - name: Gateway self-tests
         run: build/datum/build/datum_gateway --test
+      - name: A key file issued elsewhere, refused when bad and renewed without a restart
+        run: tests/datum_key_file.sh build/datum/build/datum_gateway build/sv2_miner_sim build/sv2_cert
       - name: Mine blocks through DATUM over SV2, one channel and several on one connection
         run: tests/datum_end_to_end.sh build/datum/build/datum_gateway build/sv2_miner_sim 1
       - name: Pool minimum difficulty reaches every SV2 channel
@@ -148,6 +150,8 @@ jobs:
         run: SV2_BACKEND=sri SV2_SRI_PREFIX=$PWD/build/sri-capi datum/build.sh build/datum-sri
       - name: Gateway self-tests
         run: build/datum-sri/build/datum_gateway --test
+      - name: A key file issued elsewhere, refused when bad and renewed without a restart
+        run: tests/datum_key_file.sh build/datum-sri/build/datum_gateway build/sv2_miner_sim build/sv2_cert
       - name: Mine a block through DATUM over SV2
         run: tests/datum_end_to_end.sh build/datum-sri/build/datum_gateway build/sv2_miner_sim 1
       - name: Pool minimum difficulty reaches the SV2 channel

@@ -46,15 +46,20 @@
 #include "datum_sv2_channel.h"
 #include "datum_utils.h"
 
+#include "sv2_keyfile.h"
 #include "sv2_msg_common.h"
 #include "sv2_msg_mining.h"
 
 T_DATUM_SOCKET_APP *global_sv2_app = NULL;
 
-static unsigned char sv2_authority_sk[32];
 static unsigned char sv2_authority_pk[32];
 static char sv2_authority_pk_b58[64];
 static bool sv2_authority_ready = false;
+
+// the newest static key and certificate an SV2 thread has taken (at startup,
+// the ones checked then), which a thread that starts later starts from
+static T_SV2_NOISE_RESPONDER_KEYS sv2_current_keys;
+static pthread_mutex_t sv2_current_keys_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // SV2 job IDs are 32 bits per channel.  We pack the same things the V1 job
 // ID string carries so a share can be routed back to the DATUM job:
@@ -85,113 +90,178 @@ bool datum_sv2_job_id_unpack(uint32_t job_id, unsigned int *gidx, unsigned int *
 }
 
 /////////////////////////////////
-// Authority key
+// Static key and certificate
 /////////////////////////////////
 
-static int hexnib(char c) {
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-	return -1;
+// The gateway presents a static key and a certificate the authority issued
+// for it where the authority secret is kept (sv2-spec 4.8, with
+// tools/sv2_cert or SRI's sv2-certificate), and never holds the authority
+// secret.  They come inline (stratum_v2.static_private_key and certificate)
+// or from the key file stratum_v2.active_static_key names, which every SV2
+// thread reads again when it changes.  The authority key miners pin is the
+// one found at startup.
+
+static bool sv2_keys_inline(void) {
+	return datum_config.stratum_v2_static_private_key[0] || datum_config.stratum_v2_certificate[0];
 }
 
-static int load_authority_key(const char *path) {
-	char hex[80];
-	FILE *f = fopen(path, "r");
-	int i, hi, lo;
-	
-	if (!f) return -1;
-	if (!fgets(hex, sizeof(hex), f)) {
-		fclose(f);
-		sodium_memzero(hex, sizeof(hex));
-		return -2;
-	}
-	fclose(f);
-	
-	for (i = 0; i < 32; i++) {
-		hi = hexnib(hex[i * 2]);
-		lo = hexnib(hex[i * 2 + 1]);
-		if (hi < 0 || lo < 0) break;
-		sv2_authority_sk[i] = (unsigned char)((hi << 4) | lo);
-	}
-	// the secret's hex goes like save_authority_key()'s copy does
-	sodium_memzero(hex, sizeof(hex));
-	return (i == 32) ? 0 : -3;
+static void sv2_utc(uint32_t t, char *out, size_t out_sz) {
+	time_t tt = (time_t)t;
+	struct tm tm;
+	gmtime_r(&tt, &tm);
+	strftime(out, out_sz, "%Y-%m-%d %H:%M:%S UTC", &tm);
 }
 
-static int save_authority_key(const char *path) {
-	static const char hexd[] = "0123456789abcdef";
-	char hex[66];
-	int fd, i;
-	ssize_t w;
-	
-	for (i = 0; i < 32; i++) {
-		hex[i * 2] = hexd[sv2_authority_sk[i] >> 4];
-		hex[i * 2 + 1] = hexd[sv2_authority_sk[i] & 15];
+// Why a certificate failed sv2_noise_responder_keys_load(), for the operator
+static void sv2_cert_problem(const unsigned char cert[SV2_NOISE_CERT_SIZE], uint32_t now, char *why, size_t why_sz) {
+	uint32_t valid_from = sv2_get_u32(cert + 2), not_valid_after = sv2_get_u32(cert + 6);
+	char from[32], until[32], clock[32];
+
+	sv2_utc(valid_from, from, sizeof(from));
+	sv2_utc(not_valid_after, until, sizeof(until));
+	sv2_utc(now, clock, sizeof(clock));
+	if (sv2_get_u16(cert) != SV2_NOISE_CERTIFICATE_VERSION) {
+		snprintf(why, why_sz, "the certificate has version %u, not %u", (unsigned)sv2_get_u16(cert), (unsigned)SV2_NOISE_CERTIFICATE_VERSION);
+	} else if (valid_from > not_valid_after || (uint64_t)now + SV2_NOISE_CERT_TIME_LEEWAY < valid_from || now > not_valid_after) {
+		snprintf(why, why_sz, "the certificate is valid from %s until %s and the clock reads %s", from, until, clock);
+	} else {
+		snprintf(why, why_sz, "the certificate is not signed by authority %s for this static key", sv2_authority_pk_b58);
 	}
-	hex[64] = '\n';
-	hex[65] = 0;
-	
-	fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
-	if (fd < 0) return -1;
-	w = write(fd, hex, 65);
-	close(fd);
-	sodium_memzero(hex, sizeof(hex));
-	return (w == 65) ? 0 : -2;
+}
+
+// The configured static key and certificate, checked as a miner will check
+// them at now.  On failure keys holds nothing and why says what is wrong.
+static int sv2_keys_load(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, uint32_t now, char *why, size_t why_sz) {
+	T_SV2_KEYFILE kf;
+	const char *problem = "";
+	int r;
+
+	memset(keys, 0, sizeof(*keys));
+	if (sv2_keys_inline()) {
+		r = sv2_keyfile_decode(&kf, datum_config.stratum_v2_static_private_key, datum_config.stratum_v2_certificate, NULL, &problem);
+	} else {
+		r = sv2_keyfile_read(&kf, datum_config.stratum_v2_active_static_key, &problem);
+	}
+	if (r != SV2_OK) {
+		snprintf(why, why_sz, "%s", problem);
+		return r;
+	}
+	r = sv2_noise_responder_keys_load(keys, secp, sv2_authority_pk, kf.static_sk, kf.cert, now);
+	if (r == SV2_ERR_INVALID) {
+		snprintf(why, why_sz, "static_private_key is not a secp256k1 secret key");
+	} else if (r != SV2_OK) {
+		sv2_cert_problem(kf.cert, now, why, why_sz);
+	}
+	sv2_keyfile_clear(&kf);
+	return r;
 }
 
 int datum_sv2_init(void) {
+	const char *path = datum_config.stratum_v2_active_static_key;
+	const char *problem = "";
+	T_SV2_KEYFILE kf;
 	secp256k1_context *secp;
-	T_SV2_NOISE_RESPONDER_KEYS probe;
-	const char *path = datum_config.stratum_v2_authority_key_file;
+	char why[256], until[32];
 	int r;
-	
+
 	if (sv2_crypto_init() != SV2_OK) {
 		DLOG_FATAL("Could not initialize crypto for Stratum V2");
 		return -1;
 	}
-	
-	if (!path[0]) {
-		DLOG_FATAL("stratum_v2.authority_key_file must be set");
+
+	if (datum_config.stratum_v2_authority_key_file[0] || datum_config.stratum_v2_certificate_validity_hours) {
+		DLOG_FATAL("stratum_v2.authority_key_file and certificate_validity_hours are not accepted: a gateway never holds the authority secret key. Issue a key file where that key is kept (tools/sv2_cert or SRI's sv2-certificate) and set stratum_v2.active_static_key, or static_private_key, certificate and authority_public_key");
 		return -1;
 	}
-	
-	r = load_authority_key(path);
-	if (r == -1 && errno == ENOENT) {
-		secp = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
-		r = sv2_noise_responder_keys_init(&probe, secp, NULL, 3600, (uint32_t)time(NULL));
-		secp256k1_context_destroy(secp);
-		if (r != SV2_OK) {
-			DLOG_FATAL("Could not generate a Stratum V2 authority key");
-			return -1;
-		}
-		memcpy(sv2_authority_sk, probe.authority_sk, 32);
-		sodium_memzero(&probe, sizeof(probe));
-		if (save_authority_key(path) != 0) {
-			DLOG_FATAL("Could not write the Stratum V2 authority key to %s: %s", path, strerror(errno));
-			return -1;
-		}
-		DLOG_INFO("Generated a new Stratum V2 authority key in %s", path);
-	} else if (r != 0) {
-		DLOG_FATAL("Could not read the Stratum V2 authority key from %s (%d)", path, r);
+	if (!sv2_keys_inline() && !path[0]) {
+		DLOG_FATAL("Stratum V2 needs a static key and a certificate issued for it: set stratum_v2.active_static_key to a key file, or static_private_key, certificate and authority_public_key");
 		return -1;
 	}
-	
-	// derive the public key once and keep the text form for logs and the API
-	secp = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
-	r = sv2_noise_responder_keys_init(&probe, secp, sv2_authority_sk, 3600, (uint32_t)time(NULL));
-	secp256k1_context_destroy(secp);
+	if (sv2_keys_inline() && path[0]) {
+		DLOG_WARN("stratum_v2.active_static_key is ignored: static_private_key and certificate are set");
+	}
+
+	// the authority key miners pin: stratum_v2.authority_public_key, or else
+	// the key file's
+	memset(&kf, 0, sizeof(kf));
+	if (sv2_keys_inline()) {
+		r = sv2_keyfile_decode(&kf, datum_config.stratum_v2_static_private_key, datum_config.stratum_v2_certificate, datum_config.stratum_v2_authority_public_key, &problem);
+	} else {
+		r = sv2_keyfile_read(&kf, path, &problem);
+		if (r == SV2_OK && datum_config.stratum_v2_authority_public_key[0]) {
+			kf.has_authority_pk = sv2_noise_authority_pk_from_base58(datum_config.stratum_v2_authority_public_key, kf.authority_pk) == SV2_OK;
+			if (!kf.has_authority_pk) problem = "stratum_v2.authority_public_key is not a Stratum V2 authority public key";
+			r = kf.has_authority_pk ? SV2_OK : SV2_ERR_INVALID;
+		}
+	}
+	if (r == SV2_OK && !kf.has_authority_pk) {
+		problem = "set stratum_v2.authority_public_key to the authority key miners pin";
+		r = SV2_ERR_INVALID;
+	}
+	memcpy(sv2_authority_pk, kf.authority_pk, 32);
+	sv2_keyfile_clear(&kf);
 	if (r != SV2_OK) {
-		DLOG_FATAL("The Stratum V2 authority key in %s is not a valid secp256k1 secret key", path);
+		DLOG_FATAL("Stratum V2 static key and certificate from %s: %s", sv2_keys_inline() ? "stratum_v2" : path, problem);
 		return -1;
 	}
-	memcpy(sv2_authority_pk, probe.authority_pk, 32);
-	sodium_memzero(&probe, sizeof(probe));
 	sv2_noise_authority_pk_to_base58(sv2_authority_pk, sv2_authority_pk_b58, sizeof(sv2_authority_pk_b58));
+
+	secp = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+	r = sv2_keys_load(&sv2_current_keys, secp, (uint32_t)time(NULL), why, sizeof(why));
+	secp256k1_context_destroy(secp);
+	sv2_utc(sv2_current_keys.cert_not_valid_after, until, sizeof(until));
+	if (r != SV2_OK) {
+		DLOG_FATAL("Stratum V2 static key and certificate from %s: %s", sv2_keys_inline() ? "stratum_v2" : path, why);
+		return -1;
+	}
 	sv2_authority_ready = true;
-	
+
 	DLOG_INFO("Stratum V2 authority public key: %s", sv2_authority_pk_b58);
+	DLOG_INFO("Stratum V2 certificate from %s, valid until %s", sv2_keys_inline() ? "stratum_v2" : path, until);
 	return 0;
+}
+
+// Every SV2 thread's minute tick: the key file is read again, and one with
+// a new static key or certificate is taken once it passes the startup
+// check; otherwise the certificate in use stays.  Open connections keep the
+// session keys of their own handshake.  Thread 0 logs for all of them and
+// warns as the certificate nears its end.
+static void sv2_keys_check(int thread_id, T_DATUM_SV2_THREAD_DATA *td, uint64_t tsms) {
+	const char *path = datum_config.stratum_v2_active_static_key;
+	T_SV2_NOISE_RESPONDER_KEYS fresh;
+	uint32_t now = (uint32_t)time(NULL), window, left;
+	char why[256], until[32];
+
+	if (!sv2_keys_inline()) {
+		if (sv2_keys_load(&fresh, td->secp, now, why, sizeof(why)) != SV2_OK) {
+			// said again only when the reason changes
+			if (!thread_id && strcmp(why, td->key_file_refusal)) DLOG_ERROR("Stratum V2: refused the key file %s (%s); the certificate in use stays", path, why);
+			snprintf(td->key_file_refusal, sizeof(td->key_file_refusal), "%s", why);
+		} else {
+			td->key_file_refusal[0] = 0;
+			if (memcmp(fresh.static_sk, td->keys.static_sk, sizeof(fresh.static_sk)) || memcmp(fresh.cert, td->keys.cert, sizeof(fresh.cert))) {
+				td->keys = fresh;
+				pthread_mutex_lock(&sv2_current_keys_lock);
+				sv2_current_keys = fresh;
+				pthread_mutex_unlock(&sv2_current_keys_lock);
+				sv2_utc(td->keys.cert_not_valid_after, until, sizeof(until));
+				if (!thread_id) DLOG_INFO("Stratum V2: took the renewed key file %s, certificate valid until %s", path, until);
+			}
+		}
+		sodium_memzero(&fresh, sizeof(fresh));
+	}
+
+	if (thread_id || tsms < td->next_expiry_warn_tsms) return;
+	window = td->keys.cert_not_valid_after - td->keys.cert_valid_from;
+	left = (td->keys.cert_not_valid_after > now) ? td->keys.cert_not_valid_after - now : 0;
+	sv2_utc(td->keys.cert_not_valid_after, until, sizeof(until));
+	if (!left) {
+		DLOG_ERROR("Stratum V2 certificate expired at %s: miners cannot connect until %s", until, sv2_keys_inline() ? "stratum_v2 has a renewed static_private_key and certificate and the gateway restarts" : "a renewed key file is in place");
+		td->next_expiry_warn_tsms = tsms + 600000;
+	} else if (left < window / 4) {
+		DLOG_WARN("Stratum V2 certificate expires at %s: %s", until, sv2_keys_inline() ? "put a renewed static_private_key and certificate in stratum_v2 and restart" : "issue a renewed key file");
+		td->next_expiry_warn_tsms = tsms + 3600000;
+	}
 }
 
 const char *datum_sv2_authority_pubkey_base58(void) {
@@ -1366,7 +1436,7 @@ void datum_sv2_socket_thread_client_closed(T_DATUM_CLIENT_DATA *c, const char *m
 void datum_sv2_socket_thread_init(T_DATUM_THREAD_DATA *my) {
 	T_DATUM_SV2_THREAD_DATA *td = (T_DATUM_SV2_THREAD_DATA *)my->app_thread_data;
 	unsigned char seed[32];
-	
+
 	pthread_rwlock_rdlock(&stratum_global_job_ptr_lock);
 	td->sdata.latest_stratum_job_index = global_latest_stratum_job_index;
 	td->sdata.cur_stratum_job = global_cur_stratum_jobs[global_latest_stratum_job_index];
@@ -1391,13 +1461,14 @@ void datum_sv2_socket_thread_init(T_DATUM_THREAD_DATA *my) {
 		return;
 	}
 	sodium_memzero(seed, sizeof(seed));
-	
-	if (sv2_noise_responder_keys_init(&td->keys, td->secp, sv2_authority_sk, (uint32_t)datum_config.stratum_v2_certificate_validity_hours * 3600u, (uint32_t)time(NULL)) != SV2_OK) {
-		DLOG_FATAL("Could not derive SV2 keys for thread %d", my->thread_id);
-		panic_from_thread(__LINE__);
-		return;
-	}
-	td->next_cert_check_tsms = current_time_millis() + 60000;
+
+	// the newest keys; the first loop looks for a key file renewed since
+	pthread_mutex_lock(&sv2_current_keys_lock);
+	td->keys = sv2_current_keys;
+	pthread_mutex_unlock(&sv2_current_keys_lock);
+	td->key_file_refusal[0] = 0;
+	td->next_cert_check_tsms = 0;
+	td->next_expiry_warn_tsms = 0;
 }
 
 static int sv2_thread_channel_count(T_DATUM_THREAD_DATA *my) {
@@ -1709,14 +1780,9 @@ void datum_sv2_socket_thread_loop(T_DATUM_THREAD_DATA *my) {
 		}
 	}
 	
-	// certificate renewal, well before expiry
+	// a renewed key file, and how long the certificate has left
 	if (sdata->loop_tsms >= td->next_cert_check_tsms) {
-		bool renewed = false;
-		if (sv2_noise_responder_keys_refresh(&td->keys, td->secp, (uint32_t)time(NULL), &renewed) != SV2_OK) {
-			DLOG_ERROR("SV2 certificate renewal failed on thread %d", my->thread_id);
-		} else if (renewed) {
-			DLOG_DEBUG("SV2 certificate renewed on thread %d", my->thread_id);
-		}
+		sv2_keys_check(my->thread_id, td, sdata->loop_tsms);
 		td->next_cert_check_tsms = sdata->loop_tsms + 60000;
 	}
 	

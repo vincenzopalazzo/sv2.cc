@@ -36,10 +36,10 @@ CI runs it as the `sri-interop` job and keeps the summary as an artifact.
 
 **Another gateway build.** The suites start the gateway with a JSON
 configuration of the usual DATUM shape (`bitcoind`, `stratum`,
-`stratum_v2` with `listen_port` and `authority_key_file`, `mining`,
-`datum`; see `lib.sh`) and nothing else. They create the authority key
-file themselves (64 hex characters), derive its public key in Python
-(`authority_key.py`), wait for the SV2 port, and judge results by what the
+`stratum_v2` with `listen_port` and the static key, certificate and
+authority key of SRI's development credentials (`../dev_credentials.sh`),
+`mining`, `datum`; see `lib.sh`) and nothing else. They wait for the SV2
+port, and judge results by what the
 SRI side receives and what `tests/fake_bitcoind.py` accepts, never by the
 gateway's log. Any gateway binary that reads that configuration can be
 given as `<datum_gateway>`.

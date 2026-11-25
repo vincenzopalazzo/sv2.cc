@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 5634b69..78df40c 100644
+index 5634b69..1e68ae3 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -33,10 +33,19 @@ add_executable(datum_gateway
+@@ -33,10 +33,21 @@ add_executable(datum_gateway
  	src/datum_stratum_tests.c
  	src/datum_stratum_dupes_tests.c
  	src/datum_submitblock.c
@@ -13,16 +13,18 @@ index 5634b69..78df40c 100644
  	src/datum_utils_tests.c
  	src/thirdparty_base58.c
  	src/thirdparty_segwit_addr.c
++	src/sv2_base58.c
 +	src/sv2_codec.c
 +	src/sv2_crypto_sodium.c
 +	src/sv2_frame.c
++	src/sv2_keyfile.c
 +	src/sv2_msg_common.c
 +	src/sv2_msg_mining.c
 +	src/sv2_noise.c
  	${CMAKE_CURRENT_BINARY_DIR}/web_resources.h
  )
  install(TARGETS datum_gateway DESTINATION bin)
-@@ -65,6 +73,8 @@ if(ENABLE_API)
+@@ -65,6 +76,8 @@ if(ENABLE_API)
  pkg_check_modules(MICROHTTPD REQUIRED libmicrohttpd)
  endif()
  pkg_check_modules(SODIUM REQUIRED libsodium)
@@ -31,7 +33,7 @@ index 5634b69..78df40c 100644
  find_package(Threads REQUIRED)
  
  include(CheckFunctionExists)
-@@ -126,12 +136,14 @@ target_include_directories(datum_gateway
+@@ -126,12 +139,14 @@ target_include_directories(datum_gateway
  	${CURL_INCLUDE_DIRS}
  	${JANSSON_INCLUDE_DIRS}
  	${SODIUM_INCLUDE_DIRS}
@@ -46,7 +48,7 @@ index 5634b69..78df40c 100644
  )
  target_link_libraries(datum_gateway
  	PUBLIC
-@@ -142,12 +154,14 @@ target_link_libraries(datum_gateway
+@@ -142,12 +157,14 @@ target_link_libraries(datum_gateway
  	${CURL_LIBRARIES} ${CURL_LDFLAGS} ${CURL_LDFLAGS_OTHER}
  	${JANSSON_LIBRARIES} ${JANSSON_LDFLAGS} ${JANSSON_LDFLAGS_OTHER}
  	${SODIUM_LIBRARIES} ${SODIUM_LDFLAGS} ${SODIUM_LDFLAGS_OTHER}
@@ -62,7 +64,7 @@ index 5634b69..78df40c 100644
  
  if(ENABLE_API)
 diff --git a/doc/example_datum_gateway_config.json b/doc/example_datum_gateway_config.json
-index e46d983..5e52e6f 100644
+index e46d983..656086e 100644
 --- a/doc/example_datum_gateway_config.json
 +++ b/doc/example_datum_gateway_config.json
 @@ -8,6 +8,10 @@
@@ -71,7 +73,7 @@ index e46d983..5e52e6f 100644
  	},
 +	"stratum_v2": {
 +		"listen_port": 23335,
-+		"authority_key_file": "datum_sv2_authority.key"
++		"active_static_key": "datum_sv2_key.toml"
 +	},
  	"mining": {
  		"pool_address": "put your own Bitcoin invoice address here",
@@ -552,10 +554,10 @@ index bbb0f28..2addc1e 100644
  size_t strncpy_html_escape(char *dest, const char *src, size_t n);
  
 diff --git a/src/datum_conf.c b/src/datum_conf.c
-index 142f8f2..12e5c95 100644
+index 142f8f2..cb5df3b 100644
 --- a/src/datum_conf.c
 +++ b/src/datum_conf.c
-@@ -114,6 +114,28 @@ const T_DATUM_CONFIG_ITEM datum_config_options[] = {
+@@ -114,6 +114,36 @@ const T_DATUM_CONFIG_ITEM datum_config_options[] = {
  		.required = false, .ptr = &datum_config.stratum_v1_idle_timeout_max_last_work, 	.default_int = 0 },
  	{ .var_type = DATUM_CONF_USERNAME_MODS, .category = "stratum", .name = "username_modifiers", .description = "Modifiers to redirect some portion of shares to alternate usernames", .required = false, .ptr = &datum_config.stratum_username_mod, },
  	
@@ -573,18 +575,26 @@ index 142f8f2..12e5c95 100644
 +		.required = false, .ptr = &datum_config.stratum_v2_max_clients, 				.default_int = 512 },
 +	{ .var_type = DATUM_CONF_INT, 		.category = "stratum_v2", 	.name = "max_channels_per_connection",	.description = "Maximum mining channels one Stratum V2 connection may open (a proxy opens one per miner; every channel counts against max_clients)",
 +		.required = false, .ptr = &datum_config.stratum_v2_max_channels_per_connection, 	.default_int = 64 },
-+	{ .var_type = DATUM_CONF_STRING, 	.category = "stratum_v2", 	.name = "authority_key_file",		.description = "File holding the Stratum V2 authority secret key (created with a new key if missing). Miners pin the matching public key, printed at startup.",
-+		.example_default = true,
-+		.required = false, .ptr = datum_config.stratum_v2_authority_key_file,			.default_string[0] = "datum_sv2_authority.key", .max_string_len = sizeof(datum_config.stratum_v2_authority_key_file) },
-+	{ .var_type = DATUM_CONF_INT, 		.category = "stratum_v2", 	.name = "certificate_validity_hours",	.description = "How long each Stratum V2 handshake certificate stays valid (renewed automatically at half life)",
-+		.required = false, .ptr = &datum_config.stratum_v2_certificate_validity_hours, 	.default_int = 24 },
++	{ .var_type = DATUM_CONF_STRING, 	.category = "stratum_v2", 	.name = "active_static_key",		.description = "Key file with the static key and the certificate the gateway presents (static_private_key, certificate, authority_public_key), issued where the authority key is kept with tools/sv2_cert or SRI's sv2-certificate. Read again within a minute when it changes.",
++		.example = "\"datum_sv2_key.toml\"",
++		.required = false, .ptr = datum_config.stratum_v2_active_static_key,			.default_string[0] = "", .max_string_len = sizeof(datum_config.stratum_v2_active_static_key) },
++	{ .var_type = DATUM_CONF_STRING, 	.category = "stratum_v2", 	.name = "static_private_key",		.description = "The static key the gateway presents (base58check); with certificate, used instead of active_static_key",
++		.required = false, .ptr = datum_config.stratum_v2_static_private_key,			.default_string[0] = "", .max_string_len = sizeof(datum_config.stratum_v2_static_private_key) },
++	{ .var_type = DATUM_CONF_STRING, 	.category = "stratum_v2", 	.name = "certificate",				.description = "The certificate over static_private_key, issued by the authority (base58check)",
++		.required = false, .ptr = datum_config.stratum_v2_certificate,					.default_string[0] = "", .max_string_len = sizeof(datum_config.stratum_v2_certificate) },
++	{ .var_type = DATUM_CONF_STRING, 	.category = "stratum_v2", 	.name = "authority_public_key",		.description = "The authority public key miners pin, which must have signed the certificate (default: the key file's authority_public_key)",
++		.required = false, .ptr = datum_config.stratum_v2_authority_public_key,			.default_string[0] = "", .max_string_len = sizeof(datum_config.stratum_v2_authority_public_key) },
++	{ .var_type = DATUM_CONF_STRING, 	.category = "stratum_v2", 	.name = "authority_key_file",		.description = "Not accepted: a gateway never holds the authority secret key (see active_static_key)",
++		.required = false, .ptr = datum_config.stratum_v2_authority_key_file,			.default_string[0] = "", .max_string_len = sizeof(datum_config.stratum_v2_authority_key_file) },
++	{ .var_type = DATUM_CONF_INT, 		.category = "stratum_v2", 	.name = "certificate_validity_hours",	.description = "Not accepted: certificates are issued where the authority key is kept (see active_static_key)",
++		.required = false, .ptr = &datum_config.stratum_v2_certificate_validity_hours, 	.default_int = 0 },
 +	{ .var_type = DATUM_CONF_BOOL, 		.category = "stratum_v2", 	.name = "require_address_usernames",	.description = "Refuse Stratum V2 channels whose username is not a Bitcoin address on this network, optionally followed by .worker (for an endpoint serving other people's miners with datum.pool_pass_full_users)",
 +		.required = false, .ptr = &datum_config.stratum_v2_require_address_usernames, 	.default_bool = false },
 +	
  	// mining settings
  	{ .var_type = DATUM_CONF_STRING, 	.category = "mining", 		.name = "pool_address",				.description = "Bitcoin address used for mining rewards.",
  		.example = "\"put your own Bitcoin invoice address here\"",
-@@ -543,6 +565,41 @@ int datum_read_config(const char *conffile) {
+@@ -543,6 +573,32 @@ int datum_read_config(const char *conffile) {
  	}
  #endif
  	
@@ -609,15 +619,6 @@ index 142f8f2..12e5c95 100644
 +		DLOG_WARN("stratum_v2.max_clients (%d) exceeds max_clients_per_thread * max_threads (%d); lowering", datum_config.stratum_v2_max_clients, datum_config.stratum_v2_max_clients_per_thread * datum_config.stratum_v2_max_threads);
 +		datum_config.stratum_v2_max_clients = datum_config.stratum_v2_max_clients_per_thread * datum_config.stratum_v2_max_threads;
 +	}
-+	if (datum_config.stratum_v2_certificate_validity_hours < 1) {
-+		DLOG_WARN("stratum_v2.certificate_validity_hours must be at least 1; using 1");
-+		datum_config.stratum_v2_certificate_validity_hours = 1;
-+	}
-+	// the validity is counted in seconds in 32 bits; a year is plenty
-+	if (datum_config.stratum_v2_certificate_validity_hours > 8760) {
-+		DLOG_WARN("stratum_v2.certificate_validity_hours must be at most 8760 (a year); using 8760");
-+		datum_config.stratum_v2_certificate_validity_hours = 8760;
-+	}
 +	if (datum_config.stratum_v2_listen_port && datum_config.stratum_v2_listen_port == datum_config.stratum_v1_listen_port) {
 +		DLOG_ERROR("stratum_v2.listen_port must differ from stratum.listen_port");
 +		return 0;
@@ -627,10 +628,10 @@ index 142f8f2..12e5c95 100644
  		DLOG_FATAL("Maximum threads must be less than %d.", MAX_THREADS);
  		return 0;
 diff --git a/src/datum_conf.h b/src/datum_conf.h
-index 22ae715..c45d9f9 100644
+index 22ae715..bda6ca0 100644
 --- a/src/datum_conf.h
 +++ b/src/datum_conf.h
-@@ -124,6 +124,16 @@ typedef struct {
+@@ -124,6 +124,21 @@ typedef struct {
  	
  	void *stratum_username_mod;
  	
@@ -640,6 +641,11 @@ index 22ae715..c45d9f9 100644
 +	int stratum_v2_max_threads;
 +	int stratum_v2_max_clients_per_thread;
 +	int stratum_v2_max_channels_per_connection;
++	char stratum_v2_active_static_key[1024];
++	char stratum_v2_static_private_key[128];
++	char stratum_v2_certificate[192];
++	char stratum_v2_authority_public_key[128];
++	// refused when set: a gateway never holds the authority secret key
 +	char stratum_v2_authority_key_file[1024];
 +	int stratum_v2_certificate_validity_hours;
 +	bool stratum_v2_require_address_usernames;
@@ -648,7 +654,7 @@ index 22ae715..c45d9f9 100644
  	char mining_coinbase_tag_primary[64];
  	char mining_coinbase_tag_secondary[64];
 diff --git a/src/datum_gateway.c b/src/datum_gateway.c
-index 06d1b9e..4652cf5 100644
+index 06d1b9e..20b9038 100644
 --- a/src/datum_gateway.c
 +++ b/src/datum_gateway.c
 @@ -60,6 +60,7 @@
@@ -683,14 +689,15 @@ index 06d1b9e..4652cf5 100644
  	pthread_t pthread_datum_gateway_template;
  	int i;
  	int fail_retries=0;
-@@ -194,6 +198,14 @@ int main(const int argc, const char * const * const argv) {
+@@ -194,6 +198,15 @@ int main(const int argc, const char * const * const argv) {
  	}
  	last_datum_protocol_connect_tsms = current_time_millis();
  	
 +	if (datum_config.stratum_v2_listen_port) {
 +		if (datum_sv2_init()) {
 +			DLOG_FATAL("Error initializing the Stratum V2 server!");
-+			usleep(100000);
++			// time for the logger thread to print why, on a busy host too
++			usleep(1000000);
 +			exit(1);
 +		}
 +	}
@@ -698,7 +705,7 @@ index 06d1b9e..4652cf5 100644
  #ifdef ENABLE_API
  	if (datum_api_init()) {
  		DLOG_FATAL("Error initializing API interface");
-@@ -232,6 +244,11 @@ int main(const int argc, const char * const * const argv) {
+@@ -232,6 +245,11 @@ int main(const int argc, const char * const * const argv) {
  	DLOG_DEBUG("Starting Stratum v1 server");
  	pthread_create(&pthread_datum_stratum_v1, NULL, datum_stratum_v1_socket_server, NULL);
  	
@@ -710,7 +717,7 @@ index 06d1b9e..4652cf5 100644
  	// Randomize the reconnect delay from 5 to 20 seconds to prevent hammering the server
  	next_reconnect_attempt_ms = ( 5000 + (rand() % 15001) );
  
-@@ -250,6 +267,10 @@ int main(const int argc, const char * const * const argv) {
+@@ -250,6 +268,10 @@ int main(const int argc, const char * const * const argv) {
  		if (i>=600) { // Roughly every 5 minutes spit out some stats to the log
  			i = datum_stratum_v1_global_subscriber_count();
  			DLOG_INFO("Server stats: %d client%s / %.2f Th/s", i, (i!=1)?"s":"", datum_stratum_v1_est_total_th_sec());
@@ -721,7 +728,7 @@ index 06d1b9e..4652cf5 100644
  			i=0;
  		}
  		
-@@ -264,6 +285,7 @@ int main(const int argc, const char * const * const argv) {
+@@ -264,6 +286,7 @@ int main(const int argc, const char * const * const argv) {
  				DLOG_WARN("Configured for pooled mining only, and connection lost to DATUM server!  Shutting down Stratum v1 server until DATUM connection reestablished.");
  				rejecting_stratum = true;
  				datum_stratum_v1_shutdown_all();
@@ -1139,7 +1146,7 @@ index 115a8c8..3587105 100644
  	
  	// Maximum clients each thread can handle
 diff --git a/src/datum_stratum.c b/src/datum_stratum.c
-index 60ea29b..1e601d1 100644
+index 60ea29b..3f08841 100644
 --- a/src/datum_stratum.c
 +++ b/src/datum_stratum.c
 @@ -158,7 +158,8 @@ void *datum_stratum_v1_socket_server(void *arg) {
@@ -1183,7 +1190,7 @@ index 60ea29b..1e601d1 100644
  	
  	return 0;
 diff --git a/src/datum_stratum.h b/src/datum_stratum.h
-index 067579c..b66f180 100644
+index 067579c..319b03e 100644
 --- a/src/datum_stratum.h
 +++ b/src/datum_stratum.h
 @@ -273,6 +273,11 @@ void stratum_job_merkle_root_calc(T_DATUM_STRATUM_JOB *s, unsigned char *coinbas

@@ -205,43 +205,68 @@ bool sv2_msg_has_channel_bit(uint8_t msg_type) {
 // Noise
 /////////////////////////////////
 
-// One certificate for the static key in `keys`, valid from now for the
-// configured time, signed with the authority key.  Every responder made
-// from `keys` presents it until the next one is signed.
-static int sign_certificate(T_SV2_NOISE_RESPONDER_KEYS *keys, uint32_t now) {
-	keys->cert_valid_from = now;
-	keys->cert_not_valid_after = (now > UINT32_MAX - keys->cert_validity_seconds) ? UINT32_MAX : now + keys->cert_validity_seconds;
-	return sv2_sri_certificate_sign(keys->authority_sk, keys->static_xonly, keys->cert_valid_from, keys->cert_not_valid_after, keys->cert);
+// A static key is a key pair made the way an authority key is
+int sv2_noise_keygen(secp256k1_context *secp, unsigned char sk[32], unsigned char xonly[32]) {
+	(void)secp;
+	return sv2_sri_authority_keypair_generate(sk, xonly) == SV2_SRI_OK ? SV2_OK : SV2_ERR_CRYPTO;
 }
 
-int sv2_noise_responder_keys_init(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char *authority_sk, uint32_t cert_validity_seconds, uint32_t now) {
-	int r;
+int sv2_noise_pubkey(secp256k1_context *secp, const unsigned char sk[32], unsigned char xonly[32]) {
 	(void)secp;
+	return sv2_sri_authority_pubkey(sk, xonly) == SV2_SRI_OK ? SV2_OK : SV2_ERR_INVALID;
+}
+
+int sv2_noise_cert_issue(secp256k1_context *secp, const unsigned char authority_sk[32], const unsigned char static_xonly[32], uint32_t valid_from, uint32_t not_valid_after, unsigned char cert[SV2_NOISE_CERT_SIZE]) {
+	(void)secp;
+	return sv2_sri_certificate_sign(authority_sk, static_xonly, valid_from, not_valid_after, cert) == SV2_SRI_OK ? SV2_OK : SV2_ERR_INVALID;
+}
+
+// noise_sv2's own check, the one its initiator makes; a key that is not a
+// valid x-only key fails it as well
+int sv2_noise_cert_verify(secp256k1_context *secp, const unsigned char authority_pk[32], const unsigned char static_xonly[32], const unsigned char cert[SV2_NOISE_CERT_SIZE], uint32_t now) {
+	(void)secp;
+	return sv2_sri_certificate_verify(cert, static_xonly, authority_pk, now) == SV2_SRI_OK ? SV2_OK : SV2_ERR_CERT;
+}
+
+int sv2_noise_responder_keys_load(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char authority_pk[32], const unsigned char static_sk[32], const unsigned char cert[SV2_NOISE_CERT_SIZE], uint32_t now) {
+	int r;
+	memset(keys, 0, sizeof(*keys));
+	memcpy(keys->static_sk, static_sk, 32);
+	r = sv2_noise_pubkey(secp, keys->static_sk, keys->static_xonly);
+	// as in src/sv2_noise.c: what a miner accepts, and not run out
+	if (r == SV2_OK) r = sv2_noise_cert_verify(secp, authority_pk, keys->static_xonly, cert, now);
+	if (r == SV2_OK && now > sv2_get_u32(cert + 6)) r = SV2_ERR_CERT;
+	if (r != SV2_OK) {
+		sv2_crypto_memzero(keys, sizeof(*keys));
+		return r;
+	}
+	memcpy(keys->authority_pk, authority_pk, 32);
+	memcpy(keys->cert, cert, SV2_NOISE_CERT_SIZE);
+	keys->cert_valid_from = sv2_get_u32(cert + 2);
+	keys->cert_not_valid_after = sv2_get_u32(cert + 6);
+	return SV2_OK;
+}
+
+// As in src/sv2_noise.c, for tests and tools
+int sv2_noise_responder_keys_init(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char *authority_sk, uint32_t cert_validity_seconds, uint32_t now) {
+	unsigned char auth_sk[32], auth_pk[32], static_sk[32], static_xonly[32], cert[SV2_NOISE_CERT_SIZE];
+	uint32_t until = (now > UINT32_MAX - cert_validity_seconds) ? UINT32_MAX : now + cert_validity_seconds;
+	int r;
+
 	memset(keys, 0, sizeof(*keys));
 	if (!cert_validity_seconds) return SV2_ERR_INVALID;
-	keys->cert_validity_seconds = cert_validity_seconds;
 	if (authority_sk) {
-		memcpy(keys->authority_sk, authority_sk, 32);
-		r = sv2_sri_authority_pubkey(keys->authority_sk, keys->authority_pk);
+		memcpy(auth_sk, authority_sk, 32);
+		r = sv2_noise_pubkey(secp, auth_sk, auth_pk);
 	} else {
-		r = sv2_sri_authority_keypair_generate(keys->authority_sk, keys->authority_pk);
+		r = sv2_noise_keygen(secp, auth_sk, auth_pk);
 	}
-	if (r != SV2_OK) return r;
-	// a static key is a key pair like the authority's, made the same way
-	r = sv2_sri_authority_keypair_generate(keys->static_sk, keys->static_xonly);
-	if (r != SV2_OK) return r;
-	return sign_certificate(keys, now);
-}
-
-// As in src/sv2_noise.c: a new certificate for the same static key once
-// the current one is past half of its validity.
-int sv2_noise_responder_keys_refresh(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, uint32_t now, bool *renewed) {
-	uint32_t half = keys->cert_validity_seconds / 2;
-	(void)secp;
-	*renewed = false;
-	if (now < keys->cert_valid_from + half && now >= keys->cert_valid_from) return SV2_OK;
-	*renewed = true;
-	return sign_certificate(keys, now);
+	if (r == SV2_OK) r = sv2_noise_keygen(secp, static_sk, static_xonly);
+	if (r == SV2_OK) r = sv2_noise_cert_issue(secp, auth_sk, static_xonly, now, until, cert);
+	if (r == SV2_OK) r = sv2_noise_responder_keys_load(keys, secp, auth_pk, static_sk, cert, now);
+	sv2_crypto_memzero(auth_sk, sizeof(auth_sk));
+	sv2_crypto_memzero(static_sk, sizeof(static_sk));
+	return r;
 }
 
 int sv2_noise_authority_pk_to_base58(const unsigned char pk[32], char *out, size_t out_sz) {
@@ -295,9 +320,8 @@ int sv2_noise_initiator_act1(T_SV2_NOISE *n, unsigned char out[SV2_NOISE_ACT1_SI
 int sv2_noise_responder_act2(T_SV2_NOISE *n, const unsigned char in[SV2_NOISE_ACT1_SIZE], unsigned char out[SV2_NOISE_ACT2_SIZE], uint32_t now) {
 	int r;
 	if (n->is_initiator || n->state != SV2_NOISE_STATE_INIT) return SV2_ERR_STATE;
-	// As in src/sv2_noise.c: the certificate was signed when the keys were
-	// made or refreshed, and one that has already run out is not presented,
-	// since every miner would refuse it.
+	// As in src/sv2_noise.c: a certificate that has run out is not
+	// presented; miners would refuse it.
 	if (now > n->cert.not_valid_after) return SV2_ERR_CERT;
 	r = sv2_sri_noise_responder_step1(n->sri, in, out);
 	if (r != SV2_OK) {

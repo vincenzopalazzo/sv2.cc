@@ -44,8 +44,9 @@ if [ "$BACKEND" = sri ]; then
 	for p in "$HERE"/datum/patches-sri/*.patch; do
 		patch -p1 -d "$SRC" --silent < "$p"
 	done
-	# the shim's sv2_noise.h replaces src/'s
-	cp "$HERE"/src/sv2_*.h "$SRC/src/"
+	# the shim's sv2_noise.h replaces src/'s; the key file code is
+	# backend-neutral and comes along
+	cp "$HERE"/src/sv2_*.h "$HERE"/src/sv2_base58.c "$HERE"/src/sv2_keyfile.c "$SRC/src/"
 	cp "$HERE"/sri-capi/shim/sv2_backend_sri.c "$HERE"/sri-capi/shim/sv2_noise.h "$HERE"/sri-capi/shim/secp256k1.h "$SRC/src/"
 	# and the channel layer on channels_sv2 in place of datum/'s
 	cp "$HERE"/sri-capi/shim/datum_sv2_channel_sri.c "$SRC/src/datum_sv2_channel.c"

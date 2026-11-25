@@ -471,10 +471,13 @@ int main(int argc, char **argv) {
 			return 1;
 		}
 	}
-	if (sv2_noise_responder_keys_init(&keys, secp, have_sk ? authority_sk : NULL, 3600, sv2_tool_now()) != SV2_OK) {
+	// a test pool signs its own certificate, valid until 2106 like the
+	// development credentials of SRI's examples
+	if (sv2_noise_responder_keys_init(&keys, secp, have_sk ? authority_sk : NULL, UINT32_MAX, sv2_tool_now()) != SV2_OK) {
 		sv2_tool_log("key setup failed");
 		return 1;
 	}
+	sv2_crypto_memzero(authority_sk, sizeof(authority_sk));
 	sv2_noise_authority_pk_to_base58(keys.authority_pk, b58, sizeof(b58));
 	sv2_tool_log("authority: %s", b58);
 	{
@@ -491,11 +494,8 @@ int main(int argc, char **argv) {
 	sv2_tool_log("listening on %s:%u", addr, (unsigned)port);
 	
 	for (;;) {
-		bool renewed;
 		conn.fd = sv2_tool_accept(listen_fd);
 		if (conn.fd < 0) continue;
-		sv2_noise_responder_keys_refresh(&keys, secp, sv2_tool_now(), &renewed);
-		if (renewed) sv2_tool_log("certificate renewed");
 		sv2_tool_log("client connected");
 		serve_client(&conn, secp, &keys);
 		close(conn.fd);

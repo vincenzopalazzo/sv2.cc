@@ -52,7 +52,10 @@
 
 static int failures = 0;
 
-#define CHECK(cond)                                                            \
+// the authority behind the test's keys, which the responder keys never hold
+static unsigned char authority_sk[32];
+
+#define CHECK(cond)                                                          \
 	do {                                                                       \
 		if (!(cond)) {                                                         \
 			fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #cond); \
@@ -627,7 +630,7 @@ static void check_keys(secp256k1_context *secp, T_SV2_NOISE_RESPONDER_KEYS *keys
 	CHECK(sv2_sri_authority_pubkey_to_base58(keys->authority_pk, s_text, sizeof(s_text)) > 0);
 	CHECK(strcmp(c_text, s_text) == 0);
 	CHECK(sv2_sri_authority_pubkey_from_base58(c_text, pk) == SV2_SRI_OK && memcmp(pk, keys->authority_pk, 32) == 0);
-	CHECK(sv2_sri_authority_pubkey(keys->authority_sk, pk) == SV2_SRI_OK && memcmp(pk, keys->authority_pk, 32) == 0);
+	CHECK(sv2_sri_authority_pubkey(authority_sk, pk) == SV2_SRI_OK && memcmp(pk, keys->authority_pk, 32) == 0);
 	s_text[3] ^= 1;
 	CHECK(sv2_sri_authority_pubkey_from_base58(s_text, pk) != SV2_SRI_OK);
 	(void)secp;
@@ -771,7 +774,7 @@ static void check_certificates(secp256k1_context *secp, const T_SV2_NOISE_RESPON
 	issued.cert_valid_from = now - 300;
 	issued.cert_not_valid_after = now + 1800;
 	memset(issued.cert, 0, sizeof(issued.cert));
-	CHECK(sv2_sri_certificate_sign(keys->authority_sk, keys->static_xonly, issued.cert_valid_from, issued.cert_not_valid_after, issued.cert) == SV2_SRI_OK);
+	CHECK(sv2_sri_certificate_sign(authority_sk, keys->static_xonly, issued.cert_valid_from, issued.cert_not_valid_after, issued.cert) == SV2_SRI_OK);
 	// the ten bytes ahead of the signature are the ones sv2.cc writes
 	CHECK(sv2_get_u16(issued.cert) == SV2_NOISE_CERTIFICATE_VERSION);
 	CHECK(sv2_get_u32(issued.cert + 2) == issued.cert_valid_from && sv2_get_u32(issued.cert + 6) == issued.cert_not_valid_after);
@@ -779,12 +782,12 @@ static void check_certificates(secp256k1_context *secp, const T_SV2_NOISE_RESPON
 
 	// a certificate issued for another server's static key is of no use
 	// to this one, whoever signed it and whoever looks at it
-	CHECK(sv2_noise_responder_keys_init(&other, secp, keys->authority_sk, 3600, now) == SV2_OK);
+	CHECK(sv2_noise_responder_keys_init(&other, secp, authority_sk, 3600, now) == SV2_OK);
 	CHECK(memcmp(other.authority_pk, keys->authority_pk, 32) == 0 && memcmp(other.static_xonly, keys->static_xonly, 32) != 0);
 	issued = *keys;
 	memcpy(issued.cert, other.cert, sizeof(issued.cert));
 	for (pairing = 0; pairing < 4; pairing++) CHECK(cross_handshake(secp, &issued, pairing & 1, pairing & 2, keys->authority_pk, now) == SV2_ERR_CERT);
-	CHECK(sv2_sri_certificate_sign(keys->authority_sk, other.static_xonly, now - 300, now + 1800, issued.cert) == SV2_SRI_OK);
+	CHECK(sv2_sri_certificate_sign(authority_sk, other.static_xonly, now - 300, now + 1800, issued.cert) == SV2_SRI_OK);
 	for (pairing = 0; pairing < 4; pairing++) CHECK(cross_handshake(secp, &issued, pairing & 1, pairing & 2, keys->authority_pk, now) == SV2_ERR_CERT);
 	CHECK(sv2_sri_certificate_verify(issued.cert, keys->static_xonly, keys->authority_pk, now) == SV2_SRI_ERR_CERT);
 	CHECK(sv2_sri_certificate_verify(issued.cert, other.static_xonly, keys->authority_pk, now) == SV2_SRI_OK);
@@ -814,7 +817,7 @@ static void check_noise(secp256k1_context *secp, T_SV2_NOISE_RESPONDER_KEYS *key
 	// sv2.cc initiator, SRI responder on a static key and a certificate
 	// libsv2_sri made on its own, as an SRI-backed server is given them
 	CHECK(sv2_sri_authority_keypair_generate(static_sk, static_pk) == SV2_SRI_OK);
-	CHECK(sv2_sri_certificate_sign(keys->authority_sk, static_pk, now - 60, now + 3600, cert) == SV2_SRI_OK);
+	CHECK(sv2_sri_certificate_sign(authority_sk, static_pk, now - 60, now + 3600, cert) == SV2_SRI_OK);
 	memset(&c, 0, sizeof(c));
 	CHECK(sv2_noise_init_initiator(&c, secp, keys->authority_pk) == SV2_OK);
 	s = sv2_sri_noise_responder_new(static_sk, cert);
@@ -890,10 +893,12 @@ static void check_noise(secp256k1_context *secp, T_SV2_NOISE_RESPONDER_KEYS *key
 int main(void) {
 	secp256k1_context *secp;
 	T_SV2_NOISE_RESPONDER_KEYS keys;
+	unsigned char authority_pk[32];
 
 	if (sv2_crypto_init() != SV2_OK) return 1;
 	secp = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
-	if (sv2_noise_responder_keys_init(&keys, secp, NULL, 3600, (uint32_t)time(NULL)) != SV2_OK) return 1;
+	if (sv2_noise_keygen(secp, authority_sk, authority_pk) != SV2_OK) return 1;
+	if (sv2_noise_responder_keys_init(&keys, secp, authority_sk, 3600, (uint32_t)time(NULL)) != SV2_OK) return 1;
 
 	check_common_messages();
 	check_channel_messages();
