@@ -37,6 +37,9 @@ if(SV2_WERROR)
 	list(APPEND SV2_WARNINGS -Werror)
 endif()
 
+# Backend-neutral: built into both protocol libraries
+set(SV2_NEUTRAL_SOURCES src/sv2_base58.c src/sv2_keyfile.c)
+
 add_library(sv2 STATIC
 	src/sv2_codec.c
 	src/sv2_crypto_sodium.c
@@ -44,6 +47,7 @@ add_library(sv2 STATIC
 	src/sv2_msg_common.c
 	src/sv2_msg_mining.c
 	src/sv2_noise.c
+	${SV2_NEUTRAL_SOURCES}
 )
 target_include_directories(sv2 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${SODIUM_INCLUDE_DIRS} ${SECP256K1_INCLUDE_DIRS})
 target_link_directories(sv2 PUBLIC ${SODIUM_LIBRARY_DIRS} ${SECP256K1_LIBRARY_DIRS})
@@ -80,7 +84,12 @@ if(SV2_BUILD_TOOLS)
 	target_link_libraries(sv2_miner_sim PRIVATE sv2)
 	target_compile_options(sv2_miner_sim PRIVATE ${SV2_WARNINGS})
 	
+	add_executable(sv2_cert tools/sv2_cert.c)
+	target_link_libraries(sv2_cert PRIVATE sv2)
+	target_compile_options(sv2_cert PRIVATE ${SV2_WARNINGS})
+	
 	if(SV2_BUILD_TESTS)
+		add_test(NAME cert_tool COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/cert_tool.sh $<TARGET_FILE:sv2_cert>)
 		add_test(NAME end_to_end COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/end_to_end.sh $<TARGET_FILE:sv2_pool_sim> $<TARGET_FILE:sv2_miner_sim>)
 		# Cross-implementation test against the SRI crates; see interop/README.md
 		set(SV2_SRI_PEER "" CACHE FILEPATH "Path to the sri_peer binary built from interop/")
@@ -102,7 +111,7 @@ endif()
 # shim directory must come first.  See doc/SRI_BACKEND.md.
 if(SV2_SRI)
 	pkg_check_modules(SRICAPI REQUIRED sv2_sri)
-	add_library(sv2sri STATIC sri-capi/shim/sv2_backend_sri.c)
+	add_library(sv2sri STATIC sri-capi/shim/sv2_backend_sri.c ${SV2_NEUTRAL_SOURCES})
 	target_include_directories(sv2sri PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/sri-capi/shim ${CMAKE_CURRENT_SOURCE_DIR}/src ${SRICAPI_INCLUDE_DIRS})
 	target_link_directories(sv2sri PUBLIC ${SRICAPI_LIBRARY_DIRS})
 	target_link_libraries(sv2sri PUBLIC ${SRICAPI_LIBRARIES} ${SRICAPI_LDFLAGS_OTHER})

@@ -25,10 +25,17 @@
 // Gateway's `--test`: a global failure flag, one function per area, plain
 // stdout so the output reads well in CI logs.
 
-#include <stdio.h>
-#include <string.h>
-#include <time.h>
+#define _POSIX_C_SOURCE 200809L
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "sv2_base58.h"
+#include "sv2_keyfile.h"
 #include "sv2_msg_common.h"
 #include "sv2_msg_mining.h"
 #include "sv2_noise.h"
@@ -589,6 +596,38 @@ static void test_authority_key_base58(void) {
 	CHECK_EQ_INT(sv2_noise_authority_pk_to_base58(pk, text, 10), SV2_ERR_OVERFLOW);
 }
 
+static void test_base58check(void) {
+	static const size_t lens[] = { 1, 32, 34, SV2_NOISE_CERT_SIZE, SV2_BASE58CHECK_MAX_DATA };
+	unsigned char data[SV2_BASE58CHECK_MAX_DATA + 1], back[SV2_BASE58CHECK_MAX_DATA];
+	char text[SV2_BASE58CHECK_MAX_TEXT];
+	size_t i;
+
+	for (i = 0; i < sizeof(data); i++) data[i] = (unsigned char)(i * 13 + 5);
+	for (i = 0; i < sizeof(lens) / sizeof(lens[0]); i++) {
+		CHECK(sv2_base58check_encode(data, lens[i], text, sizeof(text)) > 0);
+		CHECK_EQ_INT(sv2_base58check_decode(text, back, lens[i]), SV2_OK);
+		CHECK(memcmp(data, back, lens[i]) == 0);
+		// the length is part of what is checked
+		CHECK_EQ_INT(sv2_base58check_decode(text, back, lens[i] - 1), SV2_ERR_INVALID);
+	}
+
+	// leading zero bytes are leading '1's, both ways
+	memset(data, 0, 3);
+	CHECK(sv2_base58check_encode(data, 32, text, sizeof(text)) > 0);
+	CHECK(strncmp(text, "111", 3) == 0 && text[3] != '1');
+	CHECK_EQ_INT(sv2_base58check_decode(text, back, 32), SV2_OK);
+	CHECK(memcmp(data, back, 32) == 0);
+
+	// a changed character fails the checksum
+	text[5] = (text[5] == 'a') ? 'b' : 'a';
+	CHECK_EQ_INT(sv2_base58check_decode(text, back, 32), SV2_ERR_INVALID);
+	CHECK_EQ_INT(sv2_base58check_decode("0OIl", back, 32), SV2_ERR_INVALID);
+	CHECK_EQ_INT(sv2_base58check_decode("", back, 32), SV2_ERR_INVALID);
+
+	CHECK_EQ_INT(sv2_base58check_encode(data, SV2_BASE58CHECK_MAX_DATA + 1, text, sizeof(text)), SV2_ERR_INVALID);
+	CHECK_EQ_INT(sv2_base58check_encode(data, 32, text, 10), SV2_ERR_OVERFLOW);
+}
+
 // Run a full handshake between a fresh initiator and responder.  Returns
 // the initiator's act 2 result so callers can check failure modes.
 static int run_handshake(secp256k1_context *secp, const T_SV2_NOISE_RESPONDER_KEYS *keys, const unsigned char *authority_pk, uint32_t now_r, uint32_t now_i, T_SV2_NOISE *ni, T_SV2_NOISE *nr) {
@@ -701,7 +740,159 @@ static void test_noise_handshake(void) {
 		CHECK_EQ_INT(sv2_noise_responder_keys_init(&k2, secp, sk, 60, now), SV2_ERR_INVALID);
 		CHECK_EQ_INT(sv2_noise_responder_keys_init(&k2, secp, NULL, 0, now), SV2_ERR_INVALID);
 	}
-	
+
+	secp256k1_context_destroy(secp);
+}
+
+static void test_certificates(void) {
+	secp256k1_context *secp = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+	unsigned char auth_sk[32], auth_pk[32], other_sk[32], other_pk[32], static_sk[32], static_xonly[32], pk[32];
+	unsigned char cert[SV2_NOISE_CERT_SIZE], bad[SV2_NOISE_CERT_SIZE], zero[32] = { 0 };
+	T_SV2_NOISE_RESPONDER_KEYS keys;
+	T_SV2_NOISE ni, nr;
+	uint32_t now = 1800000000;
+
+	CHECK_EQ_INT(sv2_noise_keygen(secp, auth_sk, auth_pk), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_keygen(secp, static_sk, static_xonly), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_keygen(secp, other_sk, other_pk), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_pubkey(secp, auth_sk, pk), SV2_OK);
+	CHECK(memcmp(pk, auth_pk, 32) == 0);
+	memset(pk, 0xFF, 32);
+	CHECK_EQ_INT(sv2_noise_pubkey(secp, pk, pk), SV2_ERR_INVALID);
+
+	// issued for a window that started ten minutes ago; verified at both
+	// edges of the window and of the leeway
+	CHECK_EQ_INT(sv2_noise_cert_issue(secp, auth_sk, static_xonly, now - 600, now + 3600, cert), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_cert_verify(secp, auth_pk, static_xonly, cert, now), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_cert_verify(secp, auth_pk, static_xonly, cert, now - 600 - SV2_NOISE_CERT_TIME_LEEWAY), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_cert_verify(secp, auth_pk, static_xonly, cert, now - 600 - SV2_NOISE_CERT_TIME_LEEWAY - 1), SV2_ERR_CERT);
+	CHECK_EQ_INT(sv2_noise_cert_verify(secp, auth_pk, static_xonly, cert, now + 3600 + SV2_NOISE_CERT_TIME_LEEWAY), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_cert_verify(secp, auth_pk, static_xonly, cert, now + 3600 + SV2_NOISE_CERT_TIME_LEEWAY + 1), SV2_ERR_CERT);
+	// another authority, another static key, a changed window, another version
+	CHECK_EQ_INT(sv2_noise_cert_verify(secp, other_pk, static_xonly, cert, now), SV2_ERR_CERT);
+	CHECK_EQ_INT(sv2_noise_cert_verify(secp, auth_pk, other_pk, cert, now), SV2_ERR_CERT);
+	memcpy(bad, cert, sizeof(bad));
+	bad[6] ^= 1;
+	CHECK_EQ_INT(sv2_noise_cert_verify(secp, auth_pk, static_xonly, bad, now), SV2_ERR_CERT);
+	memcpy(bad, cert, sizeof(bad));
+	bad[0] = 1;
+	CHECK_EQ_INT(sv2_noise_cert_verify(secp, auth_pk, static_xonly, bad, now), SV2_ERR_CERT);
+	CHECK_EQ_INT(sv2_noise_cert_issue(secp, auth_sk, static_xonly, now, now - 1, bad), SV2_ERR_INVALID);
+
+	// loaded keys hold no authority secret and handshake as issued
+	CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, auth_pk, static_sk, cert, now), SV2_OK);
+	CHECK(memcmp(keys.authority_sk, zero, 32) == 0);
+	CHECK(memcmp(keys.authority_pk, auth_pk, 32) == 0);
+	CHECK_EQ_INT(keys.cert_valid_from, now - 600);
+	CHECK_EQ_INT(keys.cert_not_valid_after, now + 3600);
+	CHECK_EQ_INT(run_handshake(secp, &keys, auth_pk, now, now, &ni, &nr), SV2_OK);
+	CHECK(ni.cert.authenticated);
+	CHECK(memcmp(ni.cert.responder_static_xonly, static_xonly, 32) == 0);
+	CHECK_EQ_INT(run_handshake(secp, &keys, other_pk, now, now, &ni, &nr), SV2_ERR_CERT);
+
+	// what load refuses, leaving nothing behind
+	CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, other_pk, static_sk, cert, now), SV2_ERR_CERT);
+	CHECK(memcmp(keys.static_sk, zero, 32) == 0);
+	CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, auth_pk, other_sk, cert, now), SV2_ERR_CERT);
+	// the last second of the window loads; one later, which a miner would
+	// still take inside its leeway, the certificate has run out
+	CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, auth_pk, static_sk, cert, now + 3600), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, auth_pk, static_sk, cert, now + 3601), SV2_ERR_CERT);
+	memset(pk, 0xFF, 32);
+	CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, auth_pk, pk, cert, now), SV2_ERR_INVALID);
+	CHECK(memcmp(keys.static_sk, zero, 32) == 0);
+
+	secp256k1_context_destroy(secp);
+}
+
+// The development credentials of SRI's example configs (sv2-apps): a
+// certificate SRI issued, valid until 2106, from an authority whose secret
+// key is public
+#define SRI_DEV_STATIC_KEY "2Zdzjqd9c7EB4C9FBuqyDNzErruL4DNrJHoL5jhdE6QVArUTR8"
+#define SRI_DEV_CERTIFICATE "11HpWbvGUzBwSTTVZMX6Dc1bVAupxFfvzkFqWfcQzXwVWWeCFQ6rQTDtrNbv4ncSx11gBb1trRbuhuCuXNptqbQBHnyx4VJKULV9e4AWew"
+#define SRI_DEV_AUTHORITY "9auqWEzQDVyd2oe1JVGFLMLHZtCo2FFqZwtKA5gd9xbuEu7PH72"
+
+static void test_keyfile(void) {
+	secp256k1_context *secp = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+	static const char sri_example[] =
+		"# Development credentials: a throwaway static key and a certificate\n"
+		"static_private_key = \"" SRI_DEV_STATIC_KEY "\"\n"
+		"certificate = \"" SRI_DEV_CERTIFICATE "\"\n"
+		"# Optional: the certificate is checked against it\n"
+		"authority_public_key = \"" SRI_DEV_AUTHORITY "\"\n"
+		"listen_address = \"0.0.0.0:3333\"\n"
+		"shares_per_minute = 6.0\n"
+		"server-id = 1\n";
+	T_SV2_KEYFILE kf, back;
+	T_SV2_NOISE_RESPONDER_KEYS keys;
+	unsigned char auth_pk[32];
+	char text[1024], path[] = "/tmp/sv2_keyfile_XXXXXX";
+	const char *why = "";
+	int fd;
+
+	// SRI's example file parses, and its certificate verifies here for its
+	// static key and authority
+	CHECK_EQ_INT(sv2_keyfile_parse(&kf, sri_example, &why), SV2_OK);
+	CHECK(kf.has_authority_pk);
+	CHECK_EQ_INT(sv2_noise_authority_pk_from_base58(SRI_DEV_AUTHORITY, auth_pk), SV2_OK);
+	CHECK(memcmp(kf.authority_pk, auth_pk, 32) == 0);
+	CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, kf.authority_pk, kf.static_sk, kf.cert, 1800000000), SV2_OK);
+
+	// written the way sv2-certificate writes it, and read back
+	CHECK(sv2_keyfile_format(&kf, text, sizeof(text)) > 0);
+	CHECK(strstr(text, "static_private_key = \"" SRI_DEV_STATIC_KEY "\"\n") != NULL);
+	CHECK(strstr(text, "certificate = \"" SRI_DEV_CERTIFICATE "\"\n") != NULL);
+	CHECK(strstr(text, "authority_public_key = \"" SRI_DEV_AUTHORITY "\"\n") != NULL);
+	CHECK_EQ_INT(sv2_keyfile_parse(&back, text, &why), SV2_OK);
+	CHECK(memcmp(back.static_sk, kf.static_sk, 32) == 0 && memcmp(back.cert, kf.cert, SV2_NOISE_CERT_SIZE) == 0);
+	CHECK_EQ_INT(sv2_keyfile_format(&kf, text, 20), SV2_ERR_OVERFLOW);
+
+	// the values as a config gives them; the authority key is optional
+	CHECK_EQ_INT(sv2_keyfile_decode(&back, SRI_DEV_STATIC_KEY, SRI_DEV_CERTIFICATE, "", &why), SV2_OK);
+	CHECK(!back.has_authority_pk);
+	CHECK(memcmp(back.cert, kf.cert, SV2_NOISE_CERT_SIZE) == 0);
+
+	// blank lines, CRLF, spaces and comments are fine
+	CHECK_EQ_INT(sv2_keyfile_parse(&back, "\r\n  # note\r\nstatic_private_key=\"" SRI_DEV_STATIC_KEY "\" # the key\r\n\tcertificate =  \"" SRI_DEV_CERTIFICATE "\"", &why), SV2_OK);
+
+	// what parse refuses, and says why
+	CHECK_EQ_INT(sv2_keyfile_parse(&back, "static_private_key = \"" SRI_DEV_STATIC_KEY "\"\n", &why), SV2_ERR_INVALID);
+	CHECK(strstr(why, "certificate is missing") != NULL);
+	CHECK_EQ_INT(sv2_keyfile_parse(&back, "certificate = \"" SRI_DEV_CERTIFICATE "\"\n", &why), SV2_ERR_INVALID);
+	CHECK(strstr(why, "static_private_key is missing") != NULL);
+	CHECK_EQ_INT(sv2_keyfile_parse(&back, "static_private_key = \"" SRI_DEV_STATIC_KEY "\"\ncertificate = \"" SRI_DEV_AUTHORITY "\"\n", &why), SV2_ERR_INVALID);
+	CHECK(strstr(why, "certificate is not") != NULL);
+	CHECK_EQ_INT(sv2_keyfile_parse(&back, "static_private_key = \"" SRI_DEV_CERTIFICATE "\"\ncertificate = \"" SRI_DEV_CERTIFICATE "\"\n", &why), SV2_ERR_INVALID);
+	CHECK(strstr(why, "static_private_key is not") != NULL);
+	CHECK_EQ_INT(sv2_keyfile_parse(&back, "static_private_key = \"" SRI_DEV_STATIC_KEY "\"\ncertificate = \"" SRI_DEV_CERTIFICATE "\"\nauthority_public_key = \"" SRI_DEV_STATIC_KEY "\"\n", &why), SV2_ERR_INVALID);
+	CHECK(strstr(why, "authority_public_key") != NULL);
+	CHECK_EQ_INT(sv2_keyfile_parse(&back, "certificate = \"" SRI_DEV_CERTIFICATE "\"\ncertificate = \"" SRI_DEV_CERTIFICATE "\"\n", &why), SV2_ERR_INVALID);
+	CHECK(strstr(why, "twice") != NULL);
+	CHECK_EQ_INT(sv2_keyfile_parse(&back, "certificate " SRI_DEV_CERTIFICATE "\n", &why), SV2_ERR_INVALID);
+	CHECK_EQ_INT(sv2_keyfile_parse(&back, "certificate = \"" SRI_DEV_CERTIFICATE "\n", &why), SV2_ERR_INVALID);
+	CHECK_EQ_INT(sv2_keyfile_parse(&back, "certificate = \"" SRI_DEV_CERTIFICATE "\" trailing\n", &why), SV2_ERR_INVALID);
+
+	// from a file
+	fd = mkstemp(path);
+	CHECK(fd >= 0);
+	if (fd >= 0) {
+		CHECK(write(fd, sri_example, strlen(sri_example)) == (ssize_t)strlen(sri_example));
+		close(fd);
+		CHECK_EQ_INT(sv2_keyfile_read(&back, path, &why), SV2_OK);
+		CHECK(memcmp(back.cert, kf.cert, SV2_NOISE_CERT_SIZE) == 0);
+		// not one other users can access
+		CHECK(chmod(path, 0644) == 0);
+		CHECK_EQ_INT(sv2_keyfile_read(&back, path, &why), SV2_ERR_INVALID);
+		CHECK(strstr(why, "other users") != NULL);
+		CHECK(chmod(path, 0640) == 0);
+		CHECK_EQ_INT(sv2_keyfile_read(&back, path, &why), SV2_OK);
+		unlink(path);
+		CHECK_EQ_INT(sv2_keyfile_read(&back, path, &why), SV2_ERR_INVALID);
+		CHECK(strstr(why, "cannot be opened") != NULL);
+	}
+	CHECK_EQ_INT(sv2_keyfile_read(&back, "/", &why), SV2_ERR_INVALID);
+	CHECK(strstr(why, "regular file") != NULL);
+
 	secp256k1_context_destroy(secp);
 }
 
@@ -842,7 +1033,10 @@ int main(void) {
 	test_messages_common();
 	test_messages_mining();
 	test_authority_key_base58();
+	test_base58check();
 	test_noise_handshake();
+	test_certificates();
+	test_keyfile();
 	test_noise_transport();
 	
 	printf("%d checks, %d failed\n", sv2_test_count, sv2_test_failed);
