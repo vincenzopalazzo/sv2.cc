@@ -27,6 +27,7 @@
 #include <secp256k1_extrakeys.h>
 #include <secp256k1_schnorrsig.h>
 
+#include "sv2_base58.h"
 #include "sv2_noise.h"
 
 // SHA-256 of SV2_NOISE_PROTOCOL_NAME.  The name is longer than 32 bytes, so
@@ -173,28 +174,60 @@ static void cert_digest(const unsigned char cert_head[10], const unsigned char s
 	sv2_crypto_sha256_2(cert_head, 10, static_xonly, 32, out);
 }
 
-static int sign_certificate(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, uint32_t now) {
+int sv2_noise_keygen(secp256k1_context *secp, unsigned char sk[32], unsigned char xonly[32]) {
+	int r = generate_secret_key(secp, sk);
+	if (r == SV2_OK) r = xonly_from_secret(secp, sk, xonly);
+	if (r != SV2_OK) sv2_crypto_memzero(sk, 32);
+	return r;
+}
+
+int sv2_noise_pubkey(secp256k1_context *secp, const unsigned char sk[32], unsigned char xonly[32]) {
+	if (!secp256k1_ec_seckey_verify(secp, sk)) return SV2_ERR_INVALID;
+	return xonly_from_secret(secp, sk, xonly);
+}
+
+int sv2_noise_cert_issue(secp256k1_context *secp, const unsigned char authority_sk[32], const unsigned char static_xonly[32], uint32_t valid_from, uint32_t not_valid_after, unsigned char cert[SV2_NOISE_CERT_SIZE]) {
 	secp256k1_keypair kp;
 	unsigned char digest[32];
 	unsigned char aux[32];
 	int ok;
 	
-	keys->cert_valid_from = now;
-	keys->cert_not_valid_after = (now > UINT32_MAX - keys->cert_validity_seconds) ? UINT32_MAX : now + keys->cert_validity_seconds;
+	if (not_valid_after < valid_from) return SV2_ERR_INVALID;
 	
-	sv2_put_u16(keys->cert, SV2_NOISE_CERTIFICATE_VERSION);
-	sv2_put_u32(keys->cert + 2, keys->cert_valid_from);
-	sv2_put_u32(keys->cert + 6, keys->cert_not_valid_after);
+	sv2_put_u16(cert, SV2_NOISE_CERTIFICATE_VERSION);
+	sv2_put_u32(cert + 2, valid_from);
+	sv2_put_u32(cert + 6, not_valid_after);
 	
-	cert_digest(keys->cert, keys->static_xonly, digest);
+	cert_digest(cert, static_xonly, digest);
 	sv2_crypto_random(aux, sizeof(aux));
 	
-	ok = secp256k1_keypair_create(secp, &kp, keys->authority_sk);
-	if (ok) ok = secp256k1_schnorrsig_sign32(secp, keys->cert + 10, digest, &kp, aux);
+	ok = secp256k1_keypair_create(secp, &kp, authority_sk);
+	if (ok) ok = secp256k1_schnorrsig_sign32(secp, cert + 10, digest, &kp, aux);
 	
 	sv2_crypto_memzero(&kp, sizeof(kp));
 	sv2_crypto_memzero(aux, sizeof(aux));
 	return ok ? SV2_OK : SV2_ERR_CRYPTO;
+}
+
+int sv2_noise_cert_verify(secp256k1_context *secp, const unsigned char authority_pk[32], const unsigned char static_xonly[32], const unsigned char cert[SV2_NOISE_CERT_SIZE], uint32_t now) {
+	secp256k1_xonly_pubkey auth;
+	unsigned char digest[32];
+	uint32_t valid_from = sv2_get_u32(cert + 2), not_valid_after = sv2_get_u32(cert + 6);
+	uint32_t lo = (valid_from > SV2_NOISE_CERT_TIME_LEEWAY) ? valid_from - SV2_NOISE_CERT_TIME_LEEWAY : 0;
+	uint32_t hi = (not_valid_after > UINT32_MAX - SV2_NOISE_CERT_TIME_LEEWAY) ? UINT32_MAX : not_valid_after + SV2_NOISE_CERT_TIME_LEEWAY;
+	
+	if (sv2_get_u16(cert) != SV2_NOISE_CERTIFICATE_VERSION) return SV2_ERR_CERT;
+	if (valid_from > not_valid_after || now < lo || now > hi) return SV2_ERR_CERT;
+	if (!secp256k1_xonly_pubkey_parse(secp, &auth, authority_pk)) return SV2_ERR_CERT;
+	cert_digest(cert, static_xonly, digest);
+	if (!secp256k1_schnorrsig_verify(secp, cert + 10, digest, 32, &auth)) return SV2_ERR_CERT;
+	return SV2_OK;
+}
+
+static int sign_certificate(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, uint32_t now) {
+	keys->cert_valid_from = now;
+	keys->cert_not_valid_after = (now > UINT32_MAX - keys->cert_validity_seconds) ? UINT32_MAX : now + keys->cert_validity_seconds;
+	return sv2_noise_cert_issue(secp, keys->authority_sk, keys->static_xonly, keys->cert_valid_from, keys->cert_not_valid_after, keys->cert);
 }
 
 int sv2_noise_responder_keys_init(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char *authority_sk, uint32_t cert_validity_seconds, uint32_t now) {
@@ -232,113 +265,55 @@ int sv2_noise_responder_keys_refresh(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1
 	return sign_certificate(keys, secp, now);
 }
 
+int sv2_noise_responder_keys_load(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char authority_pk[32], const unsigned char static_sk[32], const unsigned char cert[SV2_NOISE_CERT_SIZE], uint32_t now) {
+	int r = SV2_ERR_INVALID;
+	
+	memset(keys, 0, sizeof(*keys));
+	if (secp256k1_ec_seckey_verify(secp, static_sk)) {
+		memcpy(keys->static_sk, static_sk, 32);
+		r = ellswift_from_secret(secp, keys->static_sk, keys->static_ellswift);
+	}
+	if (r == SV2_OK) r = xonly_from_secret(secp, keys->static_sk, keys->static_xonly);
+	// the check the initiator makes, so a certificate that loads is one
+	// miners take, and not one that has run out, which the responder does not
+	// present (the initiator's leeway is for its clock, not the responder's)
+	if (r == SV2_OK) r = sv2_noise_cert_verify(secp, authority_pk, keys->static_xonly, cert, now);
+	if (r == SV2_OK && now > sv2_get_u32(cert + 6)) r = SV2_ERR_CERT;
+	if (r != SV2_OK) {
+		sv2_crypto_memzero(keys, sizeof(*keys));
+		return r;
+	}
+	
+	memcpy(keys->authority_pk, authority_pk, 32);
+	memcpy(keys->cert, cert, SV2_NOISE_CERT_SIZE);
+	keys->cert_valid_from = sv2_get_u32(cert + 2);
+	keys->cert_not_valid_after = sv2_get_u32(cert + 6);
+	return SV2_OK;
+}
+
 /////////////////////////////////
 // Base58check for the authority public key
 /////////////////////////////////
 
-// Payload layout: u16 version (little endian, currently 1) || 32 byte
-// x-only key || 4 byte checksum (first bytes of SHA256d over the 34 bytes
-// before it).  38 bytes total, which base58 encodes to at most 53 chars.
+// The data is u16 version (little endian, currently 1) || 32 byte x-only
+// key, as SRI's key_utils::Secp256k1PublicKey encodes it.
 
 #define AUTHORITY_KEY_VERSION 1
-#define AUTHORITY_KEY_RAW_SIZE 38
-
-static const char b58_alphabet[] = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-
-static int base58_encode(const unsigned char *in, size_t in_len, char *out, size_t out_sz) {
-	unsigned char digits[64];
-	size_t digits_len = 1;
-	size_t i, j, zeros = 0, pos = 0;
-	
-	if (in_len > 40) return SV2_ERR_INVALID;
-	while (zeros < in_len && in[zeros] == 0) zeros++;
-	
-	digits[0] = 0;
-	for (i = zeros; i < in_len; i++) {
-		unsigned int carry = in[i];
-		for (j = 0; j < digits_len; j++) {
-			carry += (unsigned int)digits[j] << 8;
-			digits[j] = (unsigned char)(carry % 58);
-			carry /= 58;
-		}
-		while (carry) {
-			if (digits_len >= sizeof(digits)) return SV2_ERR_OVERFLOW;
-			digits[digits_len++] = (unsigned char)(carry % 58);
-			carry /= 58;
-		}
-	}
-	
-	if (zeros + digits_len + 1 > out_sz) return SV2_ERR_OVERFLOW;
-	for (i = 0; i < zeros; i++) out[pos++] = '1';
-	for (i = 0; i < digits_len; i++) out[pos++] = b58_alphabet[digits[digits_len - 1 - i]];
-	out[pos] = 0;
-	return (int)pos;
-}
-
-static int base58_decode(const char *in, unsigned char *out, size_t out_sz, size_t *out_len) {
-	unsigned char bytes[64];
-	size_t bytes_len = 1;
-	size_t i, j, zeros = 0, n;
-	
-	bytes[0] = 0;
-	while (in[zeros] == '1') zeros++;
-	
-	for (i = zeros; in[i]; i++) {
-		const char *p = strchr(b58_alphabet, in[i]);
-		unsigned int carry;
-		if (!p || !in[i]) return SV2_ERR_INVALID;
-		carry = (unsigned int)(p - b58_alphabet);
-		for (j = 0; j < bytes_len; j++) {
-			carry += (unsigned int)bytes[j] * 58;
-			bytes[j] = (unsigned char)(carry & 0xFF);
-			carry >>= 8;
-		}
-		while (carry) {
-			if (bytes_len >= sizeof(bytes)) return SV2_ERR_OVERFLOW;
-			bytes[bytes_len++] = (unsigned char)(carry & 0xFF);
-			carry >>= 8;
-		}
-	}
-	
-	// strip the leading zero produced by the empty accumulator
-	while (bytes_len > 1 && bytes[bytes_len - 1] == 0) bytes_len--;
-	if (bytes_len == 1 && bytes[0] == 0) bytes_len = 0;
-	
-	n = zeros + bytes_len;
-	if (n > out_sz) return SV2_ERR_OVERFLOW;
-	for (i = 0; i < zeros; i++) out[i] = 0;
-	for (i = 0; i < bytes_len; i++) out[zeros + i] = bytes[bytes_len - 1 - i];
-	*out_len = n;
-	return SV2_OK;
-}
-
-static void sha256d(const unsigned char *in, size_t len, unsigned char out[32]) {
-	unsigned char tmp[32];
-	sv2_crypto_sha256(in, len, tmp);
-	sv2_crypto_sha256(tmp, 32, out);
-}
+#define AUTHORITY_KEY_DATA_SIZE 34
 
 int sv2_noise_authority_pk_to_base58(const unsigned char pk[32], char *out, size_t out_sz) {
-	unsigned char raw[AUTHORITY_KEY_RAW_SIZE];
-	unsigned char check[32];
-	sv2_put_u16(raw, AUTHORITY_KEY_VERSION);
-	memcpy(raw + 2, pk, 32);
-	sha256d(raw, 34, check);
-	memcpy(raw + 34, check, 4);
-	return base58_encode(raw, sizeof(raw), out, out_sz);
+	unsigned char data[AUTHORITY_KEY_DATA_SIZE];
+	sv2_put_u16(data, AUTHORITY_KEY_VERSION);
+	memcpy(data + 2, pk, 32);
+	return sv2_base58check_encode(data, sizeof(data), out, out_sz);
 }
 
 int sv2_noise_authority_pk_from_base58(const char *in, unsigned char pk[32]) {
-	unsigned char raw[64];
-	unsigned char check[32];
-	size_t raw_len = 0;
-	int r = base58_decode(in, raw, sizeof(raw), &raw_len);
+	unsigned char data[AUTHORITY_KEY_DATA_SIZE];
+	int r = sv2_base58check_decode(in, data, sizeof(data));
 	if (r != SV2_OK) return r;
-	if (raw_len != AUTHORITY_KEY_RAW_SIZE) return SV2_ERR_INVALID;
-	if (sv2_get_u16(raw) != AUTHORITY_KEY_VERSION) return SV2_ERR_INVALID;
-	sha256d(raw, 34, check);
-	if (memcmp(check, raw + 34, 4) != 0) return SV2_ERR_INVALID;
-	memcpy(pk, raw + 2, 32);
+	if (sv2_get_u16(data) != AUTHORITY_KEY_VERSION) return SV2_ERR_INVALID;
+	memcpy(pk, data + 2, 32);
 	return SV2_OK;
 }
 
@@ -493,9 +468,7 @@ fail:
 
 static bool verify_certificate(T_SV2_NOISE *n, const unsigned char cert[SV2_NOISE_CERT_SIZE], const unsigned char rs_ellswift[64], uint32_t now) {
 	secp256k1_pubkey rs_pub;
-	secp256k1_xonly_pubkey rs_xonly, auth;
-	unsigned char digest[32];
-	uint32_t lo, hi;
+	secp256k1_xonly_pubkey rs_xonly;
 	
 	n->cert.version = sv2_get_u16(cert);
 	n->cert.valid_from = sv2_get_u32(cert + 2);
@@ -508,14 +481,7 @@ static bool verify_certificate(T_SV2_NOISE *n, const unsigned char cert[SV2_NOIS
 	
 	if (n->cert.version != SV2_NOISE_CERTIFICATE_VERSION) return false;
 	if (!n->has_authority_pk) return true;
-	
-	lo = (n->cert.valid_from > SV2_NOISE_CERT_TIME_LEEWAY) ? n->cert.valid_from - SV2_NOISE_CERT_TIME_LEEWAY : 0;
-	hi = (n->cert.not_valid_after > UINT32_MAX - SV2_NOISE_CERT_TIME_LEEWAY) ? UINT32_MAX : n->cert.not_valid_after + SV2_NOISE_CERT_TIME_LEEWAY;
-	if (now < lo || now > hi) return false;
-	
-	cert_digest(cert, n->cert.responder_static_xonly, digest);
-	if (!secp256k1_xonly_pubkey_parse(n->secp, &auth, n->authority_pk)) return false;
-	if (!secp256k1_schnorrsig_verify(n->secp, cert + 10, digest, 32, &auth)) return false;
+	if (sv2_noise_cert_verify(n->secp, n->authority_pk, n->cert.responder_static_xonly, cert, now) != SV2_OK) return false;
 	
 	n->cert.authenticated = true;
 	return true;

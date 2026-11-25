@@ -152,6 +152,32 @@ int sv2_noise_responder_keys_init(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_co
 // SV2_OK and sets *renewed accordingly.
 int sv2_noise_responder_keys_refresh(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, uint32_t now, bool *renewed);
 
+// Certificates issued where the authority key is kept (sv2-spec 4.8): the
+// authority signs a certificate over a server's static key there, and the
+// server holds only its static key and that certificate.  Nothing changes
+// on the wire.
+
+// A fresh secret key and its x-only public key, for an authority or for a
+// server's static key.
+int sv2_noise_keygen(secp256k1_context *secp, unsigned char sk[32], unsigned char xonly[32]);
+
+// The x-only public key of a secret key; SV2_ERR_INVALID if it is not one.
+int sv2_noise_pubkey(secp256k1_context *secp, const unsigned char sk[32], unsigned char xonly[32]);
+
+// Sign a certificate over a static x-only key with the authority's secret
+// key, valid from valid_from to not_valid_after (Unix seconds).
+int sv2_noise_cert_issue(secp256k1_context *secp, const unsigned char authority_sk[32], const unsigned char static_xonly[32], uint32_t valid_from, uint32_t not_valid_after, unsigned char cert[SV2_NOISE_CERT_SIZE]);
+
+// The check an initiator makes: a certificate of this version over
+// static_xonly, signed by authority_pk, whose window covers now within
+// SV2_NOISE_CERT_TIME_LEEWAY.  Returns SV2_OK or SV2_ERR_CERT.
+int sv2_noise_cert_verify(secp256k1_context *secp, const unsigned char authority_pk[32], const unsigned char static_xonly[32], const unsigned char cert[SV2_NOISE_CERT_SIZE], uint32_t now);
+
+// Responder keys from a static secret key and a certificate issued for it,
+// which must pass sv2_noise_cert_verify() at now (SV2_ERR_CERT otherwise).
+// The keys hold no authority secret.
+int sv2_noise_responder_keys_load(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char authority_pk[32], const unsigned char static_sk[32], const unsigned char cert[SV2_NOISE_CERT_SIZE], uint32_t now);
+
 // Text form of the authority public key in the format SRI tools and the
 // Bitaxe UI expect: base58check of (version 0x0001 LE || x-only key) with a
 // 4 byte double-SHA256 checksum.  Buffer needs at least 64 bytes.
