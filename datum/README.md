@@ -22,11 +22,11 @@ submodule.
 
 ## What the server does
 
-- **Transport.** Each connection runs the Noise NX handshake as responder.
-  The authority key lives in `stratum_v2.authority_key_file` (created on
-  first start, mode 0600). Its public key is printed at startup in the
-  base58 form the Bitaxe UI expects. Every thread holds its own static key
-  and certificate, renewed at half of `certificate_validity_hours`.
+- **Transport.** Each connection runs the Noise NX handshake as responder,
+  presenting a static key and a certificate the authority issued for it
+  where the authority key is kept; the gateway never holds the authority
+  secret (see "Keys" below). The authority public key miners pin is
+  printed at startup in the base58 form the Bitaxe UI expects.
 - **Channels.** Up to `stratum_v2.max_channels_per_connection` (64)
   mining channels per connection, extended or standard in any mix; a
   proxy without channel aggregation opens one per miner. Each channel is a
@@ -78,8 +78,7 @@ submodule.
 	"max_threads": 4,
 	"max_clients": 512,
 	"max_channels_per_connection": 64,
-	"authority_key_file": "datum_sv2_authority.key",
-	"certificate_validity_hours": 24,
+	"active_static_key": "datum_sv2_key.toml",
 	"require_address_usernames": false
 }
 ```
@@ -98,6 +97,56 @@ step-by-step guide, the API equivalent and the troubleshooting table;
 `doc/RUNNING.md` has the whole operator path from the node to the miners;
 `doc/HOSTED_ENDPOINT.md` sets up a public endpoint for many miners, as OCEAN
 hosts DATUM Gateways for its Stratum V1 endpoints.
+
+## Keys
+
+Miners pin an authority public key. The authority secret stays where it
+is kept, not on the gateway (sv2-spec 4.8): there it signs a certificate
+over a static key, and the gateway holds only that static key and the
+certificate. The key file format and the tool are SRI's (sv2-apps), so a
+key file works with either backend of this gateway and with SRI's Pool.
+
+Where the authority key is kept, with `tools/sv2_cert` (built with the
+tools) or SRI's `sv2-certificate`:
+
+```sh
+sv2_cert keygen                         # once: secret_key and public_key
+read -rs SV2_AUTHORITY_SECRET_KEY && export SV2_AUTHORITY_SECRET_KEY
+sv2_cert issue-certificate --valid-from $(($(date +%s) - 600)) --valid-for 2592000 --toml key-1.toml
+```
+
+`issue-certificate` makes a new static key and a certificate over it,
+signed by the authority, valid 30 days here from ten minutes ago (a miner
+accepts it only while its own clock is inside the window, give or take 10
+seconds). It writes `static_private_key`, `certificate` and
+`authority_public_key` to a new file, readable by its owner only. A
+gateway that used to keep its authority key in `authority_key_file` can
+go on with the same key, so miners keep their configuration: give its 64
+hex digits as `SV2_AUTHORITY_SECRET_KEY`.
+
+Copy the file to the gateway, readable by its owner only (the gateway
+refuses one other users can access), and set `stratum_v2.active_static_key`
+to its path. At startup the gateway checks it as a miner will (version,
+validity window, signature by the authority) and refuses to start,
+saying why, if it would not be accepted. The same three values can also
+be given inline as `stratum_v2.static_private_key`, `certificate` and
+`authority_public_key`, which then take precedence over the file. The
+authority key miners pin is `authority_public_key` from the config, or
+else the file's; every key file must be signed by it.
+
+**Renewal.** Issue a new key file before the current one runs out and
+move it into place (`mv` over the old one, or point a symlink at it).
+Every SV2 thread reads the file once a minute and takes a new static key
+and certificate once they pass the startup check; open connections keep
+their sessions, and new handshakes present the new static key. A file
+that does not pass is logged and refused, and the certificate in use
+stays. With a quarter of
+the window left the gateway warns every hour, and once it has run out it
+logs an error, since no miner can connect.
+
+`stratum_v2.authority_key_file` and `certificate_validity_hours`, from
+before, are refused at startup: a gateway never holds the authority
+secret key.
 
 ## Several channels per connection
 

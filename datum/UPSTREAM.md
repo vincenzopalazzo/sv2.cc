@@ -18,6 +18,9 @@ New, dropped into `src/`:
 - `sv2_codec.[ch]`, `sv2_frame.[ch]`, `sv2_msg_common.[ch]`,
   `sv2_msg_mining.[ch]`, `sv2_noise.[ch]`, `sv2_crypto.h`,
   `sv2_crypto_sodium.c`: the protocol core (from `src/`).
+- `sv2_base58.[ch]`, `sv2_keyfile.[ch]`: the static key and certificate
+  the server presents, in the key file format of SRI's sv2-apps (from
+  `src/`, the same on both protocol backends).
 
 Changed (all in `datum/patches/0001-stratum-v2-server.patch`, made against
 upstream `master` at `9e80dac`, the submodule pin in `third_party/`):

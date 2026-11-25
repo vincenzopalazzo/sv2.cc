@@ -28,14 +28,20 @@ log lines each side prints.
 ## 1. Enable the Stratum V2 server in DATUM Gateway
 
 Add a `stratum_v2` section to the gateway's configuration file. All keys
-except the port have sensible defaults, so the minimum is:
+except the port and the key file have sensible defaults, so the minimum
+is:
 
 ```json
 "stratum_v2": {
 	"listen_port": 23335,
-	"authority_key_file": "datum_sv2_authority.key"
+	"active_static_key": "datum_sv2_key.toml"
 }
 ```
+
+The key file holds the static key and the certificate the gateway
+presents, issued on the machine that keeps the authority key
+(`datum/README.md`, "Keys"); the gateway never holds the authority
+secret. Its `authority_public_key` is the key the Bitaxe pins.
 
 The full set of keys, with defaults:
 
@@ -46,8 +52,8 @@ The full set of keys, with defaults:
 | `max_clients_per_thread` | `128` | Connections per server thread |
 | `max_threads` | `4` | Server threads |
 | `max_clients` | `512` | Total connections before new ones are refused |
-| `authority_key_file` | `datum_sv2_authority.key` | File holding the secret authority key |
-| `certificate_validity_hours` | `24` | Lifetime of each handshake certificate, renewed at half life |
+| `active_static_key` | `""` | Key file with the static key and certificate, read again within a minute when it changes |
+| `static_private_key`, `certificate`, `authority_public_key` | `""` | The same three values inline, in place of the file |
 
 Difficulty, vardiff, idle timeouts and miner fingerprinting are shared with
 the Stratum V1 server and come from the existing `stratum` section. Nothing
@@ -207,7 +213,8 @@ place of OCEAN; see `tests/bitaxe/README.md`.
 | Gateway logs `Kicking SV2 client ... for being idle` | The connection did not finish `SetupConnection` within `stratum.idle_timeout_no_subscribe` seconds, or finished it but opened no channel within `stratum.idle_timeout_no_shares`. Usually the Bitaxe was mid-restart; if it repeats, capture the Bitaxe log around the `SetupConnection.Success`. |
 | Difficulty stuck at 131072 and shares come minutes apart on OCEAN | Normal: that is OCEAN's minimum share difficulty, which the gateway applies to every channel in pooled mode. See "Mining on OCEAN". |
 | Bitaxe disconnected while the gateway logs DATUM connection errors | With `datum.pooled_mining_only` on, the gateway drops its miners while OCEAN is unreachable so they fail over to their fallback pool. AxeOS 2.14 then stays on the fallback until it restarts, even once the gateway is back on OCEAN: restart it from the web UI or with `curl -X POST http://BITAXE/api/system/restart`. The gateway also loses OCEAN when it cannot fetch templates for 60 s (no new work, so the pool sends nothing back): check the node first. |
-| Gateway printed `Generated a new Stratum V2 authority key` after an upgrade | The key file was not found at `authority_key_file`, relative to the gateway's working directory. Restore the old file or update every Bitaxe with the newly printed key. |
+| Gateway refuses to start with `authority_key_file and certificate_validity_hours are not accepted` after an upgrade | The gateway no longer holds the authority secret. Issue a key file with that same key (`SV2_AUTHORITY_SECRET_KEY` set to the old file's 64 hex digits, `datum/README.md`, "Keys"), keep the old file off the gateway, and set `active_static_key`; the Bitaxes keep their configuration. |
+| Bitaxe fails the handshake with `certificate rejected` | The certificate ran out, or the Bitaxe's clock is outside its window (the gateway warns as the end nears). Issue and move a renewed key file into place; check the Bitaxe's time. |
 
 Two limits of the Bitaxe firmware are handled on the gateway side and need
 no configuration: ESP-Miner drops the connection on any frame larger than

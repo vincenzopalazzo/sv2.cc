@@ -85,8 +85,7 @@ listeners:
 	},
 	"stratum_v2": {
 		"listen_port": 23335,
-		"authority_key_file": "datum_sv2_authority.key",
-		"certificate_validity_hours": 24
+		"active_static_key": "datum_sv2_key.toml"
 	},
 	"mining": {
 		"pool_address": "bc1q... your own address",
@@ -197,11 +196,13 @@ Stratum V2 Server Init complete. Authority key: 9bDx7oC6aY3kZDkMHqA4dGgu3Yhw2G1Q
 Stratum V1 Server Init complete.
 ```
 
-The authority key is generated on the first start and written to
-`authority_key_file` with mode 0600. **Back that file up and do not lose
-it.** Miners pin the matching public key shown above, so replacing the file
-means reconfiguring every miner. The key is also on the dashboard at
-`http://gateway:7152/`, in the "Stratum V2 Server Info" table.
+`datum_sv2_key.toml` is a key file issued on another machine, the one that
+keeps the authority key (`datum/README.md`, "Keys": `sv2_cert keygen`
+once, then `sv2_cert issue-certificate`). **Back the authority secret up
+and do not lose it.** Miners pin its public key, shown above, so a new
+authority key means reconfiguring every miner; renewing the key file does
+not. The key is also on the dashboard at `http://gateway:7152/`, in the
+"Stratum V2 Server Info" table.
 
 Open the ports your miners need: 23335 for Stratum V2, 23334 for Stratum V1,
 7152 for the dashboard. The Stratum V2 transport is encrypted and

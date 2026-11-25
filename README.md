@@ -26,6 +26,8 @@ up a public SV2 endpoint for many miners, as a pool hosts DATUM Gateways.
 | `src/sv2_crypto.h` | Symmetric crypto interface; `sv2_crypto_sodium.c` is the libsodium backend |
 | `src/sv2_tests.c` | Unit tests |
 | `tools/sv2_pool_sim.c` | Minimal pool-side role: handshake, channels, synthetic jobs, share validation |
+| `src/sv2_keyfile.*`, `src/sv2_base58.*` | The static key and certificate a server presents, in the key file format of SRI's sv2-apps; shared by both protocol backends |
+| `tools/sv2_cert.c` | Issues a server's key file where the authority key is kept (SRI's `sv2-certificate` commands) |
 | `tools/sv2_miner_sim.c` | Minimal mining device: handshake with a pinned authority key, CPU mines real shares |
 | `interop/` | Rust harness on the SRI reference crates, run against both simulators and the gateway |
 | `datum/` | The DATUM Gateway integration: `datum_sv2.c` plus the patch DATUM needs, see `datum/README.md` |
