@@ -35,8 +35,8 @@ references. Read those when a step here is not enough.
   (`tests/datum_pooled_end_to_end.sh`) and only connect to OCEAN with a
   synced mainnet node and a real miner.
 - **Keep secrets out of the conversation and out of logs you paste.** RPC
-  passwords, cookie contents, the gateway's authority *secret* key file and
-  the API admin password are secrets. Prefer `bitcoind.rpccookiefile` so no
+  passwords, cookie contents, the authority *secret* key, the gateway's key
+  file (`static_private_key`) and the API admin password are secrets. Prefer `bitcoind.rpccookiefile` so no
   password exists at all. The authority *public* key (base58, printed at
   startup) is meant to be shared with miners.
 - **Put the miner back when asked.** If this is a test, finish with
@@ -127,7 +127,8 @@ It ends with `N SV2 shares accepted by the DATUM pool`. This needs
 ## 3. Configure for OCEAN
 
 Write `datum_gateway_config.json` in the directory the gateway will run
-from (the authority key file is created next to it). Start from
+from, next to the key file issued for it on the machine that keeps the
+authority key (`references/config.md` has the two commands). Start from
 `references/config.md`, which has the full pooled-OCEAN file with SV2 and
 explains each choice. The parts that matter most:
 
@@ -137,7 +138,7 @@ explains each choice. The parts that matter most:
   are OCEAN's DATUM server (`datum-beta1.mine.ocean.xyz:28915`) and its key.
 - `mining.pool_address`: a real address of the user's; it is only paid if
   pooled mining is off or OCEAN is unreachable without `pooled_mining_only`.
-- `stratum_v2.listen_port` and `authority_key_file`.
+- `stratum_v2.listen_port` and `active_static_key`.
 - `api.admin_password`: set it, or the dashboard's client lists stay off.
 
 ## 4. Run it
@@ -152,8 +153,9 @@ DATUM Server MOTD: ...
 DATUM Pool Min Diff: 131072
 ```
 
-The base58 key is what the miner pins. **Back up the authority key file
-now**: losing it means re-keying every miner. If the DATUM lines never
+The base58 key is what the miner pins. **Back up the authority secret
+key** where it is kept: losing it means re-keying every miner. The key
+file on the gateway only needs renewing before its certificate ends. If the DATUM lines never
 appear, the gateway can't reach OCEAN; with `pooled_mining_only` it will
 also refuse miners until it does (that is deliberate).
 

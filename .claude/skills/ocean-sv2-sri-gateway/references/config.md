@@ -21,8 +21,7 @@ the node uses `rpcauth`/`rpcpassword` instead, replace `rpccookiefile` with
 	},
 	"stratum_v2": {
 		"listen_port": 23335,
-		"authority_key_file": "datum_sv2_authority.key",
-		"certificate_validity_hours": 24
+		"active_static_key": "datum_sv2_key.toml"
 	},
 	"mining": {
 		"pool_address": "<the user's own bc1... address>",
@@ -107,4 +106,10 @@ signals the process by name; that works across users only if the node runs
 as root or the same user. Otherwise use the HTTP form,
 `blocknotify=wget -q -O /dev/null http://127.0.0.1:7152/NOTIFY`.
 
-Back up `datum_sv2_authority.key` and the config together.
+`datum_sv2_key.toml` is issued on another machine, the one that keeps the
+authority key: `sv2_cert keygen` once (keep its `secret_key` there, backed
+up), then `sv2_cert issue-certificate --valid-for 2592000 --toml
+datum_sv2_key.toml` with `SV2_AUTHORITY_SECRET_KEY` set, and copy the file
+to the gateway (mode 0600). Renew it before the 30 days end by moving a new
+file into place; the gateway takes it within a minute. `datum/README.md`,
+"Keys", has the details.

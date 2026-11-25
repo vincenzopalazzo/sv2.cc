@@ -310,24 +310,19 @@ refuse a certificate from the wrong authority), and exchange frames of
 every size across the chunk boundaries, fed whole or a byte at a time.
 What still differs, and may show up in a side by side run:
 
-1. **Handshake work.** sv2.cc keeps one static key and one signed
-   certificate per thread and renews the certificate at half its validity.
-   `noise_sv2` makes a new static key for every responder and signs a new
-   certificate in every handshake, so each miner connection also costs a
-   static key generation, deriving the authority key pair from its secret
-   and a Schnorr signature (see the benchmark).
-   `sv2_noise_responder_keys_refresh()` has nothing to do on SRI. This is
-   also why the authority secret has to be on the gateway
-   ([#14](https://github.com/vincenzopalazzo/sv2.cc/issues/14)):
-   `noise_sv2` offers no responder built from a static key and a
-   pre-issued certificate. [stratum#2437](https://github.com/stratum-mining/stratum/issues/2437)
-   asks for one; `sv2_sri_noise_responder_new()` is the call that changes
-   when it lands.
-2. **Certificate timing.** SRI's certificate is valid from the moment of
-   the handshake; sv2.cc's from when it was last signed, up to half the
-   validity earlier. An initiator that checks the validity window with a
-   clock behind the gateway's by more than its leeway (10 s in sv2.cc's
-   miner) rejects SRI's certificate and accepts sv2.cc's. ESP-Miner checks
+1. **Keys and certificate.** None any more: both present the static key
+   and the certificate of the gateway's key file, issued where the
+   authority key is kept, and neither signs anything
+   ([#14](https://github.com/vincenzopalazzo/sv2.cc/issues/14)). On SRI
+   that is `noise_sv2`'s `Responder::from_certificate` (stratum#2497,
+   through `sv2_sri_noise_responder_new()`), and the key file checks go
+   through `sv2_sri_certificate_verify()`. Before noise_sv2 3.0.0 the SRI
+   responder made a new static key and signed a new certificate in every
+   handshake; the handshake figures in the benchmark below are from then.
+2. **Certificate timing.** The same on both: the window the key file's
+   certificate was issued for. An initiator whose clock is outside it by
+   more than its leeway (10 s in sv2.cc's miner and in noise_sv2) refuses
+   it, so issue certificates that start a little in the past. ESP-Miner checks
    only the signature, so a Bitaxe is not affected.
 3. **TLV fields after a message.** `parsers_sv2` accepts them and ignores
    those of extensions not negotiated; sv2.cc's layer rejects any byte
@@ -515,9 +510,11 @@ selected rows:
 
 What the numbers say:
 
-- **Handshake.** The responder side costs 2.7 times sv2.cc's on both ARM
-  machines and 2.9 times on the Haswell: noise_sv2 generates a static key
-  and signs a certificate for every connection, where sv2.cc reuses both.
+- **Handshake.** Measured before noise_sv2 3.0.0: the responder side cost
+  2.7 times sv2.cc's on both ARM machines and 2.9 times on the Haswell,
+  since noise_sv2 then generated a static key and signed a certificate
+  for every connection, where sv2.cc reused both. Both now reuse the key
+  file's.
   It is still 5,000 to 6,000 miner connections per second per core on ARM
   and about 2,000 on the Haswell.
 - **Jobs.** A NewExtendedMiningJob is dominated by ChaCha20-Poly1305 over

@@ -25,7 +25,8 @@ this is the short version plus what is specific to the SRI build.
 | RPC errors mentioning "initial sync", no work | The node is in IBD. See `node-sync.md`. |
 | `Either bitcoind.rpcuser ... or bitcoind.rpccookiefile is required` | No RPC credentials in the config. |
 | `Cannot open cookie file` | Wrong path, or the gateway's user can't read it (`rpccookieperms=group` on Core 28+, or run as the node's user). |
-| `Generated a new Stratum V2 authority key` after an upgrade or move | The key file was not found relative to the working directory. Restore the old file, or re-key every miner with `axeos.py point`. |
+| `authority_key_file and certificate_validity_hours are not accepted` after an upgrade | The gateway no longer holds the authority secret. Issue a key file with the same key (`SV2_AUTHORITY_SECRET_KEY` set to the old file's 64 hex digits), keep the old file off the gateway, set `active_static_key`; miners keep their key. |
+| `Stratum V2 static key and certificate from ...: the certificate is valid from ...` at startup, or miners failing the handshake later | The certificate ran out or is not valid yet. Issue a new key file and move it into place. |
 | Difficulty stuck at 131072, shares minutes or hours apart | Normal: OCEAN's minimum difficulty. Time per share is `difficulty × 2^32 / hashrate`. |
 | Stale shares after every block | One or two per block change are normal. Constant stales mean `blocknotify` is missing, so the gateway only sees new blocks on its poll. |
 

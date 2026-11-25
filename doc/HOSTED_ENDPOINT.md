@@ -20,9 +20,9 @@ end.
   node's templates and the pool's payouts, checks shares and forwards them
   to the pool under each miner's username.
 - **The authority key** is what miners pin: they accept the gateway only if
-  its certificate is signed by that key. Here the gateway holds the key
-  and signs its own certificates; #51 lets the key stay on another machine
-  (see "The authority key").
+  its certificate is signed by that key. The key stays on another
+  machine, which issues the gateway its certificate (see "The authority
+  key").
 - **A TCP proxy** is optional. It must forward bytes, not end the session:
   an HTTP or TLS proxy (a Cloudflare Tunnel, for example) cannot carry SV2.
 
@@ -36,26 +36,21 @@ end.
 
 ## The authority key
 
-`stratum_v2.authority_key_file` holds the authority secret. The gateway
-creates it on first start (mode 0600) and prints the public key at startup
-and on its dashboard: that is the key miners pin. Each SV2 thread signs a
-certificate for its own static key and renews it at half of
-`certificate_validity_hours`.
+Miners pin the authority public key. Its secret never goes on the server:
+on the machine that keeps it, `tools/sv2_cert issue-certificate` (or SRI's
+`sv2-certificate`) issues each gateway a key file, a static key of its own
+and a certificate over it signed by the authority, and the gateway reads
+it from `stratum_v2.active_static_key` (`datum/README.md`, "Keys").
 
-Whoever has this file can pose as the endpoint to every miner that pins its
-key, and the only way out is giving every miner a new key. So:
+Whoever has a key file can pose as the endpoint only until its certificate
+runs out, and the authority key, which miners pin, is untouched. So:
 
-- keep a copy off the server, so a lost server does not mean a new key for
-  every miner;
-- several gateways behind one name each need the same file, and each of
-  them then holds the secret.
-
-With #51 the secret leaves the server: `sv2_cert` issues each gateway a
-bundle (its own static key and a certificate the authority signed
-elsewhere), `stratum_v2.certificate_file` takes the place of
-`authority_key_file`, a renewed bundle is taken without a restart, and
-clients can trust the old and the new authority key while it changes. That
-is the setup a pool should run.
+- keep the authority secret off the server, with a copy elsewhere: losing
+  it means a new key for every miner;
+- give several gateways behind one name a key file each;
+- keep the validity short (weeks) and renew before it ends: the window is
+  the only revocation there is. A renewed file moved into place is taken
+  within a minute, with no restart.
 
 ## Gateway settings
 
@@ -69,8 +64,7 @@ is the setup a pool should run.
 	"stratum_v2": {
 		"listen_addr": "0.0.0.0",
 		"listen_port": 3336,
-		"authority_key_file": "/srv/datum/authority.key",
-		"certificate_validity_hours": 24,
+		"active_static_key": "/srv/datum/key.toml",
 		"max_threads": 4,
 		"max_clients_per_thread": 512,
 		"max_clients": 2048,
@@ -194,7 +188,8 @@ the shares it forwards.
 
 ## Limits today
 
-- The authority secret sits on the gateway until #51.
+- A miner pins one authority key, so changing the authority key itself
+  means reconfiguring every miner; renewing a gateway's key file does not.
 - Miners choose nothing on a hosted endpoint: the template is the host's.
   Phase 2 of the integration plan (Job Declaration) lets miners bring their
   own.
