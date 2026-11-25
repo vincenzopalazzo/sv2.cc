@@ -8,15 +8,18 @@
 //! - `codec`: one Noise session per connection.  The handshake as responder
 //!   (and as initiator, for tests and benchmarks) and the encrypted
 //!   transport run through `codec_sv2`, which owns the chunking and the
-//!   receive side reassembly; the authority key and certificate come from
-//!   `noise_sv2`.
+//!   receive side reassembly.  A responder is built from a static key and
+//!   the certificate issued for it, so the host that serves miners never
+//!   holds the authority's secret key.
 //! - `messages`: the common and mining messages as plain C records.  One
 //!   decoder turns a frame into a record and one encoder turns a record
 //!   into a frame; which message a frame holds, whether it is addressed to
 //!   a channel and what to do with TLV fields are decided by `parsers_sv2`,
 //!   SRI's own dispatcher, not here.
 //! - `frame`: frame headers through `framing_sv2`.
-//! - `keys`: the authority key and its base58 text form.
+//! - `keys`: the authority key, its base58 text form, and the certificate
+//!   it signs for a server's static key (`noise_sv2`'s
+//!   `SignatureNoiseMessage`): issuing one and checking one.
 //! - `channels`: server-side mining channels through `channels_sv2`: an
 //!   extranonce allocator, and extended and standard channels that take
 //!   their jobs as the bytes the server sends and validate the shares.
@@ -76,7 +79,9 @@ pub const SV2_SRI_ERR_INVALID: i32 = -3;
 pub const SV2_SRI_ERR_CRYPTO: i32 = -4;
 /// The call does not fit the handshake state
 pub const SV2_SRI_ERR_STATE: i32 = -5;
-/// The responder's certificate did not verify against the pinned authority key
+/// A certificate is not acceptable: not signed by the authority key for
+/// the responder's static key, outside its validity period, or of an
+/// unknown version
 pub const SV2_SRI_ERR_CERT: i32 = -7;
 /// Bytes left over after the last field of a message that are not TLV fields
 pub const SV2_SRI_ERR_TRAILING: i32 = -8;
@@ -103,6 +108,12 @@ pub const SV2_SRI_ACT1_SIZE: usize = 64;
 pub const SV2_SRI_ACT2_SIZE: usize = 234;
 /// Size of the base58 text form of an authority public key, NUL included
 pub const SV2_SRI_AUTHORITY_BASE58_MAX: usize = 64;
+/// A certificate, the SIGNATURE_NOISE_MESSAGE of the handshake: version
+/// (u16), valid_from and not_valid_after (u32 each, unix seconds), all
+/// little endian, then the authority's 64 byte signature
+pub const SV2_SRI_CERTIFICATE_SIZE: usize = 74;
+/// Seconds of tolerance on both ends of a certificate's validity period
+pub const SV2_SRI_CERTIFICATE_TIME_LEEWAY: u32 = 10;
 
 // cbindgen only sees literals, so tie each one to the crate it comes from.
 const _: () = {
@@ -112,4 +123,6 @@ const _: () = {
     assert!(SV2_SRI_MAX_ENCRYPTED_CHUNK == framing_sv2::SV2_FRAME_CHUNK_SIZE);
     assert!(SV2_SRI_ACT1_SIZE == noise_sv2::ELLSWIFT_ENCODING_SIZE);
     assert!(SV2_SRI_ACT2_SIZE == noise_sv2::INITIATOR_EXPECTED_HANDSHAKE_MESSAGE_SIZE);
+    assert!(SV2_SRI_CERTIFICATE_SIZE == noise_sv2::SIGNATURE_NOISE_MESSAGE_SIZE);
+    assert!(SV2_SRI_CERTIFICATE_TIME_LEEWAY == noise_sv2::CERTIFICATE_TIME_LEEWAY);
 };

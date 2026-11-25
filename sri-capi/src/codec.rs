@@ -7,27 +7,25 @@
 // time) and the encoder the chunking on the way out; this file only moves
 // bytes between the caller's buffers and the crate's.
 //
-// As in noise_sv2, a responder makes a fresh static key when it is created
-// and signs a certificate valid from `now` for `cert_validity_secs` at every
-// handshake.  There is nothing to renew.  stratum-mining/stratum#2437 is
-// the upstream request for a responder built from a static key and a
-// pre-issued certificate; this API changes with it.
-
-use core::time::Duration;
+// A responder is built from its static secret key and the certificate an
+// authority issued for that key (noise_sv2 3.0.0, stratum-mining/stratum#2497):
+// it sends the certificate as it is and never sees the authority's secret.
+// Issuing and checking a certificate are in keys.rs.  An initiator always
+// pins an authority key; the crate has no unauthenticated handshake.
 
 use codec_sv2::{
     Decrypted, EncodableFrame, Handshake, InitiatorSent, NoiseDecoder, NoiseEncoder, TransportDecryptState,
     TransportEncryptState, SV2_FRAME_PLAINTEXT_CHUNK_SIZE,
 };
 use framing_sv2::header::Header;
-use noise_sv2::{Initiator, Responder};
-use secp256k1::XOnlyPublicKey;
+use noise_sv2::{Initiator, Responder, SignatureNoiseMessage};
+use secp256k1::{Keypair, Secp256k1, XOnlyPublicKey};
 
 use crate::ffi::{guard, input, obj_mut, output, ret};
 use crate::{
-    SV2_SRI_ACT1_SIZE, SV2_SRI_ACT2_SIZE, SV2_SRI_AEAD_MAC_SIZE, SV2_SRI_ENCRYPTED_HEADER_SIZE, SV2_SRI_ERR_CERT,
-    SV2_SRI_ERR_CRYPTO, SV2_SRI_ERR_INTERNAL, SV2_SRI_ERR_INVALID, SV2_SRI_ERR_OVERFLOW, SV2_SRI_ERR_STATE,
-    SV2_SRI_FRAME_HEADER_SIZE, SV2_SRI_NEED_MORE, SV2_SRI_OK,
+    SV2_SRI_ACT1_SIZE, SV2_SRI_ACT2_SIZE, SV2_SRI_AEAD_MAC_SIZE, SV2_SRI_CERTIFICATE_SIZE,
+    SV2_SRI_ENCRYPTED_HEADER_SIZE, SV2_SRI_ERR_CERT, SV2_SRI_ERR_CRYPTO, SV2_SRI_ERR_INTERNAL, SV2_SRI_ERR_INVALID,
+    SV2_SRI_ERR_OVERFLOW, SV2_SRI_ERR_STATE, SV2_SRI_FRAME_HEADER_SIZE, SV2_SRI_NEED_MORE, SV2_SRI_OK,
 };
 
 enum Role {
@@ -48,7 +46,6 @@ pub struct Sv2SriNoise {
     role: Role,
     encoder: NoiseEncoder,
     decoder: NoiseDecoder,
-    initiator_pinned: bool,
     authenticated: bool,
     // encrypted bytes of the frame being received that the decoder has taken
     fed: usize,
@@ -60,7 +57,6 @@ impl Sv2SriNoise {
             role,
             encoder: NoiseEncoder::new(),
             decoder: NoiseDecoder::new(),
-            initiator_pinned: false,
             authenticated: false,
             fed: 0,
         })
@@ -86,64 +82,69 @@ impl EncodableFrame for Raw<'_> {
     }
 }
 
-/// Create a responder from the authority key pair (x-only public key and
-/// secret key, 32 bytes each).  Returns NULL when they do not match.
-/// Free with `sv2_sri_noise_free()`.
+/// Create a responder from its static secret key (32 bytes) and the
+/// certificate issued for that key (`SV2_SRI_CERTIFICATE_SIZE` bytes, the
+/// SIGNATURE_NOISE_MESSAGE of the handshake, as
+/// `sv2_sri_certificate_sign()` writes it).  The certificate is sent to
+/// every initiator as it is; the authority's secret key is not needed here
+/// and should not be on the host that serves miners.
+///
+/// Nothing is checked beyond the key being a valid secret key: a
+/// certificate for another static key, from another authority or outside
+/// its validity period makes a responder that every initiator refuses.
+/// Check one first with `sv2_sri_certificate_verify()`.  Both arguments are
+/// copied, so one key and certificate serve any number of responders.
+///
+/// Returns NULL when `static_sk` is not a valid secret key or an argument
+/// is NULL.  Free with `sv2_sri_noise_free()`.
 ///
 /// # Safety
-/// `authority_pk` and `authority_sk` must each point at 32 readable bytes.
+/// `static_sk` must be NULL or point at 32 readable bytes and
+/// `certificate` must be NULL or point at 74 readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn sv2_sri_noise_responder_new(
-    authority_pk: *const u8,
-    authority_sk: *const u8,
-    cert_validity_secs: u32,
-) -> *mut Sv2SriNoise {
+pub unsafe extern "C" fn sv2_sri_noise_responder_new(static_sk: *const u8, certificate: *const u8) -> *mut Sv2SriNoise {
     guard(core::ptr::null_mut(), || {
         // SAFETY: forwarded to the caller
-        let (pk, sk) = match unsafe { (input(authority_pk, 32), input(authority_sk, 32)) } {
-            (Ok(pk), Ok(sk)) => (pk, sk),
+        let (sk, certificate) = match unsafe { (input(static_sk, 32), input(certificate, SV2_SRI_CERTIFICATE_SIZE)) } {
+            (Ok(sk), Ok(certificate)) => (sk, certificate),
             _ => return core::ptr::null_mut(),
         };
-        let (Ok(pk), Ok(sk)) = (<&[u8; 32]>::try_from(pk), <&[u8; 32]>::try_from(sk)) else {
+        let Ok(certificate) = <[u8; SV2_SRI_CERTIFICATE_SIZE]>::try_from(certificate) else {
             return core::ptr::null_mut();
         };
-        if cert_validity_secs == 0 {
+        let Ok(mut static_key) = Keypair::from_seckey_slice(&Secp256k1::signing_only(), sk) else {
             return core::ptr::null_mut();
-        }
-        match Responder::from_authority_kp(pk, sk, Duration::from_secs(cert_validity_secs as u64)) {
-            Ok(r) => Box::into_raw(Sv2SriNoise::new(Role::Responder(Handshake::responder(r)))),
-            Err(_) => core::ptr::null_mut(),
-        }
+        };
+        // the responder keeps its own copy and erases it when it is dropped
+        let responder = Responder::from_certificate(static_key, SignatureNoiseMessage::from(certificate));
+        static_key.non_secure_erase();
+        Box::into_raw(Sv2SriNoise::new(Role::Responder(Handshake::responder(responder))))
     })
 }
 
-/// Create an initiator.  With `authority_pk` (32 bytes, x-only) the
-/// responder's certificate must be signed by that key; with NULL any
-/// responder is accepted.  Free with `sv2_sri_noise_free()`.
+/// Create an initiator that pins `authority_pk` (32 bytes, x-only): the
+/// responder's certificate must be signed by that key and be inside its
+/// validity period, or the handshake fails.  The key is required: an
+/// initiator that accepts any responder no longer exists in noise_sv2.
+///
+/// Returns NULL when `authority_pk` is NULL or not a valid x-only public
+/// key.  Free with `sv2_sri_noise_free()`.
 ///
 /// # Safety
 /// `authority_pk` must be NULL or point at 32 readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn sv2_sri_noise_initiator_new(authority_pk: *const u8) -> *mut Sv2SriNoise {
     guard(core::ptr::null_mut(), || {
-        let (initiator, pinned) = if authority_pk.is_null() {
-            match Initiator::without_pk() {
-                Ok(i) => (i, false),
-                Err(_) => return core::ptr::null_mut(),
-            }
-        } else {
-            // SAFETY: forwarded to the caller
-            let Ok(pk) = (unsafe { input(authority_pk, 32) }) else {
-                return core::ptr::null_mut();
-            };
-            match XOnlyPublicKey::from_slice(pk) {
-                Ok(pk) => (Initiator::new(Some(pk)), true),
-                Err(_) => return core::ptr::null_mut(),
-            }
+        // SAFETY: forwarded to the caller
+        let Ok(pk) = (unsafe { input(authority_pk, 32) }) else {
+            return core::ptr::null_mut();
         };
-        let mut n = Sv2SriNoise::new(Role::Initiator(Handshake::initiator(initiator)));
-        n.initiator_pinned = pinned;
-        Box::into_raw(n)
+        match XOnlyPublicKey::from_slice(pk) {
+            Ok(pk) => Box::into_raw(Sv2SriNoise::new(Role::Initiator(Handshake::initiator(Initiator::new(
+                pk,
+            ))))),
+            Err(_) => core::ptr::null_mut(),
+        }
     })
 }
 
@@ -191,19 +192,15 @@ pub unsafe extern "C" fn sv2_sri_noise_initiator_step0(n: *mut Sv2SriNoise, out:
 }
 
 /// Responder: consume act 1 (64 bytes) and write act 2 (234 bytes) to
-/// send.  The certificate inside is valid from `now` (unix seconds).  On
-/// success the session is in transport mode.
+/// send.  The certificate inside is the one the responder was created
+/// with, whatever the time is: the initiator is the one that checks its
+/// validity period.  On success the session is in transport mode.
 ///
 /// # Safety
 /// `n` must be a live session, `act1` must point at 64 readable bytes and
 /// `act2_out` at 234 writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn sv2_sri_noise_responder_step1(
-    n: *mut Sv2SriNoise,
-    act1: *const u8,
-    now: u32,
-    act2_out: *mut u8,
-) -> i32 {
+pub unsafe extern "C" fn sv2_sri_noise_responder_step1(n: *mut Sv2SriNoise, act1: *const u8, act2_out: *mut u8) -> i32 {
     guard(SV2_SRI_ERR_INTERNAL, || {
         ret((|| {
             // SAFETY: forwarded to the caller
@@ -217,7 +214,7 @@ pub unsafe extern "C" fn sv2_sri_noise_responder_step1(
             let mut theirs = [0u8; SV2_SRI_ACT1_SIZE];
             theirs.copy_from_slice(act1);
             match core::mem::replace(&mut n.role, Role::Dead) {
-                Role::Responder(h) => match h.step_1_with_now_rng(theirs, now, &mut rand::thread_rng()) {
+                Role::Responder(h) => match h.step_1(theirs) {
                     Ok((act2, transport)) => {
                         out.copy_from_slice(act2.payload());
                         let (encrypt, decrypt) = transport.split();
@@ -239,8 +236,12 @@ pub unsafe extern "C" fn sv2_sri_noise_responder_step1(
 }
 
 /// Initiator: consume act 2 (234 bytes).  `now` (unix seconds) is checked
-/// against the certificate's validity.  `SV2_SRI_ERR_CERT` means the
-/// responder could not be authenticated with the pinned authority key.
+/// against the certificate's validity period, with
+/// `SV2_SRI_CERTIFICATE_TIME_LEEWAY` seconds of tolerance on both ends.
+/// `SV2_SRI_ERR_CERT` means the responder could not be authenticated with
+/// the pinned authority key: the certificate is not signed by it for the
+/// static key the responder used, is outside its validity period or is of
+/// an unknown version.
 ///
 /// # Safety
 /// `n` must be a live session and `act2` must point at 234 readable bytes.
@@ -260,7 +261,7 @@ pub unsafe extern "C" fn sv2_sri_noise_initiator_step2(n: *mut Sv2SriNoise, act2
                             encrypt,
                             decrypt: Some(decrypt),
                         };
-                        n.authenticated = n.initiator_pinned;
+                        n.authenticated = true;
                         Ok(SV2_SRI_OK)
                     }
                     Err(codec_sv2::Error::NoiseSv2Error(noise_sv2::Error::InvalidCertificate(_))) => {
@@ -297,8 +298,9 @@ pub unsafe extern "C" fn sv2_sri_noise_is_transport(n: *const Sv2SriNoise) -> bo
     })
 }
 
-/// Initiator: whether the responder's certificate was verified against a
-/// pinned authority key (false when the initiator was created without one).
+/// Initiator: whether the responder's certificate was verified against the
+/// pinned authority key, which is the case once the handshake completed
+/// (an initiator always pins one).  False for a responder.
 ///
 /// # Safety
 /// `n` must be NULL or a live session.
@@ -491,31 +493,190 @@ pub unsafe extern "C" fn sv2_sri_noise_read_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{sv2_sri_authority_keypair_generate, SV2_SRI_ERR_OVERFLOW};
+    use crate::{
+        sv2_sri_authority_keypair_generate, sv2_sri_certificate_sign, sv2_sri_certificate_verify, SV2_SRI_ERR_OVERFLOW,
+    };
 
-    fn pair() -> (*mut Sv2SriNoise, *mut Sv2SriNoise) {
+    const NOW: u32 = 1_760_000_000;
+
+    fn keypair() -> ([u8; 32], [u8; 32]) {
         let (mut sk, mut pk) = ([0u8; 32], [0u8; 32]);
+        assert_eq!(
+            unsafe { sv2_sri_authority_keypair_generate(sk.as_mut_ptr(), pk.as_mut_ptr()) },
+            SV2_SRI_OK
+        );
+        (sk, pk)
+    }
+
+    /// What an operator hands a server: a static secret key and the
+    /// certificate the authority issued for it.
+    fn issue(authority_sk: &[u8; 32], from: u32, until: u32) -> ([u8; 32], [u8; SV2_SRI_CERTIFICATE_SIZE]) {
+        let (static_sk, static_pk) = keypair();
+        let mut certificate = [0u8; SV2_SRI_CERTIFICATE_SIZE];
+        assert_eq!(
+            unsafe {
+                sv2_sri_certificate_sign(
+                    authority_sk.as_ptr(),
+                    static_pk.as_ptr(),
+                    from,
+                    until,
+                    certificate.as_mut_ptr(),
+                )
+            },
+            SV2_SRI_OK
+        );
+        (static_sk, certificate)
+    }
+
+    /// The three acts between a responder on `static_sk` and `certificate`
+    /// and an initiator that pins `pinned`, at the initiator's time `now`.
+    /// Returns what the initiator made of act 2.
+    fn handshake(
+        static_sk: &[u8; 32],
+        certificate: &[u8; SV2_SRI_CERTIFICATE_SIZE],
+        pinned: &[u8; 32],
+        now: u32,
+    ) -> (i32, *mut Sv2SriNoise, *mut Sv2SriNoise) {
         unsafe {
-            assert_eq!(
-                sv2_sri_authority_keypair_generate(sk.as_mut_ptr(), pk.as_mut_ptr()),
-                SV2_SRI_OK
-            );
-            let r = sv2_sri_noise_responder_new(pk.as_ptr(), sk.as_ptr(), 3600);
-            let i = sv2_sri_noise_initiator_new(pk.as_ptr());
+            let r = sv2_sri_noise_responder_new(static_sk.as_ptr(), certificate.as_ptr());
+            let i = sv2_sri_noise_initiator_new(pinned.as_ptr());
+            assert!(!r.is_null() && !i.is_null());
             let (mut act1, mut act2) = ([0u8; SV2_SRI_ACT1_SIZE], [0u8; SV2_SRI_ACT2_SIZE]);
             assert_eq!(sv2_sri_noise_initiator_step0(i, act1.as_mut_ptr()), SV2_SRI_OK);
+            // the responder sends whatever certificate it has
             assert_eq!(
-                sv2_sri_noise_responder_step1(r, act1.as_ptr(), 1_760_000_000, act2.as_mut_ptr()),
+                sv2_sri_noise_responder_step1(r, act1.as_ptr(), act2.as_mut_ptr()),
                 SV2_SRI_OK
             );
-            assert_eq!(
-                sv2_sri_noise_initiator_step2(i, act2.as_ptr(), 1_760_000_000),
-                SV2_SRI_OK
-            );
-            assert!(sv2_sri_noise_is_transport(r) && sv2_sri_noise_is_transport(i));
-            assert!(sv2_sri_noise_is_authenticated(i));
-            (i, r)
+            assert!(sv2_sri_noise_is_transport(r));
+            (sv2_sri_noise_initiator_step2(i, act2.as_ptr(), now), i, r)
         }
+    }
+
+    fn free(i: *mut Sv2SriNoise, r: *mut Sv2SriNoise) {
+        unsafe {
+            sv2_sri_noise_free(i);
+            sv2_sri_noise_free(r);
+        }
+    }
+
+    fn pair() -> (*mut Sv2SriNoise, *mut Sv2SriNoise) {
+        let (authority_sk, authority_pk) = keypair();
+        let (static_sk, certificate) = issue(&authority_sk, NOW - 60, NOW + 3600);
+        let (code, i, r) = handshake(&static_sk, &certificate, &authority_pk, NOW);
+        assert_eq!(code, SV2_SRI_OK);
+        unsafe {
+            assert!(sv2_sri_noise_is_transport(r) && sv2_sri_noise_is_transport(i));
+            assert!(sv2_sri_noise_is_authenticated(i) && !sv2_sri_noise_is_authenticated(r));
+        }
+        (i, r)
+    }
+
+    // One static key and certificate serve every connection, and what the
+    // initiator accepts is what sv2_sri_certificate_verify() accepts.
+    #[test]
+    fn a_pre_issued_certificate_serves_many_handshakes_while_it_is_valid() {
+        let (authority_sk, authority_pk) = keypair();
+        let (static_sk, certificate) = issue(&authority_sk, NOW, NOW + 3600);
+        let mut static_pk = [0u8; 32];
+        assert_eq!(
+            unsafe { crate::sv2_sri_authority_pubkey(static_sk.as_ptr(), static_pk.as_mut_ptr()) },
+            SV2_SRI_OK
+        );
+        let leeway = crate::SV2_SRI_CERTIFICATE_TIME_LEEWAY;
+        for (now, want) in [
+            (NOW - leeway - 1, SV2_SRI_ERR_CERT),
+            (NOW - leeway, SV2_SRI_OK),
+            (NOW, SV2_SRI_OK),
+            (NOW + 1800, SV2_SRI_OK),
+            (NOW + 3600 + leeway, SV2_SRI_OK),
+            (NOW + 3600 + leeway + 1, SV2_SRI_ERR_CERT),
+        ] {
+            let (code, i, r) = handshake(&static_sk, &certificate, &authority_pk, now);
+            assert_eq!(code, want, "at {now}");
+            assert_eq!(unsafe { sv2_sri_noise_is_transport(i) }, want == SV2_SRI_OK);
+            assert_eq!(unsafe { sv2_sri_noise_is_authenticated(i) }, want == SV2_SRI_OK);
+            assert_eq!(
+                unsafe {
+                    sv2_sri_certificate_verify(certificate.as_ptr(), static_pk.as_ptr(), authority_pk.as_ptr(), now)
+                },
+                want,
+                "at {now}"
+            );
+            free(i, r);
+        }
+    }
+
+    #[test]
+    fn a_certificate_that_is_not_the_responders_is_refused() {
+        let (authority_sk, authority_pk) = keypair();
+        let (static_sk, certificate) = issue(&authority_sk, NOW, NOW + 3600);
+
+        // an initiator that pins another authority
+        let (_, other_pk) = keypair();
+        let (code, i, r) = handshake(&static_sk, &certificate, &other_pk, NOW);
+        assert_eq!(code, SV2_SRI_ERR_CERT);
+        assert!(!unsafe { sv2_sri_noise_is_transport(i) });
+        free(i, r);
+
+        // a certificate issued for another server's static key: holding
+        // the certificate without the key it names is worth nothing
+        let (other_static_sk, _) = issue(&authority_sk, NOW, NOW + 3600);
+        let (code, i, r) = handshake(&other_static_sk, &certificate, &authority_pk, NOW);
+        assert_eq!(code, SV2_SRI_ERR_CERT);
+        free(i, r);
+
+        // a version the crate does not know, and bytes that are no certificate
+        let mut unknown = certificate;
+        unknown[0] = 1;
+        let (code, i, r) = handshake(&static_sk, &unknown, &authority_pk, NOW);
+        assert_eq!(code, SV2_SRI_ERR_CERT);
+        free(i, r);
+        let (code, i, r) = handshake(&static_sk, &[0u8; SV2_SRI_CERTIFICATE_SIZE], &authority_pk, NOW);
+        assert_eq!(code, SV2_SRI_ERR_CERT);
+        free(i, r);
+    }
+
+    #[test]
+    fn constructors_refuse_what_is_not_a_key() {
+        let (authority_sk, authority_pk) = keypair();
+        let (static_sk, certificate) = issue(&authority_sk, NOW, NOW + 3600);
+        // zero is no secret key; 2^256 - 1 is neither a secret key nor an x coordinate
+        let (zero, ones) = ([0u8; 32], [0xffu8; 32]);
+        let null = core::ptr::null();
+        unsafe {
+            assert!(sv2_sri_noise_responder_new(zero.as_ptr(), certificate.as_ptr()).is_null());
+            assert!(sv2_sri_noise_responder_new(ones.as_ptr(), certificate.as_ptr()).is_null());
+            assert!(sv2_sri_noise_responder_new(null, certificate.as_ptr()).is_null());
+            assert!(sv2_sri_noise_responder_new(static_sk.as_ptr(), null).is_null());
+            // no unauthenticated initiator: a key is required
+            assert!(sv2_sri_noise_initiator_new(null).is_null());
+            assert!(sv2_sri_noise_initiator_new(ones.as_ptr()).is_null());
+            let i = sv2_sri_noise_initiator_new(authority_pk.as_ptr());
+            assert!(!i.is_null() && !sv2_sri_noise_is_authenticated(i));
+            sv2_sri_noise_free(i);
+        }
+    }
+
+    // Each act is taken once: a second act 1 has no handshake left to
+    // answer, and nothing was sent in the clear after the first.
+    #[test]
+    fn a_responder_answers_one_act_1() {
+        let (authority_sk, authority_pk) = keypair();
+        let (static_sk, certificate) = issue(&authority_sk, NOW, NOW + 3600);
+        let (code, i, r) = handshake(&static_sk, &certificate, &authority_pk, NOW);
+        assert_eq!(code, SV2_SRI_OK);
+        let (act1, mut act2) = ([0x42u8; SV2_SRI_ACT1_SIZE], [0u8; SV2_SRI_ACT2_SIZE]);
+        unsafe {
+            assert_eq!(
+                sv2_sri_noise_responder_step1(r, act1.as_ptr(), act2.as_mut_ptr()),
+                SV2_SRI_ERR_STATE
+            );
+            assert_eq!(sv2_sri_noise_initiator_step2(i, act2.as_ptr(), NOW), SV2_SRI_ERR_STATE);
+            assert!(sv2_sri_noise_is_transport(r) && sv2_sri_noise_is_transport(i));
+        }
+        assert_eq!(act2, [0u8; SV2_SRI_ACT2_SIZE]);
+        free(i, r);
     }
 
     fn frame(payload_len: usize) -> Vec<u8> {

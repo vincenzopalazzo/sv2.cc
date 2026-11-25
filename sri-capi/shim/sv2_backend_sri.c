@@ -61,6 +61,8 @@ _Static_assert(SV2_SRI_ERR_TRAILING == SV2_ERR_TRAILING, "error codes");
 _Static_assert(SV2_SRI_ERR_UNSUPPORTED == SV2_ERR_UNSUPPORTED, "error codes");
 _Static_assert(SV2_SRI_ACT1_SIZE == SV2_NOISE_ACT1_SIZE, "handshake sizes");
 _Static_assert(SV2_SRI_ACT2_SIZE == SV2_NOISE_ACT2_SIZE, "handshake sizes");
+_Static_assert(SV2_SRI_CERTIFICATE_SIZE == SV2_NOISE_CERT_SIZE, "certificate size");
+_Static_assert(SV2_SRI_CERTIFICATE_TIME_LEEWAY == SV2_NOISE_CERT_TIME_LEEWAY, "certificate leeway");
 _Static_assert(SV2_SRI_ENCRYPTED_HEADER_SIZE == SV2_NOISE_ENC_HEADER_SIZE, "frame sizes");
 // So are the message type numbers.
 _Static_assert(SV2_SRI_MSG_SETUP_CONNECTION == SV2_MSG_SETUP_CONNECTION, "message types");
@@ -203,23 +205,43 @@ bool sv2_msg_has_channel_bit(uint8_t msg_type) {
 // Noise
 /////////////////////////////////
 
+// One certificate for the static key in `keys`, valid from now for the
+// configured time, signed with the authority key.  Every responder made
+// from `keys` presents it until the next one is signed.
+static int sign_certificate(T_SV2_NOISE_RESPONDER_KEYS *keys, uint32_t now) {
+	keys->cert_valid_from = now;
+	keys->cert_not_valid_after = (now > UINT32_MAX - keys->cert_validity_seconds) ? UINT32_MAX : now + keys->cert_validity_seconds;
+	return sv2_sri_certificate_sign(keys->authority_sk, keys->static_xonly, keys->cert_valid_from, keys->cert_not_valid_after, keys->cert);
+}
+
 int sv2_noise_responder_keys_init(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char *authority_sk, uint32_t cert_validity_seconds, uint32_t now) {
+	int r;
 	(void)secp;
-	(void)now;
 	memset(keys, 0, sizeof(*keys));
 	if (!cert_validity_seconds) return SV2_ERR_INVALID;
 	keys->cert_validity_seconds = cert_validity_seconds;
-	if (!authority_sk) return sv2_sri_authority_keypair_generate(keys->authority_sk, keys->authority_pk);
-	memcpy(keys->authority_sk, authority_sk, 32);
-	return sv2_sri_authority_pubkey(keys->authority_sk, keys->authority_pk);
+	if (authority_sk) {
+		memcpy(keys->authority_sk, authority_sk, 32);
+		r = sv2_sri_authority_pubkey(keys->authority_sk, keys->authority_pk);
+	} else {
+		r = sv2_sri_authority_keypair_generate(keys->authority_sk, keys->authority_pk);
+	}
+	if (r != SV2_OK) return r;
+	// a static key is a key pair like the authority's, made the same way
+	r = sv2_sri_authority_keypair_generate(keys->static_sk, keys->static_xonly);
+	if (r != SV2_OK) return r;
+	return sign_certificate(keys, now);
 }
 
+// As in src/sv2_noise.c: a new certificate for the same static key once
+// the current one is past half of its validity.
 int sv2_noise_responder_keys_refresh(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, uint32_t now, bool *renewed) {
-	(void)keys;
+	uint32_t half = keys->cert_validity_seconds / 2;
 	(void)secp;
-	(void)now;
 	*renewed = false;
-	return SV2_OK;
+	if (now < keys->cert_valid_from + half && now >= keys->cert_valid_from) return SV2_OK;
+	*renewed = true;
+	return sign_certificate(keys, now);
 }
 
 int sv2_noise_authority_pk_to_base58(const unsigned char pk[32], char *out, size_t out_sz) {
@@ -239,11 +261,16 @@ void sv2_noise_clear(T_SV2_NOISE *n) {
 int sv2_noise_init_responder(T_SV2_NOISE *n, secp256k1_context *secp, const T_SV2_NOISE_RESPONDER_KEYS *keys) {
 	(void)secp;
 	memset(n, 0, sizeof(*n));
-	n->sri = sv2_sri_noise_responder_new(keys->authority_pk, keys->authority_sk, keys->cert_validity_seconds);
+	n->sri = sv2_sri_noise_responder_new(keys->static_sk, keys->cert);
+	// the period of the certificate this responder presents
+	n->cert.valid_from = keys->cert_valid_from;
+	n->cert.not_valid_after = keys->cert_not_valid_after;
 	n->state = n->sri ? SV2_NOISE_STATE_INIT : SV2_NOISE_STATE_DEAD;
 	return n->sri ? SV2_OK : SV2_ERR_INVALID;
 }
 
+// noise_sv2 pins an authority key in every initiator: without one there is
+// no session, where src/sv2_noise.c would run an unauthenticated handshake.
 int sv2_noise_init_initiator(T_SV2_NOISE *n, secp256k1_context *secp, const unsigned char *authority_pk) {
 	(void)secp;
 	memset(n, 0, sizeof(*n));
@@ -268,7 +295,11 @@ int sv2_noise_initiator_act1(T_SV2_NOISE *n, unsigned char out[SV2_NOISE_ACT1_SI
 int sv2_noise_responder_act2(T_SV2_NOISE *n, const unsigned char in[SV2_NOISE_ACT1_SIZE], unsigned char out[SV2_NOISE_ACT2_SIZE], uint32_t now) {
 	int r;
 	if (n->is_initiator || n->state != SV2_NOISE_STATE_INIT) return SV2_ERR_STATE;
-	r = sv2_sri_noise_responder_step1(n->sri, in, now, out);
+	// As in src/sv2_noise.c: the certificate was signed when the keys were
+	// made or refreshed, and one that has already run out is not presented,
+	// since every miner would refuse it.
+	if (now > n->cert.not_valid_after) return SV2_ERR_CERT;
+	r = sv2_sri_noise_responder_step1(n->sri, in, out);
 	if (r != SV2_OK) {
 		sv2_noise_clear(n);
 		return r;

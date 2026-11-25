@@ -20,7 +20,7 @@ No panic crosses the C boundary: every exported function catches one and
 returns `SV2_SRI_ERR_INTERNAL` (NULL from a constructor), so a server drops
 the connection that hit it and keeps the others.  `tests/capi_test.c` is a
 C program that links only the library, and `fuzz/` has cargo-fuzz targets
-on the decoder, the Noise transport and the channels:
+on the decoder, the Noise transport, the certificates and the channels:
 
     cd sri-capi && cargo +nightly fuzz run message_decode -- -max_total_time=60
 

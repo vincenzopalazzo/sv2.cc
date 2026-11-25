@@ -31,6 +31,9 @@
 //     what is not one (unknown types, extensions, a wrong channel_msg bit),
 //     and the one place they differ (TLV fields) is pinned down;
 //   - authority keys print the same base58 text;
+//   - a certificate issued by either is accepted by the initiator of both,
+//     whichever of the two presents it, for the same static key and over
+//     the same times, and refused by both otherwise;
 //   - handshakes complete across implementations in both directions, and
 //     a responder signed by the wrong authority is refused by both;
 //   - frames go through both transports, including a payload larger than
@@ -672,16 +675,133 @@ static void transfer(T_SV2_NOISE *c_side, Sv2SriNoise *s_side, bool c_sends, uin
 	CHECK(out_len == frame_len && memcmp(out, frame, frame_len) == 0);
 }
 
+// One handshake.  The responder holds a static key and a certificate:
+// sv2.cc's takes them from `keys`, libsv2_sri's is made from the same two
+// values.  The initiator pins `pinned` and reads `now` on its clock.
+// Returns what the initiator made of act 2, in the codes both share.
+static int cross_handshake(secp256k1_context *secp, const T_SV2_NOISE_RESPONDER_KEYS *keys, bool c_responds, bool c_initiates, const unsigned char *pinned, uint32_t now) {
+	unsigned char act1[SV2_NOISE_ACT1_SIZE], act2[SV2_NOISE_ACT2_SIZE];
+	T_SV2_NOISE c_ini, c_res;
+	Sv2SriNoise *s_ini = NULL, *s_res = NULL;
+	int r;
+
+	memset(&c_ini, 0, sizeof(c_ini));
+	memset(&c_res, 0, sizeof(c_res));
+	if (c_initiates) {
+		CHECK(sv2_noise_init_initiator(&c_ini, secp, pinned) == SV2_OK);
+		CHECK(sv2_noise_initiator_act1(&c_ini, act1) == SV2_OK);
+	} else {
+		s_ini = sv2_sri_noise_initiator_new(pinned);
+		CHECK(s_ini != NULL);
+		CHECK(sv2_sri_noise_initiator_step0(s_ini, act1) == SV2_SRI_OK);
+	}
+	if (c_responds) {
+		// sv2.cc's responder refuses to present a certificate past its
+		// end, so its own clock stays where the certificate is valid
+		CHECK(sv2_noise_init_responder(&c_res, secp, keys) == SV2_OK);
+		CHECK(sv2_noise_responder_act2(&c_res, act1, act2, keys->cert_valid_from) == SV2_OK);
+	} else {
+		s_res = sv2_sri_noise_responder_new(keys->static_sk, keys->cert);
+		CHECK(s_res != NULL);
+		CHECK(sv2_sri_noise_responder_step1(s_res, act1, act2) == SV2_SRI_OK);
+	}
+	if (c_initiates) {
+		r = sv2_noise_initiator_act2(&c_ini, act2, now);
+		CHECK(c_ini.cert.authenticated == (r == SV2_OK));
+		if (r == SV2_OK) {
+			CHECK(c_ini.cert.valid_from == keys->cert_valid_from && c_ini.cert.not_valid_after == keys->cert_not_valid_after);
+			CHECK(memcmp(c_ini.cert.responder_static_xonly, keys->static_xonly, 32) == 0);
+		}
+	} else {
+		r = sv2_sri_noise_initiator_step2(s_ini, act2, now);
+		CHECK(sv2_sri_noise_is_authenticated(s_ini) == (r == SV2_SRI_OK));
+	}
+	sv2_noise_clear(&c_ini);
+	sv2_noise_clear(&c_res);
+	sv2_sri_noise_free(s_ini);
+	sv2_sri_noise_free(s_res);
+	return r;
+}
+
+// The certificate in `keys`, for the static key in `keys`, through every
+// pairing of the two implementations and at the edges of its validity.
+static void check_certificate(secp256k1_context *secp, const char *what, const T_SV2_NOISE_RESPONDER_KEYS *keys, const unsigned char *wrong_pk) {
+	uint32_t from = keys->cert_valid_from, until = keys->cert_not_valid_after;
+	int before = failures, pairing;
+
+	// what libsv2_sri says of it on its own, as a server would ask at startup
+	CHECK(sv2_sri_certificate_verify(keys->cert, keys->static_xonly, keys->authority_pk, from) == SV2_SRI_OK);
+	CHECK(sv2_sri_certificate_verify(keys->cert, keys->static_xonly, keys->authority_pk, from - SV2_NOISE_CERT_TIME_LEEWAY) == SV2_SRI_OK);
+	CHECK(sv2_sri_certificate_verify(keys->cert, keys->static_xonly, keys->authority_pk, from - SV2_NOISE_CERT_TIME_LEEWAY - 1) == SV2_SRI_ERR_CERT);
+	CHECK(sv2_sri_certificate_verify(keys->cert, keys->static_xonly, keys->authority_pk, until + SV2_NOISE_CERT_TIME_LEEWAY) == SV2_SRI_OK);
+	CHECK(sv2_sri_certificate_verify(keys->cert, keys->static_xonly, keys->authority_pk, until + SV2_NOISE_CERT_TIME_LEEWAY + 1) == SV2_SRI_ERR_CERT);
+	CHECK(sv2_sri_certificate_verify(keys->cert, keys->static_xonly, wrong_pk, from) == SV2_SRI_ERR_CERT);
+	CHECK(sv2_sri_certificate_verify(keys->cert, keys->authority_pk, keys->authority_pk, from) == SV2_SRI_ERR_CERT);
+
+	for (pairing = 0; pairing < 4; pairing++) {
+		bool c_responds = pairing & 1, c_initiates = pairing & 2;
+		// inside the period, and the ten seconds either side of it
+		CHECK(cross_handshake(secp, keys, c_responds, c_initiates, keys->authority_pk, from) == SV2_OK);
+		CHECK(cross_handshake(secp, keys, c_responds, c_initiates, keys->authority_pk, until) == SV2_OK);
+		CHECK(cross_handshake(secp, keys, c_responds, c_initiates, keys->authority_pk, from - SV2_NOISE_CERT_TIME_LEEWAY) == SV2_OK);
+		CHECK(cross_handshake(secp, keys, c_responds, c_initiates, keys->authority_pk, until + SV2_NOISE_CERT_TIME_LEEWAY) == SV2_OK);
+		// not valid yet, and expired
+		CHECK(cross_handshake(secp, keys, c_responds, c_initiates, keys->authority_pk, from - SV2_NOISE_CERT_TIME_LEEWAY - 1) == SV2_ERR_CERT);
+		CHECK(cross_handshake(secp, keys, c_responds, c_initiates, keys->authority_pk, until + SV2_NOISE_CERT_TIME_LEEWAY + 1) == SV2_ERR_CERT);
+		// a miner that pins another authority
+		CHECK(cross_handshake(secp, keys, c_responds, c_initiates, wrong_pk, from) == SV2_ERR_CERT);
+	}
+	if (failures != before) fprintf(stderr, "certificate %s: %d failure(s)\n", what, failures - before);
+}
+
+// Certificates are issued in one place and presented in another, so the
+// two implementations have to agree on every byte of one: what sv2.cc signs
+// libsv2_sri must take, what libsv2_sri signs sv2.cc must take, and a
+// server on either must be able to present both.
+static void check_certificates(secp256k1_context *secp, const T_SV2_NOISE_RESPONDER_KEYS *keys, const unsigned char *wrong_pk) {
+	T_SV2_NOISE_RESPONDER_KEYS issued = *keys, other;
+	uint32_t now = (uint32_t)time(NULL);
+	int pairing;
+
+	// sv2.cc's own: the static key and certificate of keys_init()
+	check_certificate(secp, "signed by sv2.cc", keys, wrong_pk);
+
+	// libsv2_sri's, for the same static key and with a period that began
+	// five minutes ago, as an issuer on another machine would sign it
+	issued.cert_valid_from = now - 300;
+	issued.cert_not_valid_after = now + 1800;
+	memset(issued.cert, 0, sizeof(issued.cert));
+	CHECK(sv2_sri_certificate_sign(keys->authority_sk, keys->static_xonly, issued.cert_valid_from, issued.cert_not_valid_after, issued.cert) == SV2_SRI_OK);
+	// the ten bytes ahead of the signature are the ones sv2.cc writes
+	CHECK(sv2_get_u16(issued.cert) == SV2_NOISE_CERTIFICATE_VERSION);
+	CHECK(sv2_get_u32(issued.cert + 2) == issued.cert_valid_from && sv2_get_u32(issued.cert + 6) == issued.cert_not_valid_after);
+	check_certificate(secp, "signed by libsv2_sri", &issued, wrong_pk);
+
+	// a certificate issued for another server's static key is of no use
+	// to this one, whoever signed it and whoever looks at it
+	CHECK(sv2_noise_responder_keys_init(&other, secp, keys->authority_sk, 3600, now) == SV2_OK);
+	CHECK(memcmp(other.authority_pk, keys->authority_pk, 32) == 0 && memcmp(other.static_xonly, keys->static_xonly, 32) != 0);
+	issued = *keys;
+	memcpy(issued.cert, other.cert, sizeof(issued.cert));
+	for (pairing = 0; pairing < 4; pairing++) CHECK(cross_handshake(secp, &issued, pairing & 1, pairing & 2, keys->authority_pk, now) == SV2_ERR_CERT);
+	CHECK(sv2_sri_certificate_sign(keys->authority_sk, other.static_xonly, now - 300, now + 1800, issued.cert) == SV2_SRI_OK);
+	for (pairing = 0; pairing < 4; pairing++) CHECK(cross_handshake(secp, &issued, pairing & 1, pairing & 2, keys->authority_pk, now) == SV2_ERR_CERT);
+	CHECK(sv2_sri_certificate_verify(issued.cert, keys->static_xonly, keys->authority_pk, now) == SV2_SRI_ERR_CERT);
+	CHECK(sv2_sri_certificate_verify(issued.cert, other.static_xonly, keys->authority_pk, now) == SV2_SRI_OK);
+
+	// neither library signs without the authority's secret key
+	CHECK(sv2_sri_certificate_sign(NULL, keys->static_xonly, now, now + 60, issued.cert) == SV2_SRI_ERR_INVALID);
+}
+
 static void check_noise(secp256k1_context *secp, T_SV2_NOISE_RESPONDER_KEYS *keys) {
 	static const uint32_t sizes[] = {0, 40, 65519 - 6, 65519, 65520, 131038, 131039, 140000 - 200};
 	unsigned char act1[SV2_NOISE_ACT1_SIZE], act2[SV2_NOISE_ACT2_SIZE], wrong_pk[32];
+	unsigned char static_sk[32], static_pk[32], cert[SV2_SRI_CERTIFICATE_SIZE];
 	uint32_t now = (uint32_t)time(NULL);
 	T_SV2_NOISE c;
 	Sv2SriNoise *s;
 	size_t i;
 
-	memcpy(wrong_pk, keys->authority_pk, 32);
-	wrong_pk[31] ^= 1;
 	// a valid x-only key that is not the authority's
 	{
 		T_SV2_NOISE_RESPONDER_KEYS other;
@@ -689,16 +809,22 @@ static void check_noise(secp256k1_context *secp, T_SV2_NOISE_RESPONDER_KEYS *key
 		memcpy(wrong_pk, other.authority_pk, 32);
 	}
 
-	// sv2.cc initiator, SRI responder
+	check_certificates(secp, keys, wrong_pk);
+
+	// sv2.cc initiator, SRI responder on a static key and a certificate
+	// libsv2_sri made on its own, as an SRI-backed server is given them
+	CHECK(sv2_sri_authority_keypair_generate(static_sk, static_pk) == SV2_SRI_OK);
+	CHECK(sv2_sri_certificate_sign(keys->authority_sk, static_pk, now - 60, now + 3600, cert) == SV2_SRI_OK);
 	memset(&c, 0, sizeof(c));
 	CHECK(sv2_noise_init_initiator(&c, secp, keys->authority_pk) == SV2_OK);
-	s = sv2_sri_noise_responder_new(keys->authority_pk, keys->authority_sk, 3600);
+	s = sv2_sri_noise_responder_new(static_sk, cert);
 	CHECK(s != NULL);
 	CHECK(sv2_noise_initiator_act1(&c, act1) == SV2_OK);
-	CHECK(sv2_sri_noise_responder_step1(s, act1, now, act2) == SV2_SRI_OK);
+	CHECK(sv2_sri_noise_responder_step1(s, act1, act2) == SV2_SRI_OK);
 	CHECK(sv2_noise_initiator_act2(&c, act2, now) == SV2_OK);
 	CHECK(c.cert.authenticated);
-	CHECK(c.cert.valid_from == now && c.cert.not_valid_after == now + 3600);
+	CHECK(c.cert.valid_from == now - 60 && c.cert.not_valid_after == now + 3600);
+	CHECK(memcmp(c.cert.responder_static_xonly, static_pk, 32) == 0);
 	for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
 		transfer(&c, s, true, sizes[i], false);
 		transfer(&c, s, false, sizes[i], false);
@@ -727,9 +853,9 @@ static void check_noise(secp256k1_context *secp, T_SV2_NOISE_RESPONDER_KEYS *key
 	// the wrong authority key is refused both ways
 	memset(&c, 0, sizeof(c));
 	CHECK(sv2_noise_init_initiator(&c, secp, wrong_pk) == SV2_OK);
-	s = sv2_sri_noise_responder_new(keys->authority_pk, keys->authority_sk, 3600);
+	s = sv2_sri_noise_responder_new(static_sk, cert);
 	CHECK(sv2_noise_initiator_act1(&c, act1) == SV2_OK);
-	CHECK(sv2_sri_noise_responder_step1(s, act1, now, act2) == SV2_SRI_OK);
+	CHECK(sv2_sri_noise_responder_step1(s, act1, act2) == SV2_SRI_OK);
 	CHECK(sv2_noise_initiator_act2(&c, act2, now) == SV2_ERR_CERT);
 	sv2_noise_clear(&c);
 	sv2_sri_noise_free(s);
@@ -754,8 +880,11 @@ static void check_noise(secp256k1_context *secp, T_SV2_NOISE_RESPONDER_KEYS *key
 	sv2_noise_clear(&c);
 	sv2_sri_noise_free(s);
 
-	// a responder key pair that does not match is refused
-	CHECK(sv2_sri_noise_responder_new(wrong_pk, keys->authority_sk, 3600) == NULL);
+	// libsv2_sri has no initiator without an authority key to pin, and no
+	// responder without both a secret key and a certificate
+	CHECK(sv2_sri_noise_initiator_new(NULL) == NULL);
+	CHECK(sv2_sri_noise_responder_new(NULL, cert) == NULL);
+	CHECK(sv2_sri_noise_responder_new(static_sk, NULL) == NULL);
 }
 
 int main(void) {
