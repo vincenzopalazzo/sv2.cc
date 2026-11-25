@@ -352,7 +352,7 @@ static void check_channel_messages(void) {
 		memcpy(c.maximum_target, target, 32);
 		s.channel_id = 5;
 		s.nominal_hash_rate = 1e12f;
-		memcpy(s.maximum_target, target, 32);
+		memcpy(s.max_target, target, 32);
 		same_frames("UpdateChannel", sv2_msg_update_channel_encode(c_frame, BUF, &c),
 		            sv2_sri_update_channel_encode(&s, s_frame, BUF), rt_update_channel);
 	}
@@ -392,7 +392,7 @@ static void check_channel_messages(void) {
 		c.channel_id = 5;
 		memcpy(c.maximum_target, target, 32);
 		s.channel_id = 5;
-		memcpy(s.maximum_target, target, 32);
+		memcpy(s.target, target, 32);
 		same_frames("SetTarget", sv2_msg_set_target_encode(c_frame, BUF, &c),
 		            sv2_sri_set_target_encode(&s, s_frame, BUF), rt_set_target);
 	}
@@ -431,8 +431,8 @@ static void check_job_and_share_messages(void) {
 		memcpy(c.merkle_root, root, 32);
 		s.channel_id = c.channel_id;
 		s.job_id = c.job_id;
-		s.has_min_ntime = c.has_min_ntime;
-		s.min_ntime = c.min_ntime;
+		s.has_ntime_start = c.has_min_ntime;
+		s.ntime_start = c.min_ntime;
 		s.version = c.version;
 		memcpy(s.merkle_root, root, 32);
 		same_frames(i ? "NewMiningJob (active)" : "NewMiningJob (future)", sv2_msg_new_mining_job_encode(c_frame, BUF, &c),
@@ -460,8 +460,8 @@ static void check_job_and_share_messages(void) {
 			c.coinbase_tx_suffix = sv2_bytes(suffix, suffix_len[i]);
 			s.channel_id = c.channel_id;
 			s.job_id = c.job_id;
-			s.has_min_ntime = c.has_min_ntime;
-			s.min_ntime = c.min_ntime;
+			s.has_ntime_start = c.has_min_ntime;
+			s.ntime_start = c.min_ntime;
 			s.version = c.version;
 			s.version_rolling_allowed = c.version_rolling_allowed;
 			s.merkle_path_count = c.merkle_path_count;
@@ -484,7 +484,7 @@ static void check_job_and_share_messages(void) {
 		s.channel_id = 5;
 		s.job_id = 8;
 		memcpy(s.prev_hash, prev, 32);
-		s.min_ntime = c.min_ntime;
+		s.ntime_start = c.min_ntime;
 		s.nbits = c.nbits;
 		same_frames("SetNewPrevHash", sv2_msg_set_new_prev_hash_encode(c_frame, BUF, &c),
 		            sv2_sri_set_new_prev_hash_encode(&s, s_frame, BUF), rt_set_new_prev_hash);

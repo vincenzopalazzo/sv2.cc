@@ -322,9 +322,11 @@ int sv2_noise_read_frame(T_SV2_NOISE *n, const unsigned char *in, uint32_t in_le
 
 // The records of sv2_sri.h are sv2.cc's message structs declared field for
 // field in the same order, with Sv2SriBytes for T_SV2_BYTES, so a record is
-// copied whole rather than field by field.  The sizes are checked here;
-// tests/sri_backend_check.c round-trips every message through both layers,
-// which is where a field out of place would show.
+// copied whole rather than field by field.  Three fields go by the names
+// mining_sv2 gives them (max_target, target, ntime_start for sv2.cc's
+// maximum_target and min_ntime), which a copy does not see.  The sizes are
+// checked here; tests/sri_backend_check.c round-trips every message through
+// both layers, which is where a field out of place would show.
 
 #define SAME_LAYOUT(C, S) _Static_assert(sizeof(C) == sizeof(S) && _Alignof(C) == _Alignof(S), #C " and " #S " are laid out differently")
 SAME_LAYOUT(T_SV2_BYTES, Sv2SriBytes);

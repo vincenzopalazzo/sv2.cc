@@ -23,11 +23,11 @@ use framing_sv2::header::Header;
 use noise_sv2::{Initiator, Responder};
 use secp256k1::XOnlyPublicKey;
 
-use crate::ffi::{input, obj_mut, output, ret};
+use crate::ffi::{guard, input, obj_mut, output, ret};
 use crate::{
     SV2_SRI_ACT1_SIZE, SV2_SRI_ACT2_SIZE, SV2_SRI_AEAD_MAC_SIZE, SV2_SRI_ENCRYPTED_HEADER_SIZE, SV2_SRI_ERR_CERT,
-    SV2_SRI_ERR_CRYPTO, SV2_SRI_ERR_INVALID, SV2_SRI_ERR_OVERFLOW, SV2_SRI_ERR_STATE, SV2_SRI_FRAME_HEADER_SIZE,
-    SV2_SRI_NEED_MORE, SV2_SRI_OK,
+    SV2_SRI_ERR_CRYPTO, SV2_SRI_ERR_INTERNAL, SV2_SRI_ERR_INVALID, SV2_SRI_ERR_OVERFLOW, SV2_SRI_ERR_STATE,
+    SV2_SRI_FRAME_HEADER_SIZE, SV2_SRI_NEED_MORE, SV2_SRI_OK,
 };
 
 enum Role {
@@ -98,21 +98,23 @@ pub unsafe extern "C" fn sv2_sri_noise_responder_new(
     authority_sk: *const u8,
     cert_validity_secs: u32,
 ) -> *mut Sv2SriNoise {
-    // SAFETY: forwarded to the caller
-    let (pk, sk) = match unsafe { (input(authority_pk, 32), input(authority_sk, 32)) } {
-        (Ok(pk), Ok(sk)) => (pk, sk),
-        _ => return core::ptr::null_mut(),
-    };
-    let (Ok(pk), Ok(sk)) = (<&[u8; 32]>::try_from(pk), <&[u8; 32]>::try_from(sk)) else {
-        return core::ptr::null_mut();
-    };
-    if cert_validity_secs == 0 {
-        return core::ptr::null_mut();
-    }
-    match Responder::from_authority_kp(pk, sk, Duration::from_secs(cert_validity_secs as u64)) {
-        Ok(r) => Box::into_raw(Sv2SriNoise::new(Role::Responder(Handshake::responder(r)))),
-        Err(_) => core::ptr::null_mut(),
-    }
+    guard(core::ptr::null_mut(), || {
+        // SAFETY: forwarded to the caller
+        let (pk, sk) = match unsafe { (input(authority_pk, 32), input(authority_sk, 32)) } {
+            (Ok(pk), Ok(sk)) => (pk, sk),
+            _ => return core::ptr::null_mut(),
+        };
+        let (Ok(pk), Ok(sk)) = (<&[u8; 32]>::try_from(pk), <&[u8; 32]>::try_from(sk)) else {
+            return core::ptr::null_mut();
+        };
+        if cert_validity_secs == 0 {
+            return core::ptr::null_mut();
+        }
+        match Responder::from_authority_kp(pk, sk, Duration::from_secs(cert_validity_secs as u64)) {
+            Ok(r) => Box::into_raw(Sv2SriNoise::new(Role::Responder(Handshake::responder(r)))),
+            Err(_) => core::ptr::null_mut(),
+        }
+    })
 }
 
 /// Create an initiator.  With `authority_pk` (32 bytes, x-only) the
@@ -123,24 +125,26 @@ pub unsafe extern "C" fn sv2_sri_noise_responder_new(
 /// `authority_pk` must be NULL or point at 32 readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn sv2_sri_noise_initiator_new(authority_pk: *const u8) -> *mut Sv2SriNoise {
-    let (initiator, pinned) = if authority_pk.is_null() {
-        match Initiator::without_pk() {
-            Ok(i) => (i, false),
-            Err(_) => return core::ptr::null_mut(),
-        }
-    } else {
-        // SAFETY: forwarded to the caller
-        let Ok(pk) = (unsafe { input(authority_pk, 32) }) else {
-            return core::ptr::null_mut();
+    guard(core::ptr::null_mut(), || {
+        let (initiator, pinned) = if authority_pk.is_null() {
+            match Initiator::without_pk() {
+                Ok(i) => (i, false),
+                Err(_) => return core::ptr::null_mut(),
+            }
+        } else {
+            // SAFETY: forwarded to the caller
+            let Ok(pk) = (unsafe { input(authority_pk, 32) }) else {
+                return core::ptr::null_mut();
+            };
+            match XOnlyPublicKey::from_slice(pk) {
+                Ok(pk) => (Initiator::new(Some(pk)), true),
+                Err(_) => return core::ptr::null_mut(),
+            }
         };
-        match XOnlyPublicKey::from_slice(pk) {
-            Ok(pk) => (Initiator::new(Some(pk)), true),
-            Err(_) => return core::ptr::null_mut(),
-        }
-    };
-    let mut n = Sv2SriNoise::new(Role::Initiator(Handshake::initiator(initiator)));
-    n.initiator_pinned = pinned;
-    Box::into_raw(n)
+        let mut n = Sv2SriNoise::new(Role::Initiator(Handshake::initiator(initiator)));
+        n.initiator_pinned = pinned;
+        Box::into_raw(n)
+    })
 }
 
 /// Release a session and the keys it holds.  NULL is ignored.
@@ -150,10 +154,12 @@ pub unsafe extern "C" fn sv2_sri_noise_initiator_new(authority_pk: *const u8) ->
 /// freed before.
 #[no_mangle]
 pub unsafe extern "C" fn sv2_sri_noise_free(n: *mut Sv2SriNoise) {
-    if !n.is_null() {
-        // SAFETY: the pointer came from Box::into_raw
-        drop(unsafe { Box::from_raw(n) });
-    }
+    guard((), || {
+        if !n.is_null() {
+            // SAFETY: the pointer came from Box::into_raw
+            drop(unsafe { Box::from_raw(n) });
+        }
+    })
 }
 
 /// Initiator: write act 1 (64 bytes) to send.
@@ -162,24 +168,26 @@ pub unsafe extern "C" fn sv2_sri_noise_free(n: *mut Sv2SriNoise) {
 /// `n` must be a live session and `out` must point at 64 writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn sv2_sri_noise_initiator_step0(n: *mut Sv2SriNoise, out: *mut u8) -> i32 {
-    ret((|| {
-        // SAFETY: forwarded to the caller
-        let (n, out) = unsafe { (obj_mut(n)?, output(out, SV2_SRI_ACT1_SIZE)?) };
-        match core::mem::replace(&mut n.role, Role::Dead) {
-            Role::Initiator(h) => match h.step_0() {
-                Ok((act1, next)) => {
-                    out.copy_from_slice(act1.payload());
-                    n.role = Role::InitiatorSent(next);
-                    Ok(SV2_SRI_OK)
+    guard(SV2_SRI_ERR_INTERNAL, || {
+        ret((|| {
+            // SAFETY: forwarded to the caller
+            let (n, out) = unsafe { (obj_mut(n)?, output(out, SV2_SRI_ACT1_SIZE)?) };
+            match core::mem::replace(&mut n.role, Role::Dead) {
+                Role::Initiator(h) => match h.step_0() {
+                    Ok((act1, next)) => {
+                        out.copy_from_slice(act1.payload());
+                        n.role = Role::InitiatorSent(next);
+                        Ok(SV2_SRI_OK)
+                    }
+                    Err(_) => Err(SV2_SRI_ERR_CRYPTO),
+                },
+                other => {
+                    n.role = other;
+                    Err(SV2_SRI_ERR_STATE)
                 }
-                Err(_) => Err(SV2_SRI_ERR_CRYPTO),
-            },
-            other => {
-                n.role = other;
-                Err(SV2_SRI_ERR_STATE)
             }
-        }
-    })())
+        })())
+    })
 }
 
 /// Responder: consume act 1 (64 bytes) and write act 2 (234 bytes) to
@@ -196,36 +204,38 @@ pub unsafe extern "C" fn sv2_sri_noise_responder_step1(
     now: u32,
     act2_out: *mut u8,
 ) -> i32 {
-    ret((|| {
-        // SAFETY: forwarded to the caller
-        let (n, act1, out) = unsafe {
-            (
-                obj_mut(n)?,
-                input(act1, SV2_SRI_ACT1_SIZE)?,
-                output(act2_out, SV2_SRI_ACT2_SIZE)?,
-            )
-        };
-        let mut theirs = [0u8; SV2_SRI_ACT1_SIZE];
-        theirs.copy_from_slice(act1);
-        match core::mem::replace(&mut n.role, Role::Dead) {
-            Role::Responder(h) => match h.step_1_with_now_rng(theirs, now, &mut rand::thread_rng()) {
-                Ok((act2, transport)) => {
-                    out.copy_from_slice(act2.payload());
-                    let (encrypt, decrypt) = transport.split();
-                    n.role = Role::Transport {
-                        encrypt,
-                        decrypt: Some(decrypt),
-                    };
-                    Ok(SV2_SRI_OK)
+    guard(SV2_SRI_ERR_INTERNAL, || {
+        ret((|| {
+            // SAFETY: forwarded to the caller
+            let (n, act1, out) = unsafe {
+                (
+                    obj_mut(n)?,
+                    input(act1, SV2_SRI_ACT1_SIZE)?,
+                    output(act2_out, SV2_SRI_ACT2_SIZE)?,
+                )
+            };
+            let mut theirs = [0u8; SV2_SRI_ACT1_SIZE];
+            theirs.copy_from_slice(act1);
+            match core::mem::replace(&mut n.role, Role::Dead) {
+                Role::Responder(h) => match h.step_1_with_now_rng(theirs, now, &mut rand::thread_rng()) {
+                    Ok((act2, transport)) => {
+                        out.copy_from_slice(act2.payload());
+                        let (encrypt, decrypt) = transport.split();
+                        n.role = Role::Transport {
+                            encrypt,
+                            decrypt: Some(decrypt),
+                        };
+                        Ok(SV2_SRI_OK)
+                    }
+                    Err(_) => Err(SV2_SRI_ERR_CRYPTO),
+                },
+                other => {
+                    n.role = other;
+                    Err(SV2_SRI_ERR_STATE)
                 }
-                Err(_) => Err(SV2_SRI_ERR_CRYPTO),
-            },
-            other => {
-                n.role = other;
-                Err(SV2_SRI_ERR_STATE)
             }
-        }
-    })())
+        })())
+    })
 }
 
 /// Initiator: consume act 2 (234 bytes).  `now` (unix seconds) is checked
@@ -236,33 +246,37 @@ pub unsafe extern "C" fn sv2_sri_noise_responder_step1(
 /// `n` must be a live session and `act2` must point at 234 readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn sv2_sri_noise_initiator_step2(n: *mut Sv2SriNoise, act2: *const u8, now: u32) -> i32 {
-    ret((|| {
-        // SAFETY: forwarded to the caller
-        let (n, act2) = unsafe { (obj_mut(n)?, input(act2, SV2_SRI_ACT2_SIZE)?) };
-        let mut msg = [0u8; SV2_SRI_ACT2_SIZE];
-        msg.copy_from_slice(act2);
-        match core::mem::replace(&mut n.role, Role::Dead) {
-            Role::InitiatorSent(h) => match h.step_2_with_now(msg, now) {
-                Ok(transport) => {
-                    let (encrypt, decrypt) = transport.split();
-                    n.role = Role::Transport {
-                        encrypt,
-                        decrypt: Some(decrypt),
-                    };
-                    n.authenticated = n.initiator_pinned;
-                    Ok(SV2_SRI_OK)
+    guard(SV2_SRI_ERR_INTERNAL, || {
+        ret((|| {
+            // SAFETY: forwarded to the caller
+            let (n, act2) = unsafe { (obj_mut(n)?, input(act2, SV2_SRI_ACT2_SIZE)?) };
+            let mut msg = [0u8; SV2_SRI_ACT2_SIZE];
+            msg.copy_from_slice(act2);
+            match core::mem::replace(&mut n.role, Role::Dead) {
+                Role::InitiatorSent(h) => match h.step_2_with_now(msg, now) {
+                    Ok(transport) => {
+                        let (encrypt, decrypt) = transport.split();
+                        n.role = Role::Transport {
+                            encrypt,
+                            decrypt: Some(decrypt),
+                        };
+                        n.authenticated = n.initiator_pinned;
+                        Ok(SV2_SRI_OK)
+                    }
+                    Err(codec_sv2::Error::NoiseSv2Error(noise_sv2::Error::InvalidCertificate(_))) => {
+                        Err(SV2_SRI_ERR_CERT)
+                    }
+                    Err(codec_sv2::Error::NoiseSv2Error(noise_sv2::Error::Aead(_)))
+                    | Err(codec_sv2::Error::AeadError(_)) => Err(SV2_SRI_ERR_CRYPTO),
+                    Err(_) => Err(SV2_SRI_ERR_INVALID),
+                },
+                other => {
+                    n.role = other;
+                    Err(SV2_SRI_ERR_STATE)
                 }
-                Err(codec_sv2::Error::NoiseSv2Error(noise_sv2::Error::InvalidCertificate(_))) => Err(SV2_SRI_ERR_CERT),
-                Err(codec_sv2::Error::NoiseSv2Error(noise_sv2::Error::Aead(_)))
-                | Err(codec_sv2::Error::AeadError(_)) => Err(SV2_SRI_ERR_CRYPTO),
-                Err(_) => Err(SV2_SRI_ERR_INVALID),
-            },
-            other => {
-                n.role = other;
-                Err(SV2_SRI_ERR_STATE)
             }
-        }
-    })())
+        })())
+    })
 }
 
 /// Whether the handshake has completed and frames can be exchanged.
@@ -271,14 +285,16 @@ pub unsafe extern "C" fn sv2_sri_noise_initiator_step2(n: *mut Sv2SriNoise, act2
 /// `n` must be NULL or a live session.
 #[no_mangle]
 pub unsafe extern "C" fn sv2_sri_noise_is_transport(n: *const Sv2SriNoise) -> bool {
-    // SAFETY: forwarded to the caller
-    matches!(
-        unsafe { n.as_ref() },
-        Some(Sv2SriNoise {
-            role: Role::Transport { .. },
-            ..
-        })
-    )
+    guard(false, || {
+        // SAFETY: forwarded to the caller
+        matches!(
+            unsafe { n.as_ref() },
+            Some(Sv2SriNoise {
+                role: Role::Transport { .. },
+                ..
+            })
+        )
+    })
 }
 
 /// Initiator: whether the responder's certificate was verified against a
@@ -288,27 +304,33 @@ pub unsafe extern "C" fn sv2_sri_noise_is_transport(n: *const Sv2SriNoise) -> bo
 /// `n` must be NULL or a live session.
 #[no_mangle]
 pub unsafe extern "C" fn sv2_sri_noise_is_authenticated(n: *const Sv2SriNoise) -> bool {
-    // SAFETY: forwarded to the caller
-    unsafe { n.as_ref() }.is_some_and(|n| n.authenticated)
+    guard(false, || {
+        // SAFETY: forwarded to the caller
+        unsafe { n.as_ref() }.is_some_and(|n| n.authenticated)
+    })
 }
 
 /// Ciphertext bytes that follow an encrypted header announcing
 /// `payload_len` plaintext bytes.
 #[no_mangle]
 pub extern "C" fn sv2_sri_noise_encrypted_payload_size(payload_len: u32) -> u32 {
-    let chunks = (payload_len as usize).div_ceil(SV2_FRAME_PLAINTEXT_CHUNK_SIZE);
-    (payload_len as usize + chunks * SV2_SRI_AEAD_MAC_SIZE) as u32
+    guard(0, || {
+        let chunks = (payload_len as usize).div_ceil(SV2_FRAME_PLAINTEXT_CHUNK_SIZE);
+        (payload_len as usize + chunks * SV2_SRI_AEAD_MAC_SIZE) as u32
+    })
 }
 
 /// Wire size of a plaintext frame of `frame_len` bytes (header included),
 /// or 0 when `frame_len` is shorter than a header.
 #[no_mangle]
 pub extern "C" fn sv2_sri_noise_encrypted_frame_size(frame_len: u32) -> u32 {
-    if (frame_len as usize) < SV2_SRI_FRAME_HEADER_SIZE {
-        return 0;
-    }
-    SV2_SRI_ENCRYPTED_HEADER_SIZE as u32
-        + sv2_sri_noise_encrypted_payload_size(frame_len - SV2_SRI_FRAME_HEADER_SIZE as u32)
+    guard(0, || {
+        if (frame_len as usize) < SV2_SRI_FRAME_HEADER_SIZE {
+            return 0;
+        }
+        SV2_SRI_ENCRYPTED_HEADER_SIZE as u32
+            + sv2_sri_noise_encrypted_payload_size(frame_len - SV2_SRI_FRAME_HEADER_SIZE as u32)
+    })
 }
 
 /// Encrypt one complete plaintext frame (header and payload, as
@@ -329,38 +351,40 @@ pub unsafe extern "C" fn sv2_sri_noise_encrypt_frame(
     out: *mut u8,
     out_cap: u32,
 ) -> i32 {
-    ret((|| {
-        // SAFETY: forwarded to the caller
-        let (n, frame, out) = unsafe {
-            (
-                obj_mut(n)?,
-                input(frame, frame_len as usize)?,
-                output(out, out_cap as usize)?,
-            )
-        };
-        let Role::Transport { encrypt, .. } = &mut n.role else {
-            return Err(SV2_SRI_ERR_STATE);
-        };
-        let header = Header::from_bytes(frame).map_err(|_| SV2_SRI_ERR_INVALID)?;
-        if header.payload_length() != frame.len() - SV2_SRI_FRAME_HEADER_SIZE {
-            return Err(SV2_SRI_ERR_INVALID);
-        }
-        let total = sv2_sri_noise_encrypted_frame_size(frame_len) as usize;
-        if total > out.len() {
-            return Err(SV2_SRI_ERR_OVERFLOW);
-        }
-        match n.encoder.encode_transport(Raw(frame), encrypt) {
-            Ok(wire) => {
-                let wire: &[u8] = wire.as_ref();
-                if wire.len() != total {
-                    return Err(n.kill(SV2_SRI_ERR_CRYPTO));
-                }
-                out[..total].copy_from_slice(wire);
-                Ok(total as i32)
+    guard(SV2_SRI_ERR_INTERNAL, || {
+        ret((|| {
+            // SAFETY: forwarded to the caller
+            let (n, frame, out) = unsafe {
+                (
+                    obj_mut(n)?,
+                    input(frame, frame_len as usize)?,
+                    output(out, out_cap as usize)?,
+                )
+            };
+            let Role::Transport { encrypt, .. } = &mut n.role else {
+                return Err(SV2_SRI_ERR_STATE);
+            };
+            let header = Header::from_bytes(frame).map_err(|_| SV2_SRI_ERR_INVALID)?;
+            if header.payload_length() != frame.len() - SV2_SRI_FRAME_HEADER_SIZE {
+                return Err(SV2_SRI_ERR_INVALID);
             }
-            Err(_) => Err(n.kill(SV2_SRI_ERR_CRYPTO)),
-        }
-    })())
+            let total = sv2_sri_noise_encrypted_frame_size(frame_len) as usize;
+            if total > out.len() {
+                return Err(SV2_SRI_ERR_OVERFLOW);
+            }
+            match n.encoder.encode_transport(Raw(frame), encrypt) {
+                Ok(wire) => {
+                    let wire: &[u8] = wire.as_ref();
+                    if wire.len() != total {
+                        return Err(n.kill(SV2_SRI_ERR_CRYPTO));
+                    }
+                    out[..total].copy_from_slice(wire);
+                    Ok(total as i32)
+                }
+                Err(_) => Err(n.kill(SV2_SRI_ERR_CRYPTO)),
+            }
+        })())
+    })
 }
 
 /// Incremental decryption from a byte stream.  Feed whatever has arrived:
@@ -390,74 +414,78 @@ pub unsafe extern "C" fn sv2_sri_noise_read_frame(
     out_len: *mut u32,
     consumed: *mut u32,
 ) -> i32 {
-    ret((|| {
-        // SAFETY: forwarded to the caller
-        let (n, mut inp, out, out_len, consumed) = unsafe {
-            (
-                obj_mut(n)?,
-                input(input_buf, in_len as usize)?,
-                output(out, out_cap as usize)?,
-                obj_mut(out_len)?,
-                obj_mut(consumed)?,
-            )
-        };
-        *out_len = 0;
-        *consumed = 0;
-        let Role::Transport { decrypt, .. } = &mut n.role else {
-            return Err(SV2_SRI_ERR_STATE);
-        };
-        // What the caller lets one frame grow to, on the wire.
-        let max_payload = out.len().saturating_sub(SV2_SRI_FRAME_HEADER_SIZE);
-        let max_encrypted = sv2_sri_noise_encrypted_payload_size(max_payload as u32) as usize;
-
-        loop {
-            // The decoder asks for what it is missing, one chunk at most.
-            let want = n.decoder.read_len();
-            if want > 0 {
-                if inp.is_empty() {
-                    return Ok(SV2_SRI_NEED_MORE);
-                }
-                let take = want.min(inp.len());
-                n.decoder.read_buf()[..take].copy_from_slice(&inp[..take]);
-                if n.decoder.advance(take).is_err() {
-                    return Err(n.kill(SV2_SRI_ERR_INVALID));
-                }
-                inp = &inp[take..];
-                *consumed += take as u32;
-                n.fed += take;
-            }
-            let Some(state) = decrypt.take() else {
-                return Err(n.kill(SV2_SRI_ERR_STATE));
+    guard(SV2_SRI_ERR_INTERNAL, || {
+        ret((|| {
+            // SAFETY: forwarded to the caller
+            let (n, mut inp, out, out_len, consumed) = unsafe {
+                (
+                    obj_mut(n)?,
+                    input(input_buf, in_len as usize)?,
+                    output(out, out_cap as usize)?,
+                    obj_mut(out_len)?,
+                    obj_mut(consumed)?,
+                )
             };
-            match n.decoder.next_transport_frame(state) {
-                Ok(Decrypted::Frame(frame, state)) => {
-                    *decrypt = Some(state);
-                    n.fed = 0;
-                    let bytes = frame.as_bytes();
-                    if bytes.len() > out.len() {
-                        return Err(n.kill(SV2_SRI_ERR_OVERFLOW));
+            *out_len = 0;
+            *consumed = 0;
+            let Role::Transport { decrypt, .. } = &mut n.role else {
+                return Err(SV2_SRI_ERR_STATE);
+            };
+            // What the caller lets one frame grow to, on the wire.
+            let max_payload = out.len().saturating_sub(SV2_SRI_FRAME_HEADER_SIZE);
+            let max_encrypted = sv2_sri_noise_encrypted_payload_size(max_payload as u32) as usize;
+
+            loop {
+                // The decoder asks for what it is missing, one chunk at most.
+                let want = n.decoder.read_len();
+                if want > 0 {
+                    if inp.is_empty() {
+                        return Ok(SV2_SRI_NEED_MORE);
                     }
-                    out[..bytes.len()].copy_from_slice(bytes);
-                    *out_len = bytes.len() as u32;
-                    return Ok(SV2_SRI_OK);
-                }
-                Ok(Decrypted::Incomplete(state)) => {
-                    *decrypt = Some(state);
-                    // Right after the header, the decoder asks for the whole
-                    // encrypted payload when that fits one chunk; past that
-                    // point the bytes taken so far tell.
-                    let next = n.decoder.read_len();
-                    let past_header = n.fed.saturating_sub(SV2_SRI_ENCRYPTED_HEADER_SIZE);
-                    if (n.fed == SV2_SRI_ENCRYPTED_HEADER_SIZE && next > max_encrypted) || past_header > max_encrypted {
-                        return Err(n.kill(SV2_SRI_ERR_OVERFLOW));
+                    let take = want.min(inp.len());
+                    n.decoder.read_buf()[..take].copy_from_slice(&inp[..take]);
+                    if n.decoder.advance(take).is_err() {
+                        return Err(n.kill(SV2_SRI_ERR_INVALID));
                     }
+                    inp = &inp[take..];
+                    *consumed += take as u32;
+                    n.fed += take;
                 }
-                // the crate consumed the state: the nonce sequence is unusable
-                Err(codec_sv2::Error::AeadError(_)) => return Err(n.kill(SV2_SRI_ERR_CRYPTO)),
-                Err(_) => return Err(n.kill(SV2_SRI_ERR_INVALID)),
+                let Some(state) = decrypt.take() else {
+                    return Err(n.kill(SV2_SRI_ERR_STATE));
+                };
+                match n.decoder.next_transport_frame(state) {
+                    Ok(Decrypted::Frame(frame, state)) => {
+                        *decrypt = Some(state);
+                        n.fed = 0;
+                        let bytes = frame.as_bytes();
+                        if bytes.len() > out.len() {
+                            return Err(n.kill(SV2_SRI_ERR_OVERFLOW));
+                        }
+                        out[..bytes.len()].copy_from_slice(bytes);
+                        *out_len = bytes.len() as u32;
+                        return Ok(SV2_SRI_OK);
+                    }
+                    Ok(Decrypted::Incomplete(state)) => {
+                        *decrypt = Some(state);
+                        // Right after the header, the decoder asks for the whole
+                        // encrypted payload when that fits one chunk; past that
+                        // point the bytes taken so far tell.
+                        let next = n.decoder.read_len();
+                        let past_header = n.fed.saturating_sub(SV2_SRI_ENCRYPTED_HEADER_SIZE);
+                        if (n.fed == SV2_SRI_ENCRYPTED_HEADER_SIZE && next > max_encrypted)
+                            || past_header > max_encrypted
+                        {
+                            return Err(n.kill(SV2_SRI_ERR_OVERFLOW));
+                        }
+                    }
+                    // the crate consumed the state: the nonce sequence is unusable
+                    Err(codec_sv2::Error::AeadError(_)) => return Err(n.kill(SV2_SRI_ERR_CRYPTO)),
+                    Err(_) => return Err(n.kill(SV2_SRI_ERR_INVALID)),
+                }
             }
-        }
-    })())
+        })())
+    })
 }
 
 #[cfg(test)]

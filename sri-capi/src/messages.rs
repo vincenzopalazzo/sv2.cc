@@ -23,9 +23,9 @@ use mining_sv2::{
 };
 use parsers_sv2::{AnyMessage, CommonMessages, IsSv2Message, Mining, ParserError, TlvList};
 
-use crate::ffi::{binary_err, input, obj, obj_mut, output, ret, Sv2SriBytes};
+use crate::ffi::{binary_err, guard, input, obj, obj_mut, output, ret, Sv2SriBytes};
 use crate::{
-    SV2_SRI_ERR_INVALID, SV2_SRI_ERR_OVERFLOW, SV2_SRI_ERR_TRAILING, SV2_SRI_ERR_UNSUPPORTED,
+    SV2_SRI_ERR_INTERNAL, SV2_SRI_ERR_INVALID, SV2_SRI_ERR_OVERFLOW, SV2_SRI_ERR_TRAILING, SV2_SRI_ERR_UNSUPPORTED,
     SV2_SRI_FRAME_HEADER_SIZE, SV2_SRI_OK,
 };
 
@@ -221,7 +221,7 @@ pub struct Sv2SriOpenExtendedMiningChannelSuccess {
 pub struct Sv2SriUpdateChannel {
     pub channel_id: u32,
     pub nominal_hash_rate: f32,
-    pub maximum_target: [u8; 32],
+    pub max_target: [u8; 32],
 }
 
 /// UpdateChannel.Error (0x17)
@@ -253,7 +253,7 @@ pub struct Sv2SriSetExtranoncePrefix {
 #[derive(Clone, Copy)]
 pub struct Sv2SriSetTarget {
     pub channel_id: u32,
-    pub maximum_target: [u8; 32],
+    pub target: [u8; 32],
 }
 
 /// SetGroupChannel (0x25).  `channel_ids` is `channel_ids_count` little
@@ -266,14 +266,14 @@ pub struct Sv2SriSetGroupChannel {
     pub channel_ids: Sv2SriBytes,
 }
 
-/// NewMiningJob (0x15).  `has_min_ntime` false is a future job.
+/// NewMiningJob (0x15).  `has_ntime_start` false is a future job.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Sv2SriNewMiningJob {
     pub channel_id: u32,
     pub job_id: u32,
-    pub has_min_ntime: bool,
-    pub min_ntime: u32,
+    pub has_ntime_start: bool,
+    pub ntime_start: u32,
     pub version: u32,
     pub merkle_root: [u8; 32],
 }
@@ -285,8 +285,8 @@ pub struct Sv2SriNewMiningJob {
 pub struct Sv2SriNewExtendedMiningJob {
     pub channel_id: u32,
     pub job_id: u32,
-    pub has_min_ntime: bool,
-    pub min_ntime: u32,
+    pub has_ntime_start: bool,
+    pub ntime_start: u32,
     pub version: u32,
     pub version_rolling_allowed: bool,
     pub merkle_path_count: u8,
@@ -302,7 +302,7 @@ pub struct Sv2SriSetNewPrevHash {
     pub channel_id: u32,
     pub job_id: u32,
     pub prev_hash: [u8; 32],
-    pub min_ntime: u32,
+    pub ntime_start: u32,
     pub nbits: u32,
 }
 
@@ -436,12 +436,12 @@ fn opt_ntime(has: bool, v: u32) -> Sv2Option<'static, u32> {
 }
 
 /// The crates' message for a record.  The byte fields of `m` are borrowed
-/// for `'a`.
+/// for as long as the message lives.
 ///
 /// # Safety
 /// Every byte field of the live record must describe readable memory that
-/// outlives `'a`.
-unsafe fn to_any<'a>(m: &'a Sv2SriMessage) -> Result<AnyMessage<'a>, i32> {
+/// outlives the returned message.
+unsafe fn to_any(m: &Sv2SriMessage) -> Result<AnyMessage<'_>, i32> {
     use Mining as M;
     // SAFETY: the member read matches the tag, and the byte fields are the
     // caller's
@@ -546,7 +546,7 @@ unsafe fn to_any<'a>(m: &'a Sv2SriMessage) -> Result<AnyMessage<'a>, i32> {
                 AnyMessage::Mining(M::UpdateChannel(UpdateChannel {
                     channel_id: c.channel_id,
                     nominal_hash_rate: c.nominal_hash_rate,
-                    max_target: u256(&c.maximum_target)?,
+                    max_target: u256(&c.max_target)?,
                 }))
             }
             SV2_SRI_MSG_UPDATE_CHANNEL_ERROR => {
@@ -574,7 +574,7 @@ unsafe fn to_any<'a>(m: &'a Sv2SriMessage) -> Result<AnyMessage<'a>, i32> {
                 let c = &m.u.set_target;
                 AnyMessage::Mining(M::SetTarget(SetTarget {
                     channel_id: c.channel_id,
-                    target: u256(&c.maximum_target)?,
+                    target: u256(&c.target)?,
                 }))
             }
             SV2_SRI_MSG_SET_GROUP_CHANNEL => {
@@ -597,7 +597,7 @@ unsafe fn to_any<'a>(m: &'a Sv2SriMessage) -> Result<AnyMessage<'a>, i32> {
                 AnyMessage::Mining(M::NewMiningJob(NewMiningJob {
                     channel_id: c.channel_id,
                     job_id: c.job_id,
-                    ntime_start: opt_ntime(c.has_min_ntime, c.min_ntime),
+                    ntime_start: opt_ntime(c.has_ntime_start, c.ntime_start),
                     version: c.version,
                     merkle_root: u256(&c.merkle_root)?,
                 }))
@@ -615,7 +615,7 @@ unsafe fn to_any<'a>(m: &'a Sv2SriMessage) -> Result<AnyMessage<'a>, i32> {
                 AnyMessage::Mining(M::NewExtendedMiningJob(NewExtendedMiningJob {
                     channel_id: c.channel_id,
                     job_id: c.job_id,
-                    ntime_start: opt_ntime(c.has_min_ntime, c.min_ntime),
+                    ntime_start: opt_ntime(c.has_ntime_start, c.ntime_start),
                     version: c.version,
                     version_rolling_allowed: c.version_rolling_allowed,
                     merkle_path: Seq0255::new(hashes).map_err(|_| SV2_SRI_ERR_INVALID)?,
@@ -629,7 +629,7 @@ unsafe fn to_any<'a>(m: &'a Sv2SriMessage) -> Result<AnyMessage<'a>, i32> {
                     channel_id: c.channel_id,
                     job_id: c.job_id,
                     prev_hash: u256(&c.prev_hash)?,
-                    ntime_start: c.min_ntime,
+                    ntime_start: c.ntime_start,
                     nbits: c.nbits,
                 }))
             }
@@ -767,7 +767,7 @@ fn to_record(msg: &AnyMessage<'_>) -> Result<Sv2SriMessage, i32> {
             update_channel: Sv2SriUpdateChannel {
                 channel_id: m.channel_id,
                 nominal_hash_rate: m.nominal_hash_rate,
-                maximum_target: arr32(&m.max_target),
+                max_target: arr32(&m.max_target),
             },
         },
         AnyMessage::Mining(M::UpdateChannelError(m)) => Sv2SriMessageUnion {
@@ -791,7 +791,7 @@ fn to_record(msg: &AnyMessage<'_>) -> Result<Sv2SriMessage, i32> {
         AnyMessage::Mining(M::SetTarget(m)) => Sv2SriMessageUnion {
             set_target: Sv2SriSetTarget {
                 channel_id: m.channel_id,
-                maximum_target: arr32(&m.target),
+                target: arr32(&m.target),
             },
         },
         AnyMessage::Mining(M::SetGroupChannel(m)) => {
@@ -816,8 +816,8 @@ fn to_record(msg: &AnyMessage<'_>) -> Result<Sv2SriMessage, i32> {
                 new_mining_job: Sv2SriNewMiningJob {
                     channel_id: m.channel_id,
                     job_id: m.job_id,
-                    has_min_ntime: ntime.is_some(),
-                    min_ntime: ntime.unwrap_or(0),
+                    has_ntime_start: ntime.is_some(),
+                    ntime_start: ntime.unwrap_or(0),
                     version: m.version,
                     merkle_root: arr32(&m.merkle_root),
                 },
@@ -848,8 +848,8 @@ fn to_record(msg: &AnyMessage<'_>) -> Result<Sv2SriMessage, i32> {
                 new_extended_mining_job: Sv2SriNewExtendedMiningJob {
                     channel_id: m.channel_id,
                     job_id: m.job_id,
-                    has_min_ntime: ntime.is_some(),
-                    min_ntime: ntime.unwrap_or(0),
+                    has_ntime_start: ntime.is_some(),
+                    ntime_start: ntime.unwrap_or(0),
                     version: m.version,
                     version_rolling_allowed: m.version_rolling_allowed,
                     merkle_path_count: path.len() as u8,
@@ -864,7 +864,7 @@ fn to_record(msg: &AnyMessage<'_>) -> Result<Sv2SriMessage, i32> {
                 channel_id: m.channel_id,
                 job_id: m.job_id,
                 prev_hash: arr32(&m.prev_hash),
-                min_ntime: m.ntime_start,
+                ntime_start: m.ntime_start,
                 nbits: m.nbits,
             },
         },
@@ -945,8 +945,8 @@ unsafe fn parse(header: Header, payload: *mut u8, len: u32) -> Result<(Sv2SriMes
     Ok((record, size))
 }
 
-// Bytes after the message are TLV fields (which the gateway, having
-// negotiated no extension, ignores as parsers_sv2 does) or garbage.
+// Bytes after the message are TLV fields (which a role that negotiated no
+// extension ignores, as parsers_sv2 does) or garbage.
 fn tail_is_tlv(tail: &[u8]) -> bool {
     let mut seen = 0;
     for item in TlvList::from_bytes(tail).iter() {
@@ -986,54 +986,57 @@ pub unsafe extern "C" fn sv2_sri_message_decode(
     len: u32,
     out: *mut Sv2SriMessage,
 ) -> i32 {
-    ret((|| {
-        // SAFETY: forwarded to the caller
-        let out = unsafe { obj_mut(out)? };
-        let e = extension_type.to_le_bytes();
-        let l = len.to_le_bytes();
-        let header = Header::from_bytes(&[e[0], e[1], msg_type, l[0], l[1], l[2]]).map_err(|_| SV2_SRI_ERR_INVALID)?;
-        if len > 0x00FF_FFFF {
-            return Err(SV2_SRI_ERR_INVALID);
-        }
-        // SAFETY: forwarded to the caller
-        let (record, size) = match unsafe { parse(header, payload, len) } {
-            Ok(v) => v,
-            // common_messages_sv2 refuses a `protocol` it does not know
-            // rather than decoding the byte, so the role could not answer
-            // SetupConnection.Error (unsupported-protocol) as §3.6.1
-            // requires (vincenzopalazzo/sv2.cc#13).  Decode the rest with
-            // the byte masked and hand the real value back.
-            Err(code)
-                if code != SV2_SRI_ERR_UNSUPPORTED
+    guard(SV2_SRI_ERR_INTERNAL, || {
+        ret((|| {
+            // SAFETY: forwarded to the caller
+            let out = unsafe { obj_mut(out)? };
+            let e = extension_type.to_le_bytes();
+            let l = len.to_le_bytes();
+            let header =
+                Header::from_bytes(&[e[0], e[1], msg_type, l[0], l[1], l[2]]).map_err(|_| SV2_SRI_ERR_INVALID)?;
+            if len > 0x00FF_FFFF {
+                return Err(SV2_SRI_ERR_INVALID);
+            }
+            // SAFETY: forwarded to the caller
+            let (record, size) = match unsafe { parse(header, payload, len) } {
+                Ok(v) => v,
+                // common_messages_sv2 refuses a `protocol` it does not know
+                // rather than decoding the byte, so the role could not answer
+                // SetupConnection.Error (unsupported-protocol) as §3.6.1
+                // requires.  Decode the rest with the byte masked and hand
+                // the real value back.
+                Err(code)
+                    if code != SV2_SRI_ERR_UNSUPPORTED
                     && header.ext_type_without_channel_msg() == 0
                     && msg_type == SV2_SRI_MSG_SETUP_CONNECTION
                     && len > 0
                     // SAFETY: `len` > 0 readable bytes at `payload`
                     && Protocol::try_from(unsafe { *payload }).is_err() =>
-            {
-                // SAFETY: as above, and the slice from `parse` is gone
-                let raw = unsafe { *payload };
-                unsafe { *payload = 0 };
-                // SAFETY: forwarded to the caller
-                let parsed = unsafe { parse(header, payload, len) };
-                // SAFETY: the mutable slice of the retry is gone too
-                unsafe { *payload = raw };
-                let (mut record, size) = parsed?;
-                record.u.setup_connection.protocol = raw;
-                (record, size)
+                {
+                    // SAFETY: as above, and the slice from `parse` is gone
+                    let raw = unsafe { *payload };
+                    unsafe { *payload = 0 };
+                    // SAFETY: forwarded to the caller
+                    let parsed = unsafe { parse(header, payload, len) };
+                    // SAFETY: the mutable slice of the retry is gone too
+                    unsafe { *payload = raw };
+                    let (mut record, size) = parsed?;
+                    record.u.setup_connection.protocol = raw;
+                    (record, size)
+                }
+                Err(code) => return Err(code),
+            };
+            if size < len as usize {
+                // SAFETY: inside the payload, past what the message took
+                let tail = unsafe { input(payload.add(size), len as usize - size)? };
+                if !tail_is_tlv(tail) {
+                    return Err(SV2_SRI_ERR_TRAILING);
+                }
             }
-            Err(code) => return Err(code),
-        };
-        if size < len as usize {
-            // SAFETY: inside the payload, past what the message took
-            let tail = unsafe { input(payload.add(size), len as usize - size)? };
-            if !tail_is_tlv(tail) {
-                return Err(SV2_SRI_ERR_TRAILING);
-            }
-        }
-        *out = record;
-        Ok(SV2_SRI_OK)
-    })())
+            *out = record;
+            Ok(SV2_SRI_OK)
+        })())
+    })
 }
 
 /// Write one complete plaintext frame for the record in `m` into `out`:
@@ -1041,26 +1044,30 @@ pub unsafe extern "C" fn sv2_sri_message_decode(
 /// subprotocol crate assigns, then the payload.  Returns the frame length,
 /// `SV2_SRI_ERR_OVERFLOW` when `cap` is too small, or `SV2_SRI_ERR_INVALID`
 /// for a field out of range or a `msg_type` this API has no record for.
-/// Byte fields of `m` are read only during the call.
+/// Out of range includes a `nominal_hash_rate` that is negative or not
+/// finite, which binary_sv2 does not serialize (the decoder still hands
+/// one over as it came).  Byte fields of `m` are read only during the call.
 ///
 /// # Safety
 /// `m` must point at a record whose byte fields are readable, and `out` at
 /// `cap` writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn sv2_sri_message_encode(m: *const Sv2SriMessage, out: *mut u8, cap: u32) -> i32 {
-    ret((|| {
-        // SAFETY: forwarded to the caller
-        let (m, out) = unsafe { (obj(m)?, output(out, cap as usize)?) };
-        // SAFETY: the byte views are the caller's
-        let msg = unsafe { to_any(m)? };
-        let (msg_type, extension, channel) = (msg.message_type(), msg.extension_type(), msg.channel_bit());
-        // AnyMessage itself has no serializer; its two halves do.
-        match msg {
-            AnyMessage::Common(c) => write(MessageFrame::from_message(c, msg_type, extension, channel), out),
-            AnyMessage::Mining(c) => write(MessageFrame::from_message(c, msg_type, extension, channel), out),
-            _ => Err(SV2_SRI_ERR_INVALID),
-        }
-    })())
+    guard(SV2_SRI_ERR_INTERNAL, || {
+        ret((|| {
+            // SAFETY: forwarded to the caller
+            let (m, out) = unsafe { (obj(m)?, output(out, cap as usize)?) };
+            // SAFETY: the byte views are the caller's
+            let msg = unsafe { to_any(m)? };
+            let (msg_type, extension, channel) = (msg.message_type(), msg.extension_type(), msg.channel_bit());
+            // AnyMessage itself has no serializer; its two halves do.
+            match msg {
+                AnyMessage::Common(c) => write(MessageFrame::from_message(c, msg_type, extension, channel), out),
+                AnyMessage::Mining(c) => write(MessageFrame::from_message(c, msg_type, extension, channel), out),
+                _ => Err(SV2_SRI_ERR_INVALID),
+            }
+        })())
+    })
 }
 
 fn write<T: binary_sv2::Serialize + GetSize>(
@@ -1195,8 +1202,8 @@ mod tests {
                     new_extended_mining_job: Sv2SriNewExtendedMiningJob {
                         channel_id: 5,
                         job_id: 7,
-                        has_min_ntime: true,
-                        min_ntime: 1_760_000_000,
+                        has_ntime_start: true,
+                        ntime_start: 1_760_000_000,
                         version: 0x2000_0000,
                         version_rolling_allowed: true,
                         merkle_path_count: 3,
@@ -1248,11 +1255,156 @@ mod tests {
             );
             frame.truncate(frame.len() - 2);
             assert!(decode(&mut frame).is_err(), "type {:#x}", m.msg_type);
+            // and no damage to a valid frame makes the crates panic
+            frame.pop();
+            frame.pop();
+            let mut rng = XorShift(0x5eed ^ m.msg_type as u64);
+            for _ in 0..2000 {
+                let mut bad = frame.clone();
+                mutate(&mut rng, &mut bad);
+                if bad.len() >= H {
+                    assert_ne!(
+                        decode(&mut bad).err(),
+                        Some(SV2_SRI_ERR_INTERNAL),
+                        "type {:#x}",
+                        m.msg_type
+                    );
+                }
+            }
         }
     }
 
-    // sv2.cc#13: an unknown protocol must reach the role, so it can answer
-    // SetupConnection.Error.
+    /// A small deterministic generator, so a failure replays.
+    struct XorShift(u64);
+
+    impl XorShift {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    /// Flip, overwrite, insert or cut bytes of a frame, keeping its header
+    /// length field consistent half of the time.
+    fn mutate(rng: &mut XorShift, f: &mut Vec<u8>) {
+        for _ in 0..1 + rng.below(4) {
+            let i = rng.below(f.len().max(1));
+            match rng.below(5) {
+                0 if !f.is_empty() => f[i] ^= 1 << rng.below(8),
+                1 if !f.is_empty() => f[i] = rng.next() as u8,
+                2 => f.insert(i.min(f.len()), rng.next() as u8),
+                3 if !f.is_empty() => f.truncate(i),
+                _ => {
+                    let extra = rng.below(40);
+                    for _ in 0..extra {
+                        f.push(rng.next() as u8);
+                    }
+                }
+            }
+        }
+        if f.len() >= H && rng.below(2) == 0 {
+            let n = (f.len() - H) as u32;
+            f[3..6].copy_from_slice(&n.to_le_bytes()[..3]);
+        }
+    }
+
+    // Random payloads under every message type, with and without the
+    // channel_msg bit and under extensions: whatever the verdict, it is not
+    // a panic.
+    #[test]
+    fn random_payloads_never_panic() {
+        let mut rng = XorShift(0x000c_3a17);
+        let mut payload = vec![0u8; 512];
+        for ext in [0u16, 0x8000, 0x0001, 0x0002, 0x8002] {
+            for msg_type in 0..=255u8 {
+                for _ in 0..40 {
+                    let len = rng.below(payload.len());
+                    for b in payload[..len].iter_mut() {
+                        *b = rng.next() as u8;
+                    }
+                    let mut m = core::mem::MaybeUninit::<Sv2SriMessage>::zeroed();
+                    let r = unsafe {
+                        sv2_sri_message_decode(ext, msg_type, payload.as_mut_ptr(), len as u32, m.as_mut_ptr())
+                    };
+                    assert_ne!(r, SV2_SRI_ERR_INTERNAL, "ext {ext:#x} type {msg_type:#x} len {len}");
+                    if r == SV2_SRI_OK {
+                        let mut out = vec![0u8; 1 << 17];
+                        let n = unsafe { sv2_sri_message_encode(m.as_ptr(), out.as_mut_ptr(), out.len() as u32) };
+                        assert_ne!(n, SV2_SRI_ERR_INTERNAL, "re-encode of type {msg_type:#x}");
+                    }
+                }
+            }
+        }
+    }
+
+    // binary_sv2 refuses to serialize a hash rate that is negative or not
+    // finite, so the encoder has no frame for one.  The decoder hands over
+    // whatever a peer sent: the channel is what refuses it.
+    #[test]
+    fn a_hash_rate_that_is_not_one_does_not_encode() {
+        let open = |rate: f32| Sv2SriMessage {
+            msg_type: SV2_SRI_MSG_OPEN_STANDARD_MINING_CHANNEL,
+            u: Sv2SriMessageUnion {
+                open_standard_mining_channel: Sv2SriOpenStandardMiningChannel {
+                    request_id: 1,
+                    user_identity: bytes(b"worker"),
+                    nominal_hash_rate: rate,
+                    max_target: [0xff; 32],
+                },
+            },
+        };
+        let extended = |rate: f32| Sv2SriMessage {
+            msg_type: SV2_SRI_MSG_OPEN_EXTENDED_MINING_CHANNEL,
+            u: Sv2SriMessageUnion {
+                open_extended_mining_channel: Sv2SriOpenExtendedMiningChannel {
+                    request_id: 1,
+                    user_identity: bytes(b"worker"),
+                    nominal_hash_rate: rate,
+                    max_target: [0xff; 32],
+                    min_extranonce_size: 8,
+                },
+            },
+        };
+        let update = |rate: f32| Sv2SriMessage {
+            msg_type: SV2_SRI_MSG_UPDATE_CHANNEL,
+            u: Sv2SriMessageUnion {
+                update_channel: Sv2SriUpdateChannel {
+                    channel_id: 1,
+                    nominal_hash_rate: rate,
+                    max_target: [0xff; 32],
+                },
+            },
+        };
+        let mut out = [0u8; 128];
+        for rate in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, -0.0] {
+            for m in [open(rate), extended(rate), update(rate)] {
+                let n = unsafe { sv2_sri_message_encode(&m, out.as_mut_ptr(), out.len() as u32) };
+                assert_eq!(n, SV2_SRI_ERR_INVALID, "type {:#x}, {rate}", m.msg_type);
+            }
+        }
+        for rate in [0.0, f32::MIN_POSITIVE, 1.0e12, f32::MAX] {
+            for m in [open(rate), extended(rate), update(rate)] {
+                let n = unsafe { sv2_sri_message_encode(&m, out.as_mut_ptr(), out.len() as u32) };
+                assert!(n > 0, "type {:#x}, {rate}: {n}", m.msg_type);
+            }
+        }
+        // on the wire the field follows request_id and the identity
+        let mut frame = encode(&open(1.0e12));
+        let at = H + 4 + 1 + b"worker".len();
+        assert_eq!(frame[at..at + 4], 1.0e12f32.to_le_bytes());
+        frame[at..at + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        let m = decode(&mut frame).expect("decodes");
+        assert!(unsafe { m.u.open_standard_mining_channel.nominal_hash_rate }.is_nan());
+    }
+
+    // An unknown protocol must reach the role, so it can answer
+    // SetupConnection.Error (spec §3.6.1).
     #[test]
     fn setup_connection_with_an_unknown_protocol_decodes() {
         let mut frame = encode(&setup_connection(0));

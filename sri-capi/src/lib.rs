@@ -1,9 +1,9 @@
 //! sv2_sri: a C API over the Stratum V2 Reference Implementation crates.
 //!
-//! OCEAN's plan for Stratum V2 in DATUM Gateway asks for "a C library built
-//! and released by SRI from its Rust crates".  This is a prototype of that
-//! library, cut to what a pool-side SV2 server needs today, and laid out
-//! the way SRI's own bindings (sv2-uniffi) are:
+//! For C programs that speak Stratum V2 with SRI's own code underneath:
+//! the first one is DATUM Gateway, whose SV2 server is plain C.  The API is
+//! cut to what a pool-side SV2 server needs today and laid out the way
+//! the UniFFI crate of sv2-uniffi is:
 //!
 //! - `codec`: one Noise session per connection.  The handshake as responder
 //!   (and as initiator, for tests and benchmarks) and the encrypted
@@ -35,8 +35,14 @@
 //!
 //! Every function returns `SV2_SRI_OK` (0), a positive byte count where the
 //! documentation says so, or one of the negative `SV2_SRI_ERR_*` codes.  The
-//! codes have the same values as sv2.cc's `SV2_*` codes, so a C shim can
+//! values are part of the API: a caller can store and compare them, and
+//! those sv2.cc has too (`SV2_ERR_*`) are the same numbers, so a C shim can
 //! pass them through.
+//!
+//! No panic leaves the library: every exported function runs its body
+//! under `catch_unwind` and reports a panic as `SV2_SRI_ERR_INTERNAL`
+//! (NULL for a constructor), so one bad input on one connection cannot
+//! take a server's other connections down with it.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -76,6 +82,12 @@ pub const SV2_SRI_ERR_CERT: i32 = -7;
 pub const SV2_SRI_ERR_TRAILING: i32 = -8;
 /// A well-formed frame of a message or extension this API has no record for
 pub const SV2_SRI_ERR_UNSUPPORTED: i32 = -9;
+/// A bug: the call panicked inside the library or the crates under it.  The
+/// object it was made on may be half updated and must be freed, not used
+/// again; anything else the caller holds is unaffected.  Functions that
+/// return a pointer return NULL instead, and those that return nothing
+/// return.
+pub const SV2_SRI_ERR_INTERNAL: i32 = -10;
 
 /// Plain SV2 frame header: extension_type (u16), msg_type (u8), msg_length (u24)
 pub const SV2_SRI_FRAME_HEADER_SIZE: usize = 6;

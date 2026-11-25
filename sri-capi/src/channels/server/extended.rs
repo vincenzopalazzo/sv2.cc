@@ -13,9 +13,9 @@ use crate::channels::{
     SV2_SRI_ERR_CH_COINBASE, SV2_SRI_ERR_CH_EXTRANONCE_SIZE, SV2_SRI_ERR_CH_JOB_ID, SV2_SRI_ERR_CH_MAX_TARGET,
     SV2_SRI_ERR_CH_NOMINAL_HASHRATE, SV2_SRI_ERR_CH_NTIME_START, SV2_SRI_ERR_CH_OTHER, SV2_SRI_ERR_CH_TARGET,
 };
-use crate::ffi::{obj, obj_mut, output, ret};
+use crate::ffi::{guard, obj, obj_mut, output, ret};
 use crate::messages::Sv2SriSubmitSharesExtended;
-use crate::{SV2_SRI_ERR_INVALID, SV2_SRI_ERR_OVERFLOW, SV2_SRI_OK};
+use crate::{SV2_SRI_ERR_INTERNAL, SV2_SRI_ERR_INVALID, SV2_SRI_ERR_OVERFLOW, SV2_SRI_OK};
 
 /// One extended channel.  Opaque to C.
 pub struct Sv2SriExtendedChannel {
@@ -24,9 +24,8 @@ pub struct Sv2SriExtendedChannel {
 
 fn err(e: ExtendedChannelError) -> i32 {
     match e {
-        ExtendedChannelError::OpenChannelInvalidMaxTarget(_) | ExtendedChannelError::UpdateChannelInvalidMaxTarget(_) => {
-            SV2_SRI_ERR_CH_MAX_TARGET
-        }
+        ExtendedChannelError::OpenChannelInvalidMaxTarget(_)
+        | ExtendedChannelError::UpdateChannelInvalidMaxTarget(_) => SV2_SRI_ERR_CH_MAX_TARGET,
         ExtendedChannelError::OpenChannelInvalidNominalHashrate(_)
         | ExtendedChannelError::UpdateChannelInvalidNominalHashrate(_) => SV2_SRI_ERR_CH_NOMINAL_HASHRATE,
         ExtendedChannelError::RequestedMinExtranonceSizeTooLarge(_) => SV2_SRI_ERR_CH_EXTRANONCE_SIZE,
@@ -49,7 +48,10 @@ unsafe fn new(
     let (a, o) = unsafe { (obj_mut(allocator)?, obj(o)?) };
     // SAFETY: forwarded to the caller
     let (user, max_target) = unsafe { (user_identity(&o.user_identity)?, target(o.max_target)?) };
-    let prefix = a.inner.allocate_extended(o.min_extranonce_size as usize).map_err(alloc_err)?;
+    let prefix = a
+        .inner
+        .allocate_extended(o.min_extranonce_size as usize)
+        .map_err(alloc_err)?;
     let rollable = a.inner.rollable_extranonce_size() as u16;
     // the prefix goes back to the allocator with the error
     let inner = ExtendedChannel::new_for_pool(
@@ -85,17 +87,19 @@ pub unsafe extern "C" fn sv2_sri_extended_channel_new(
     o: *const Sv2SriChannelOpen,
     status: *mut i32,
 ) -> *mut Sv2SriExtendedChannel {
-    // SAFETY: forwarded to the caller
-    let r = unsafe { new(allocator, o) };
-    let (p, s) = match r {
-        Ok(ch) => (Box::into_raw(Box::new(ch)), SV2_SRI_OK),
-        Err(e) => (core::ptr::null_mut(), e),
-    };
-    // SAFETY: forwarded to the caller
-    if let Ok(status) = unsafe { obj_mut(status) } {
-        *status = s;
-    }
-    p
+    guard(core::ptr::null_mut(), || {
+        // SAFETY: forwarded to the caller
+        let r = unsafe { new(allocator, o) };
+        let (p, s) = match r {
+            Ok(ch) => (Box::into_raw(Box::new(ch)), SV2_SRI_OK),
+            Err(e) => (core::ptr::null_mut(), e),
+        };
+        // SAFETY: forwarded to the caller
+        if let Ok(status) = unsafe { obj_mut(status) } {
+            *status = s;
+        }
+        p
+    })
 }
 
 /// # Safety
@@ -103,10 +107,12 @@ pub unsafe extern "C" fn sv2_sri_extended_channel_new(
 /// not freed before.
 #[no_mangle]
 pub unsafe extern "C" fn sv2_sri_extended_channel_free(ch: *mut Sv2SriExtendedChannel) {
-    if !ch.is_null() {
-        // SAFETY: the pointer came from Box::into_raw
-        drop(unsafe { Box::from_raw(ch) });
-    }
+    guard((), || {
+        if !ch.is_null() {
+            // SAFETY: the pointer came from Box::into_raw
+            drop(unsafe { Box::from_raw(ch) });
+        }
+    })
 }
 
 /// The channel's extranonce prefix, written to `out` (capacity `cap`).
@@ -120,16 +126,18 @@ pub unsafe extern "C" fn sv2_sri_extended_channel_extranonce_prefix(
     out: *mut u8,
     cap: u32,
 ) -> i32 {
-    ret((|| {
-        // SAFETY: forwarded to the caller
-        let (ch, out) = unsafe { (obj(ch)?, output(out, cap as usize)?) };
-        let prefix = ch.inner.get_extranonce_prefix();
-        if prefix.len() > out.len() {
-            return Err(SV2_SRI_ERR_OVERFLOW);
-        }
-        out[..prefix.len()].copy_from_slice(prefix);
-        Ok(prefix.len() as i32)
-    })())
+    guard(SV2_SRI_ERR_INTERNAL, || {
+        ret((|| {
+            // SAFETY: forwarded to the caller
+            let (ch, out) = unsafe { (obj(ch)?, output(out, cap as usize)?) };
+            let prefix = ch.inner.get_extranonce_prefix();
+            if prefix.len() > out.len() {
+                return Err(SV2_SRI_ERR_OVERFLOW);
+            }
+            out[..prefix.len()].copy_from_slice(prefix);
+            Ok(prefix.len() as i32)
+        })())
+    })
 }
 
 /// The target of the jobs that follow: what SetTarget tells the miner.
@@ -140,19 +148,24 @@ pub unsafe extern "C" fn sv2_sri_extended_channel_extranonce_prefix(
 /// # Safety
 /// `ch` must be a live channel and `target` must point at 32 readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn sv2_sri_extended_channel_set_target(ch: *mut Sv2SriExtendedChannel, target_: *const u8) -> i32 {
-    ret((|| {
-        // SAFETY: forwarded to the caller
-        let (ch, t) = unsafe { (obj_mut(ch)?, target(target_)?) };
-        ch.inner.set_target(t).map_err(err)?;
-        Ok(SV2_SRI_OK)
-    })())
+pub unsafe extern "C" fn sv2_sri_extended_channel_set_target(
+    ch: *mut Sv2SriExtendedChannel,
+    target_: *const u8,
+) -> i32 {
+    guard(SV2_SRI_ERR_INTERNAL, || {
+        ret((|| {
+            // SAFETY: forwarded to the caller
+            let (ch, t) = unsafe { (obj_mut(ch)?, target(target_)?) };
+            ch.inner.set_target(t).map_err(err)?;
+            Ok(SV2_SRI_OK)
+        })())
+    })
 }
 
-/// UpdateChannel: the new nominal hashrate and `maximum_target`.  The
-/// crate derives a target from them, at or below `maximum_target`, which
+/// UpdateChannel: the new nominal hashrate and `max_target`.  The
+/// crate derives a target from them, at or below `max_target`, which
 /// `sv2_sri_extended_channel_set_target()` overrides; from now on a target
-/// above `maximum_target` is refused.
+/// above `max_target` is refused.
 ///
 /// # Safety
 /// `ch` must be a live channel and `max_target` must point at 32 readable
@@ -163,12 +176,14 @@ pub unsafe extern "C" fn sv2_sri_extended_channel_update(
     nominal_hash_rate: f32,
     max_target: *const u8,
 ) -> i32 {
-    ret((|| {
-        // SAFETY: forwarded to the caller
-        let (ch, t) = unsafe { (obj_mut(ch)?, target(max_target)?) };
-        ch.inner.update_channel(nominal_hash_rate, Some(t)).map_err(err)?;
-        Ok(SV2_SRI_OK)
-    })())
+    guard(SV2_SRI_ERR_INTERNAL, || {
+        ret((|| {
+            // SAFETY: forwarded to the caller
+            let (ch, t) = unsafe { (obj_mut(ch)?, target(max_target)?) };
+            ch.inner.update_channel(nominal_hash_rate, Some(t)).map_err(err)?;
+            Ok(SV2_SRI_OK)
+        })())
+    })
 }
 
 /// A job for the channel, as the bytes the server sends it.  A future job
@@ -188,12 +203,14 @@ pub unsafe extern "C" fn sv2_sri_extended_channel_prebuilt_job(
     job: *const Sv2SriPrebuiltJob,
     job_id: *mut u32,
 ) -> i32 {
-    ret((|| {
-        // SAFETY: forwarded to the caller
-        let (ch, job, job_id) = unsafe { (obj_mut(ch)?, prebuilt(job)?, obj_mut(job_id)?) };
-        *job_id = ch.inner.on_prebuilt_job(job).map_err(err)?;
-        Ok(SV2_SRI_OK)
-    })())
+    guard(SV2_SRI_ERR_INTERNAL, || {
+        ret((|| {
+            // SAFETY: forwarded to the caller
+            let (ch, job, job_id) = unsafe { (obj_mut(ch)?, prebuilt(job)?, obj_mut(job_id)?) };
+            *job_id = ch.inner.on_prebuilt_job(job).map_err(err)?;
+            Ok(SV2_SRI_OK)
+        })())
+    })
 }
 
 /// The target shares on job `job_id` are checked against, and the one an
@@ -210,13 +227,15 @@ pub unsafe extern "C" fn sv2_sri_extended_channel_job_target(
     job_id: u32,
     out: *mut u8,
 ) -> i32 {
-    ret((|| {
-        // SAFETY: forwarded to the caller
-        let (ch, out) = unsafe { (obj(ch)?, output(out, 32)?) };
-        let t = ch.inner.get_job_target(job_id).ok_or(SV2_SRI_ERR_CH_JOB_ID)?;
-        out.copy_from_slice(&t.to_le_bytes());
-        Ok(SV2_SRI_OK)
-    })())
+    guard(SV2_SRI_ERR_INTERNAL, || {
+        ret((|| {
+            // SAFETY: forwarded to the caller
+            let (ch, out) = unsafe { (obj(ch)?, output(out, 32)?) };
+            let t = ch.inner.get_job_target(job_id).ok_or(SV2_SRI_ERR_CH_JOB_ID)?;
+            out.copy_from_slice(&t.to_le_bytes());
+            Ok(SV2_SRI_OK)
+        })())
+    })
 }
 
 /// SetNewPrevHash: the future job `job_id` is the active job under the tip
@@ -234,12 +253,14 @@ pub unsafe extern "C" fn sv2_sri_extended_channel_activate_job(
     nbits: u32,
     ntime_start: u32,
 ) -> i32 {
-    ret((|| {
-        // SAFETY: forwarded to the caller
-        let (ch, tip) = unsafe { (obj_mut(ch)?, chain_tip(prev_hash, nbits, ntime_start)?) };
-        ch.inner.activate_future_job(job_id, tip).map_err(err)?;
-        Ok(SV2_SRI_OK)
-    })())
+    guard(SV2_SRI_ERR_INTERNAL, || {
+        ret((|| {
+            // SAFETY: forwarded to the caller
+            let (ch, tip) = unsafe { (obj_mut(ch)?, chain_tip(prev_hash, nbits, ntime_start)?) };
+            ch.inner.activate_future_job(job_id, tip).map_err(err)?;
+            Ok(SV2_SRI_OK)
+        })())
+    })
 }
 
 /// Validate a SubmitSharesExtended.  Returns `SV2_SRI_SHARE_VALID` or
@@ -264,21 +285,31 @@ pub unsafe extern "C" fn sv2_sri_extended_channel_validate_share(
     coinbase_cap: u32,
     coinbase_len: *mut u32,
 ) -> i32 {
-    ret((|| {
-        // SAFETY: forwarded to the caller
-        let (ch, s) = unsafe { (obj_mut(ch)?, obj(share)?) };
-        // SAFETY: forwarded to the caller
-        let extranonce = unsafe { s.extranonce.as_slice()? };
-        let share = SubmitSharesExtendedOwned {
-            channel_id: ch.inner.get_channel_id(),
-            sequence_number: s.sequence_number,
-            job_id: s.job_id,
-            nonce: s.nonce,
-            ntime: s.ntime,
-            version: s.version,
-            extranonce: B032Owned::new(extranonce.to_vec()).map_err(|_| SV2_SRI_ERR_INVALID)?,
-        };
-        // SAFETY: forwarded to the caller
-        Ok(unsafe { share_status(ch.inner.validate_share(share), hash, coinbase, coinbase_cap, coinbase_len) })
-    })())
+    guard(SV2_SRI_ERR_INTERNAL, || {
+        ret((|| {
+            // SAFETY: forwarded to the caller
+            let (ch, s) = unsafe { (obj_mut(ch)?, obj(share)?) };
+            // SAFETY: forwarded to the caller
+            let extranonce = unsafe { s.extranonce.as_slice()? };
+            let share = SubmitSharesExtendedOwned {
+                channel_id: ch.inner.get_channel_id(),
+                sequence_number: s.sequence_number,
+                job_id: s.job_id,
+                nonce: s.nonce,
+                ntime: s.ntime,
+                version: s.version,
+                extranonce: B032Owned::new(extranonce.to_vec()).map_err(|_| SV2_SRI_ERR_INVALID)?,
+            };
+            // SAFETY: forwarded to the caller
+            Ok(unsafe {
+                share_status(
+                    ch.inner.validate_share(share),
+                    hash,
+                    coinbase,
+                    coinbase_cap,
+                    coinbase_len,
+                )
+            })
+        })())
+    })
 }

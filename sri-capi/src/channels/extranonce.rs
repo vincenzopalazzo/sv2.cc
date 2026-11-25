@@ -11,8 +11,8 @@
 use channels_sv2::extranonce_manager::{ExtranonceAllocator, ExtranonceAllocatorError};
 
 use crate::channels::{SV2_SRI_ERR_CH_CAPACITY, SV2_SRI_ERR_CH_EXTRANONCE_SIZE, SV2_SRI_ERR_CH_OTHER};
-use crate::ffi::{input, obj};
-use crate::SV2_SRI_ERR_INVALID;
+use crate::ffi::{guard, input, obj};
+use crate::{SV2_SRI_ERR_INTERNAL, SV2_SRI_ERR_INVALID};
 
 /// One extranonce allocator.  Opaque to C.
 pub struct Sv2SriExtranonceAllocator {
@@ -44,14 +44,16 @@ pub unsafe extern "C" fn sv2_sri_extranonce_allocator_new(
     total_extranonce_len: u8,
     max_channels: u32,
 ) -> *mut Sv2SriExtranonceAllocator {
-    // SAFETY: forwarded to the caller
-    let Ok(prefix) = (unsafe { input(local_prefix, local_prefix_len as usize) }) else {
-        return core::ptr::null_mut();
-    };
-    match ExtranonceAllocator::new(prefix.to_vec(), total_extranonce_len, max_channels) {
-        Ok(inner) => Box::into_raw(Box::new(Sv2SriExtranonceAllocator { inner })),
-        Err(_) => core::ptr::null_mut(),
-    }
+    guard(core::ptr::null_mut(), || {
+        // SAFETY: forwarded to the caller
+        let Ok(prefix) = (unsafe { input(local_prefix, local_prefix_len as usize) }) else {
+            return core::ptr::null_mut();
+        };
+        match ExtranonceAllocator::new(prefix.to_vec(), total_extranonce_len, max_channels) {
+            Ok(inner) => Box::into_raw(Box::new(Sv2SriExtranonceAllocator { inner })),
+            Err(_) => core::ptr::null_mut(),
+        }
+    })
 }
 
 /// # Safety
@@ -59,10 +61,12 @@ pub unsafe extern "C" fn sv2_sri_extranonce_allocator_new(
 /// not freed before, with no channel opened through it still alive.
 #[no_mangle]
 pub unsafe extern "C" fn sv2_sri_extranonce_allocator_free(a: *mut Sv2SriExtranonceAllocator) {
-    if !a.is_null() {
-        // SAFETY: the pointer came from Box::into_raw
-        drop(unsafe { Box::from_raw(a) });
-    }
+    guard((), || {
+        if !a.is_null() {
+            // SAFETY: the pointer came from Box::into_raw
+            drop(unsafe { Box::from_raw(a) });
+        }
+    })
 }
 
 /// The rollable bytes an extended channel of this allocator gets, or
@@ -72,9 +76,11 @@ pub unsafe extern "C" fn sv2_sri_extranonce_allocator_free(a: *mut Sv2SriExtrano
 /// `a` must be a live allocator.
 #[no_mangle]
 pub unsafe extern "C" fn sv2_sri_extranonce_allocator_rollable_size(a: *const Sv2SriExtranonceAllocator) -> i32 {
-    // SAFETY: forwarded to the caller
-    match unsafe { obj(a) } {
-        Ok(a) => a.inner.rollable_extranonce_size() as i32,
-        Err(_) => SV2_SRI_ERR_INVALID,
-    }
+    guard(SV2_SRI_ERR_INTERNAL, || {
+        // SAFETY: forwarded to the caller
+        match unsafe { obj(a) } {
+            Ok(a) => a.inner.rollable_extranonce_size() as i32,
+            Err(_) => SV2_SRI_ERR_INVALID,
+        }
+    })
 }

@@ -163,5 +163,7 @@ fn share_error(e: ShareValidationError) -> i32 {
 pub(crate) unsafe fn user_identity(b: &crate::ffi::Sv2SriBytes) -> Result<String, i32> {
     // SAFETY: forwarded to the caller
     let s = unsafe { b.as_slice()? };
-    core::str::from_utf8(s).map(str::to_owned).map_err(|_| SV2_SRI_ERR_INVALID)
+    core::str::from_utf8(s)
+        .map(str::to_owned)
+        .map_err(|_| SV2_SRI_ERR_INVALID)
 }
