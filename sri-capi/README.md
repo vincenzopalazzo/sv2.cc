@@ -13,7 +13,16 @@ DATUM Gateway's channel-layer interface on top of the third, so the
 gateway's SV2 server builds against either implementation.
 
     sri-capi/build.sh [prefix]                 # lib, header, pkg-config file
+    SANITIZE=1 sri-capi/test.sh [prefix]       # cargo test, then tests/capi_test.c
     SV2_BACKEND=sri datum/build.sh [build-dir] # the gateway on this backend
+
+No panic crosses the C boundary: every exported function catches one and
+returns `SV2_SRI_ERR_INTERNAL` (NULL from a constructor), so a server drops
+the connection that hit it and keeps the others.  `tests/capi_test.c` is a
+C program that links only the library, and `fuzz/` has cargo-fuzz targets
+on the decoder, the Noise transport and the channels:
+
+    cd sri-capi && cargo +nightly fuzz run message_decode -- -max_total_time=60
 
 See [`doc/SRI_BACKEND.md`](../doc/SRI_BACKEND.md) for the API, the build,
 the differences from sv2.cc's own layer and benchmark results.

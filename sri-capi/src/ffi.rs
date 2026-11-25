@@ -41,6 +41,16 @@ impl Sv2SriBytes {
     }
 }
 
+/// Run the body of an exported function and report a panic as `on_panic`
+/// instead of letting it reach C.  Unwinding out of an `extern "C"`
+/// function is undefined before Rust 1.81 and aborts the process from
+/// 1.81 on; either way a server would lose every connection to one bad
+/// input on one of them.  The release profile unwinds for this reason.
+/// The panic message still goes to stderr through the default hook.
+pub(crate) fn guard<T>(on_panic: T, body: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).unwrap_or(on_panic)
+}
+
 /// Run a body that reports failure as an error code and fold the result
 /// into the single i32 the C side sees.
 pub(crate) fn ret(r: Result<i32, i32>) -> i32 {
@@ -99,5 +109,22 @@ pub(crate) fn binary_err(e: binary_sv2::Error) -> i32 {
         | binary_sv2::Error::ReadError(_, _)
         | binary_sv2::Error::DecodableConversionError => SV2_SRI_ERR_TRUNCATED,
         _ => SV2_SRI_ERR_INVALID,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SV2_SRI_ERR_INTERNAL;
+
+    #[test]
+    fn a_panic_becomes_the_fallback_value() {
+        assert_eq!(guard(SV2_SRI_ERR_INTERNAL, || 7), 7);
+        assert_eq!(
+            guard(SV2_SRI_ERR_INTERNAL, || -> i32 { panic!("from a crate") }),
+            SV2_SRI_ERR_INTERNAL
+        );
+        let p: *mut u8 = guard(core::ptr::null_mut(), || panic!("in a constructor"));
+        assert!(p.is_null());
     }
 }

@@ -22,23 +22,32 @@
  *
  * Return values
  *   SV2_SRI_OK (0), a byte count where documented, SV2_SRI_NEED_MORE from
- *   sv2_sri_noise_read_frame(), or a negative SV2_SRI_ERR_* code.  The codes
- *   have the same values as sv2.cc's SV2_* codes.
+ *   sv2_sri_noise_read_frame(), or a negative SV2_SRI_ERR_* code.  The
+ *   values are part of the API; those sv2.cc has too (SV2_ERR_*) are the
+ *   same numbers.
+ *
+ * Panics
+ *   None reaches the caller.  A panic inside the library or the crates is
+ *   caught and returned as SV2_SRI_ERR_INTERNAL (NULL from a constructor);
+ *   the object the call was made on must then be freed, not used again.
  *
  * Messages
- *   sv2_sri_<message>_encode(const struct *m, uint8_t *out, uint32_t cap)
+ *   sv2_sri_message_encode(const Sv2SriMessage *m, uint8_t *out, uint32_t cap)
  *     writes one complete plaintext frame into out: the 6 byte header,
  *     with the message type and the channel_msg bit mining_sv2 or
  *     common_messages_sv2 assigns, then the payload.  Returns the frame
- *     length or SV2_SRI_ERR_OVERFLOW.  Byte fields of m are read only
- *     during the call.
+ *     length, SV2_SRI_ERR_OVERFLOW, or SV2_SRI_ERR_INVALID for a field
+ *     out of range (a nominal_hash_rate that is negative or not finite
+ *     among them).  Byte fields of m are read only during the call.
  *
- *   sv2_sri_<message>_decode(uint8_t *payload, uint32_t len, struct *out)
+ *   sv2_sri_message_decode(uint16_t extension_type, uint8_t msg_type,
+ *                          uint8_t *payload, uint32_t len, Sv2SriMessage *out)
  *     decodes the payload that follows a frame header, which must hold
- *     exactly one message (SV2_SRI_ERR_TRAILING otherwise).  Byte fields
- *     of out point into payload and stay valid as long as it does.
- *     binary_sv2 decodes from a mutable slice, hence the non-const
- *     pointer; the bytes are left as they were.
+ *     exactly one message, then TLV fields or nothing
+ *     (SV2_SRI_ERR_TRAILING otherwise).  Byte fields of out point into
+ *     payload and stay valid as long as it does.  binary_sv2 decodes from
+ *     a mutable slice, hence the non-const pointer; the bytes are left as
+ *     they were.
  *
  *   All pointers must be valid for the sizes given; NULL where a value is
  *   required returns SV2_SRI_ERR_INVALID.
@@ -73,6 +82,13 @@
 
 // A well-formed frame of a message or extension this API has no record for
 #define SV2_SRI_ERR_UNSUPPORTED -9
+
+// A bug: the call panicked inside the library or the crates under it.  The
+// object it was made on may be half updated and must be freed, not used
+// again; anything else the caller holds is unaffected.  Functions that
+// return a pointer return NULL instead, and those that return nothing
+// return.
+#define SV2_SRI_ERR_INTERNAL -10
 
 // Plain SV2 frame header: extension_type (u16), msg_type (u8), msg_length (u24)
 #define SV2_SRI_FRAME_HEADER_SIZE 6
@@ -423,7 +439,7 @@ typedef struct Sv2SriOpenExtendedMiningChannelSuccess {
 typedef struct Sv2SriUpdateChannel {
   uint32_t channel_id;
   float nominal_hash_rate;
-  uint8_t maximum_target[32];
+  uint8_t max_target[32];
 } Sv2SriUpdateChannel;
 
 // UpdateChannel.Error (0x17)
@@ -447,7 +463,7 @@ typedef struct Sv2SriSetExtranoncePrefix {
 // SetTarget (0x21)
 typedef struct Sv2SriSetTarget {
   uint32_t channel_id;
-  uint8_t maximum_target[32];
+  uint8_t target[32];
 } Sv2SriSetTarget;
 
 // SetGroupChannel (0x25).  `channel_ids` is `channel_ids_count` little
@@ -458,12 +474,12 @@ typedef struct Sv2SriSetGroupChannel {
   struct Sv2SriBytes channel_ids;
 } Sv2SriSetGroupChannel;
 
-// NewMiningJob (0x15).  `has_min_ntime` false is a future job.
+// NewMiningJob (0x15).  `has_ntime_start` false is a future job.
 typedef struct Sv2SriNewMiningJob {
   uint32_t channel_id;
   uint32_t job_id;
-  bool has_min_ntime;
-  uint32_t min_ntime;
+  bool has_ntime_start;
+  uint32_t ntime_start;
   uint32_t version;
   uint8_t merkle_root[32];
 } Sv2SriNewMiningJob;
@@ -473,8 +489,8 @@ typedef struct Sv2SriNewMiningJob {
 typedef struct Sv2SriNewExtendedMiningJob {
   uint32_t channel_id;
   uint32_t job_id;
-  bool has_min_ntime;
-  uint32_t min_ntime;
+  bool has_ntime_start;
+  uint32_t ntime_start;
   uint32_t version;
   bool version_rolling_allowed;
   uint8_t merkle_path_count;
@@ -488,7 +504,7 @@ typedef struct Sv2SriSetNewPrevHash {
   uint32_t channel_id;
   uint32_t job_id;
   uint8_t prev_hash[32];
-  uint32_t min_ntime;
+  uint32_t ntime_start;
   uint32_t nbits;
 } Sv2SriSetNewPrevHash;
 
@@ -616,10 +632,10 @@ int32_t sv2_sri_extended_channel_extranonce_prefix(const struct Sv2SriExtendedCh
 int32_t sv2_sri_extended_channel_set_target(struct Sv2SriExtendedChannel *ch,
                                             const uint8_t *target_);
 
-// UpdateChannel: the new nominal hashrate and `maximum_target`.  The
-// crate derives a target from them, at or below `maximum_target`, which
+// UpdateChannel: the new nominal hashrate and `max_target`.  The
+// crate derives a target from them, at or below `max_target`, which
 // `sv2_sri_extended_channel_set_target()` overrides; from now on a target
-// above `maximum_target` is refused.
+// above `max_target` is refused.
 //
 // # Safety
 // `ch` must be a live channel and `max_target` must point at 32 readable
@@ -968,7 +984,9 @@ int32_t sv2_sri_message_decode(uint16_t extension_type,
 // subprotocol crate assigns, then the payload.  Returns the frame length,
 // `SV2_SRI_ERR_OVERFLOW` when `cap` is too small, or `SV2_SRI_ERR_INVALID`
 // for a field out of range or a `msg_type` this API has no record for.
-// Byte fields of `m` are read only during the call.
+// Out of range includes a `nominal_hash_rate` that is negative or not
+// finite, which binary_sv2 does not serialize (the decoder still hands
+// one over as it came).  Byte fields of `m` are read only during the call.
 //
 // # Safety
 // `m` must point at a record whose byte fields are readable, and `out` at

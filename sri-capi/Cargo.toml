@@ -12,23 +12,23 @@ name = "sv2_sri"
 crate-type = ["staticlib", "rlib"]
 
 # Stratum V2 Reference Implementation crates, pinned to stratum-mining/stratum
-# main as of 2026-11-03, the merge of stratum#2452 (a prebuilt job's own
-# ntime_start), after #2455 (a job's target) and #2456 (no target above
-# max_target).  Their message structs change between commits, so bump the
-# rev and src/messages.rs together.
+# v1.13.0 (2026-11-04).  That release has everything the channels need: a
+# prebuilt job's own ntime_start (stratum#2452), a job's target (#2455) and
+# no target above max_target (#2456).  Their message structs change between
+# releases, so bump the rev and src/messages.rs together.
 [dependencies]
 # the encrypted transport: handshake states, frame encryption and the
 # receive side reassembly
-codec_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "7b85f90ca0ae6990a8eab35f00dbc468f83a8145", features = ["noise_sv2"] }
+codec_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4", features = ["noise_sv2"] }
 # SRI's own message dispatcher: frame header to message, with the TLV rules
-parsers_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "7b85f90ca0ae6990a8eab35f00dbc468f83a8145" }
-noise_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "7b85f90ca0ae6990a8eab35f00dbc468f83a8145" }
-framing_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "7b85f90ca0ae6990a8eab35f00dbc468f83a8145" }
-binary_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "7b85f90ca0ae6990a8eab35f00dbc468f83a8145" }
-common_messages_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "7b85f90ca0ae6990a8eab35f00dbc468f83a8145" }
-mining_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "7b85f90ca0ae6990a8eab35f00dbc468f83a8145" }
+parsers_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4" }
+noise_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4" }
+framing_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4" }
+binary_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4" }
+common_messages_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4" }
+mining_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4" }
 # the server channels: extranonce prefixes, job ids, share validation
-channels_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "7b85f90ca0ae6990a8eab35f00dbc468f83a8145" }
+channels_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4" }
 # channels_sv2's own, for its Target and hash types
 bitcoin = { version = "0.32.5", default-features = false, features = ["std"] }
 # SRI's own key encoding (base58check with a version prefix), the format SRI
@@ -42,6 +42,6 @@ rand = { version = "0.8.5", default-features = false, features = ["std", "std_rn
 opt-level = 3
 lto = true
 codegen-units = 1
-# Unwinding across the C boundary is undefined; nothing here should panic,
-# and if something does the process stops rather than corrupting state.
-panic = "abort"
+# panic stays "unwind": every exported function catches a panic and reports
+# it as SV2_SRI_ERR_INTERNAL (guard() in src/ffi.rs), so a server drops the
+# one connection that hit it.  "abort" would stop the whole process.

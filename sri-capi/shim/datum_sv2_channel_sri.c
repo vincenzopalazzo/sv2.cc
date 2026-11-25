@@ -414,7 +414,8 @@ void datum_sv2_channel_check_share(T_DATUM_SV2_CHANNEL_PROTO *ch, const T_DATUM_
 		return;
 	}
 	datum_sv2_channel_error(r->error_code, status, "invalid-share");
-	r->close = status == SV2_SRI_ERR_SHARE_BUDGET;
+	// a channel that panicked inside the crate may be half updated
+	r->close = status == SV2_SRI_ERR_SHARE_BUDGET || status == SV2_SRI_ERR_INTERNAL;
 }
 
 // channels_sv2's rules on this layer's calls are tested where the crate is
