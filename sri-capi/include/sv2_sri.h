@@ -74,7 +74,9 @@
 // The call does not fit the handshake state
 #define SV2_SRI_ERR_STATE -5
 
-// The responder's certificate did not verify against the pinned authority key
+// A certificate is not acceptable: not signed by the authority key for
+// the responder's static key, outside its validity period, or of an
+// unknown version
 #define SV2_SRI_ERR_CERT -7
 
 // Bytes left over after the last field of a message that are not TLV fields
@@ -110,6 +112,14 @@
 
 // Size of the base58 text form of an authority public key, NUL included
 #define SV2_SRI_AUTHORITY_BASE58_MAX 64
+
+// A certificate, the SIGNATURE_NOISE_MESSAGE of the handshake: version
+// (u16), valid_from and not_valid_after (u32 each, unix seconds), all
+// little endian, then the authority's 64 byte signature
+#define SV2_SRI_CERTIFICATE_SIZE 74
+
+// Seconds of tolerance on both ends of a certificate's validity period
+#define SV2_SRI_CERTIFICATE_TIME_LEEWAY 10
 
 // A share that passes
 #define SV2_SRI_SHARE_VALID 1
@@ -794,19 +804,35 @@ int32_t sv2_sri_standard_channel_validate_share(struct Sv2SriStandardChannel *ch
                                                 uint32_t coinbase_cap,
                                                 uint32_t *coinbase_len);
 
-// Create a responder from the authority key pair (x-only public key and
-// secret key, 32 bytes each).  Returns NULL when they do not match.
-// Free with `sv2_sri_noise_free()`.
+// Create a responder from its static secret key (32 bytes) and the
+// certificate issued for that key (`SV2_SRI_CERTIFICATE_SIZE` bytes, the
+// SIGNATURE_NOISE_MESSAGE of the handshake, as
+// `sv2_sri_certificate_sign()` writes it).  The certificate is sent to
+// every initiator as it is; the authority's secret key is not needed here
+// and should not be on the host that serves miners.
+//
+// Nothing is checked beyond the key being a valid secret key: a
+// certificate for another static key, from another authority or outside
+// its validity period makes a responder that every initiator refuses.
+// Check one first with `sv2_sri_certificate_verify()`.  Both arguments are
+// copied, so one key and certificate serve any number of responders.
+//
+// Returns NULL when `static_sk` is not a valid secret key or an argument
+// is NULL.  Free with `sv2_sri_noise_free()`.
 //
 // # Safety
-// `authority_pk` and `authority_sk` must each point at 32 readable bytes.
-struct Sv2SriNoise *sv2_sri_noise_responder_new(const uint8_t *authority_pk,
-                                                const uint8_t *authority_sk,
-                                                uint32_t cert_validity_secs);
+// `static_sk` must be NULL or point at 32 readable bytes and
+// `certificate` must be NULL or point at 74 readable bytes.
+struct Sv2SriNoise *sv2_sri_noise_responder_new(const uint8_t *static_sk,
+                                                const uint8_t *certificate);
 
-// Create an initiator.  With `authority_pk` (32 bytes, x-only) the
-// responder's certificate must be signed by that key; with NULL any
-// responder is accepted.  Free with `sv2_sri_noise_free()`.
+// Create an initiator that pins `authority_pk` (32 bytes, x-only): the
+// responder's certificate must be signed by that key and be inside its
+// validity period, or the handshake fails.  The key is required: an
+// initiator that accepts any responder no longer exists in noise_sv2.
+//
+// Returns NULL when `authority_pk` is NULL or not a valid x-only public
+// key.  Free with `sv2_sri_noise_free()`.
 //
 // # Safety
 // `authority_pk` must be NULL or point at 32 readable bytes.
@@ -826,20 +852,24 @@ void sv2_sri_noise_free(struct Sv2SriNoise *n);
 int32_t sv2_sri_noise_initiator_step0(struct Sv2SriNoise *n, uint8_t *out);
 
 // Responder: consume act 1 (64 bytes) and write act 2 (234 bytes) to
-// send.  The certificate inside is valid from `now` (unix seconds).  On
-// success the session is in transport mode.
+// send.  The certificate inside is the one the responder was created
+// with, whatever the time is: the initiator is the one that checks its
+// validity period.  On success the session is in transport mode.
 //
 // # Safety
 // `n` must be a live session, `act1` must point at 64 readable bytes and
 // `act2_out` at 234 writable bytes.
 int32_t sv2_sri_noise_responder_step1(struct Sv2SriNoise *n,
                                       const uint8_t *act1,
-                                      uint32_t now,
                                       uint8_t *act2_out);
 
 // Initiator: consume act 2 (234 bytes).  `now` (unix seconds) is checked
-// against the certificate's validity.  `SV2_SRI_ERR_CERT` means the
-// responder could not be authenticated with the pinned authority key.
+// against the certificate's validity period, with
+// `SV2_SRI_CERTIFICATE_TIME_LEEWAY` seconds of tolerance on both ends.
+// `SV2_SRI_ERR_CERT` means the responder could not be authenticated with
+// the pinned authority key: the certificate is not signed by it for the
+// static key the responder used, is outside its validity period or is of
+// an unknown version.
 //
 // # Safety
 // `n` must be a live session and `act2` must point at 234 readable bytes.
@@ -851,8 +881,9 @@ int32_t sv2_sri_noise_initiator_step2(struct Sv2SriNoise *n, const uint8_t *act2
 // `n` must be NULL or a live session.
 bool sv2_sri_noise_is_transport(const struct Sv2SriNoise *n);
 
-// Initiator: whether the responder's certificate was verified against a
-// pinned authority key (false when the initiator was created without one).
+// Initiator: whether the responder's certificate was verified against the
+// pinned authority key, which is the case once the handshake completed
+// (an initiator always pins one).  False for a responder.
 //
 // # Safety
 // `n` must be NULL or a live session.
@@ -927,13 +958,16 @@ int32_t sv2_sri_frame_header_encode(const struct Sv2SriFrameHeader *h, uint8_t *
 bool sv2_sri_msg_has_channel_bit(uint8_t msg_type);
 
 // Generate a new authority key: a 32 byte secret key and its 32 byte
-// x-only public key, which is what miners pin.
+// x-only public key, which is what miners pin.  A server's static key is
+// made the same way: its secret goes to `sv2_sri_noise_responder_new()`
+// and its public key to `sv2_sri_certificate_sign()`.
 //
 // # Safety
 // `sk_out` and `pk_out` must each point at 32 writable bytes.
 int32_t sv2_sri_authority_keypair_generate(uint8_t *sk_out, uint8_t *pk_out);
 
-// Check an authority secret key and derive its x-only public key.
+// Check an authority secret key and derive its x-only public key.  The
+// same for a static secret key and the public key its certificate names.
 //
 // # Safety
 // `sk` must point at 32 readable bytes and `pk_out` at 32 writable bytes.
@@ -952,6 +986,67 @@ int32_t sv2_sri_authority_pubkey_to_base58(const uint8_t *pk, char *out, size_t 
 // `text` must be a NUL terminated string and `pk_out` must point at 32
 // writable bytes.
 int32_t sv2_sri_authority_pubkey_from_base58(const char *text, uint8_t *pk_out);
+
+// Issue a certificate: the authority's statement that the server holding
+// the static key `static_pk` speaks for it from `valid_from` to
+// `not_valid_after` (unix seconds, both included).  This is the one
+// operation that needs the authority's secret key, so it belongs where
+// that key is kept, not on the host that serves miners: the server is
+// given its static secret key and the certificate, and nothing else.
+//
+// `authority_sk` is the authority's 32 byte secret key and `static_pk`
+// the server's 32 byte x-only static public key
+// (`sv2_sri_authority_pubkey()` of its static secret key).
+// `certificate_out` receives `SV2_SRI_CERTIFICATE_SIZE` (74) bytes, the
+// SIGNATURE_NOISE_MESSAGE of the handshake: version 0, the two times, and
+// a BIP-340 signature over them and the static public key.  Nothing in it
+// is secret.  It is valid for that static key and that authority only.
+//
+// An initiator accepts it while its own clock is between the two times,
+// `SV2_SRI_CERTIFICATE_TIME_LEEWAY` seconds either way, so start the
+// period a little in the past if the miners' clocks may be behind.  The
+// period is also the only revocation there is: keep it short and issue a
+// new certificate, for a new static key, before it ends.
+//
+// Returns `SV2_SRI_OK`, or `SV2_SRI_ERR_INVALID` for a key that is not
+// valid, a period that ends before it starts, or a NULL argument.
+//
+// # Safety
+// `authority_sk` and `static_pk` must each be NULL or point at 32 readable
+// bytes, and `certificate_out` must be NULL or point at 74 writable bytes.
+int32_t sv2_sri_certificate_sign(const uint8_t *authority_sk,
+                                 const uint8_t *static_pk,
+                                 uint32_t valid_from,
+                                 uint32_t not_valid_after,
+                                 uint8_t *certificate_out);
+
+// Check a certificate the way an initiator does in the handshake: it must
+// be of the version noise_sv2 knows (0), `now` (unix seconds) must be
+// inside its validity period, give or take
+// `SV2_SRI_CERTIFICATE_TIME_LEEWAY` seconds, and its signature over that
+// period and `static_pk` must verify under `authority_pk`.
+//
+// A server calls this on the certificate it was given, with the public
+// key of its own static key, before it serves with it and again as time
+// passes: `sv2_sri_noise_responder_new()` checks nothing, so a
+// certificate that is wrong or has run out would otherwise only show as
+// miners dropping the connection after act 2.
+//
+// `certificate` is `SV2_SRI_CERTIFICATE_SIZE` (74) bytes; `static_pk` and
+// `authority_pk` are 32 byte x-only public keys.  Returns `SV2_SRI_OK`
+// when an initiator that pins `authority_pk` would accept the certificate
+// at `now`, `SV2_SRI_ERR_CERT` when it would not, and
+// `SV2_SRI_ERR_INVALID` for a key that is not a valid x-only public key
+// or a NULL argument.
+//
+// # Safety
+// `certificate` must be NULL or point at 74 readable bytes, and
+// `static_pk` and `authority_pk` must each be NULL or point at 32 readable
+// bytes.
+int32_t sv2_sri_certificate_verify(const uint8_t *certificate,
+                                   const uint8_t *static_pk,
+                                   const uint8_t *authority_pk,
+                                   uint32_t now);
 
 // Decode the payload of a frame whose header carries `extension_type`
 // (channel_msg bit included) and `msg_type`.  On `SV2_SRI_OK` the record

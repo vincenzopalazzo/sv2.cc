@@ -12,23 +12,25 @@ name = "sv2_sri"
 crate-type = ["staticlib", "rlib"]
 
 # Stratum V2 Reference Implementation crates, pinned to stratum-mining/stratum
-# v1.13.0 (2026-11-04).  That release has everything the channels need: a
-# prebuilt job's own ntime_start (stratum#2452), a job's target (#2455) and
-# no target above max_target (#2456).  Their message structs change between
-# releases, so bump the rev and src/messages.rs together.
+# main as of 2026-11-25, the merge of stratum#2497: noise_sv2 3.0.0 and
+# codec_sv2 9.0.0, where a responder is built from a static key and a
+# certificate issued for it and an initiator always pins an authority key.
+# Those two are not on crates.io yet, hence the git revision; the rest is
+# v1.13.0 (2026-11-04) plus parsers_sv2 0.8.0.  Their message structs change
+# between releases, so bump the rev and src/messages.rs together.
 [dependencies]
 # the encrypted transport: handshake states, frame encryption and the
 # receive side reassembly
-codec_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4", features = ["noise_sv2"] }
+codec_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "8228904217e51d8a1d06e2640f98cba5c71c22e9", features = ["noise_sv2"] }
 # SRI's own message dispatcher: frame header to message, with the TLV rules
-parsers_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4" }
-noise_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4" }
-framing_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4" }
-binary_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4" }
-common_messages_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4" }
-mining_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4" }
+parsers_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "8228904217e51d8a1d06e2640f98cba5c71c22e9" }
+noise_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "8228904217e51d8a1d06e2640f98cba5c71c22e9" }
+framing_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "8228904217e51d8a1d06e2640f98cba5c71c22e9" }
+binary_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "8228904217e51d8a1d06e2640f98cba5c71c22e9" }
+common_messages_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "8228904217e51d8a1d06e2640f98cba5c71c22e9" }
+mining_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "8228904217e51d8a1d06e2640f98cba5c71c22e9" }
 # the server channels: extranonce prefixes, job ids, share validation
-channels_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "88c2ba38b19ed5657664e75067781ede75e55eb4" }
+channels_sv2 = { git = "https://github.com/stratum-mining/stratum", rev = "8228904217e51d8a1d06e2640f98cba5c71c22e9" }
 # channels_sv2's own, for its Target and hash types
 bitcoin = { version = "0.32.5", default-features = false, features = ["std"] }
 # SRI's own key encoding (base58check with a version prefix), the format SRI

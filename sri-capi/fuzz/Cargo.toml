@@ -32,6 +32,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "certificate"
+path = "fuzz_targets/certificate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "channel_share"
 path = "fuzz_targets/channel_share.rs"
 test = false

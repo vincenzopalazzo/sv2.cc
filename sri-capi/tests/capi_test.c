@@ -45,6 +45,8 @@ static int bytes_eq(Sv2SriBytes b, const char *s) {
 }
 
 static uint8_t authority_sk[32], authority_pk[32];
+// what a server is given: a static key and the certificate issued for it
+static uint8_t static_sk[32], static_pk[32], certificate[SV2_SRI_CERTIFICATE_SIZE];
 
 static void test_keys(void) {
 	uint8_t pk[32], other_sk[32], other_pk[32];
@@ -68,35 +70,89 @@ static void test_keys(void) {
 	CHECK_EQ(sv2_sri_authority_pubkey(NULL, pk), SV2_SRI_ERR_INVALID);
 }
 
-// A responder and an initiator through the three acts.
-static int handshake(struct Sv2SriNoise **server, struct Sv2SriNoise **miner, const uint8_t *pinned) {
+// Issuing a certificate where the authority key is, and checking it where
+// the server is, with nothing but public keys.
+static void test_certificate(void) {
+	uint8_t other_sk[32], other_pk[32], cert[SV2_SRI_CERTIFICATE_SIZE], untouched[SV2_SRI_CERTIFICATE_SIZE];
+	uint8_t zero[32] = {0};
+	uint32_t now = (uint32_t)time(NULL), from = now - 300, until = now + 3600;
+
+	CHECK_EQ(sv2_sri_authority_keypair_generate(static_sk, static_pk), SV2_SRI_OK);
+	CHECK_EQ(sv2_sri_certificate_sign(authority_sk, static_pk, from, until, certificate), SV2_SRI_OK);
+	// version 0, the two times little endian, then the signature
+	CHECK(certificate[0] == 0 && certificate[1] == 0);
+	CHECK_EQ(certificate[2] | certificate[3] << 8 | certificate[4] << 16 | (uint32_t)certificate[5] << 24, from);
+	CHECK_EQ(certificate[6] | certificate[7] << 8 | certificate[8] << 16 | (uint32_t)certificate[9] << 24, until);
+
+	CHECK_EQ(sv2_sri_certificate_verify(certificate, static_pk, authority_pk, now), SV2_SRI_OK);
+	CHECK_EQ(sv2_sri_certificate_verify(certificate, static_pk, authority_pk, from - SV2_SRI_CERTIFICATE_TIME_LEEWAY), SV2_SRI_OK);
+	CHECK_EQ(sv2_sri_certificate_verify(certificate, static_pk, authority_pk, until + SV2_SRI_CERTIFICATE_TIME_LEEWAY), SV2_SRI_OK);
+	// not valid yet, expired
+	CHECK_EQ(sv2_sri_certificate_verify(certificate, static_pk, authority_pk, from - SV2_SRI_CERTIFICATE_TIME_LEEWAY - 1), SV2_SRI_ERR_CERT);
+	CHECK_EQ(sv2_sri_certificate_verify(certificate, static_pk, authority_pk, until + SV2_SRI_CERTIFICATE_TIME_LEEWAY + 1), SV2_SRI_ERR_CERT);
+	// another authority, another server's static key
+	CHECK_EQ(sv2_sri_authority_keypair_generate(other_sk, other_pk), SV2_SRI_OK);
+	CHECK_EQ(sv2_sri_certificate_verify(certificate, static_pk, other_pk, now), SV2_SRI_ERR_CERT);
+	CHECK_EQ(sv2_sri_certificate_verify(certificate, other_pk, authority_pk, now), SV2_SRI_ERR_CERT);
+	// an unknown version, a longer life than was signed, a flipped signature bit
+	memcpy(cert, certificate, sizeof(cert));
+	cert[0] = 1;
+	CHECK_EQ(sv2_sri_certificate_verify(cert, static_pk, authority_pk, now), SV2_SRI_ERR_CERT);
+	memcpy(cert, certificate, sizeof(cert));
+	cert[9] ^= 0x40;
+	CHECK_EQ(sv2_sri_certificate_verify(cert, static_pk, authority_pk, now), SV2_SRI_ERR_CERT);
+	memcpy(cert, certificate, sizeof(cert));
+	cert[SV2_SRI_CERTIFICATE_SIZE - 1] ^= 1;
+	CHECK_EQ(sv2_sri_certificate_verify(cert, static_pk, authority_pk, now), SV2_SRI_ERR_CERT);
+
+	// what is not a key, a period that ends before it starts, and NULL
+	memset(untouched, 0xa5, sizeof(untouched));
+	memcpy(cert, untouched, sizeof(cert));
+	CHECK_EQ(sv2_sri_certificate_sign(zero, static_pk, from, until, cert), SV2_SRI_ERR_INVALID);
+	CHECK_EQ(sv2_sri_certificate_sign(authority_sk, static_pk, until, from, cert), SV2_SRI_ERR_INVALID);
+	CHECK_EQ(sv2_sri_certificate_sign(NULL, static_pk, from, until, cert), SV2_SRI_ERR_INVALID);
+	CHECK_EQ(sv2_sri_certificate_sign(authority_sk, NULL, from, until, cert), SV2_SRI_ERR_INVALID);
+	CHECK_EQ(sv2_sri_certificate_sign(authority_sk, static_pk, from, until, NULL), SV2_SRI_ERR_INVALID);
+	CHECK(memcmp(cert, untouched, sizeof(cert)) == 0);
+	CHECK_EQ(sv2_sri_certificate_verify(NULL, static_pk, authority_pk, now), SV2_SRI_ERR_INVALID);
+	CHECK_EQ(sv2_sri_certificate_verify(certificate, NULL, authority_pk, now), SV2_SRI_ERR_INVALID);
+	CHECK_EQ(sv2_sri_certificate_verify(certificate, static_pk, NULL, now), SV2_SRI_ERR_INVALID);
+}
+
+// A responder on a static key and certificate and an initiator through the
+// three acts.
+static int handshake_with(struct Sv2SriNoise **server, struct Sv2SriNoise **miner, const uint8_t *sk, const uint8_t *cert,
+                          const uint8_t *pinned, uint32_t now) {
 	uint8_t act1[SV2_SRI_ACT1_SIZE], act2[SV2_SRI_ACT2_SIZE];
-	uint32_t now = (uint32_t)time(NULL);
 	int r;
 
-	*server = sv2_sri_noise_responder_new(authority_pk, authority_sk, 3600);
+	*server = sv2_sri_noise_responder_new(sk, cert);
 	*miner = sv2_sri_noise_initiator_new(pinned);
 	if (!*server || !*miner) return SV2_SRI_ERR_INVALID;
 	if ((r = sv2_sri_noise_initiator_step0(*miner, act1)) != SV2_SRI_OK) return r;
-	if ((r = sv2_sri_noise_responder_step1(*server, act1, now, act2)) != SV2_SRI_OK) return r;
+	if ((r = sv2_sri_noise_responder_step1(*server, act1, act2)) != SV2_SRI_OK) return r;
 	return sv2_sri_noise_initiator_step2(*miner, act2, now);
+}
+
+static int handshake(struct Sv2SriNoise **server, struct Sv2SriNoise **miner, const uint8_t *pinned) {
+	return handshake_with(server, miner, static_sk, certificate, pinned, (uint32_t)time(NULL));
 }
 
 static void test_handshake(void) {
 	struct Sv2SriNoise *server, *miner;
-	uint8_t other_sk[32], other_pk[32];
+	uint8_t other_sk[32], other_pk[32], other_cert[SV2_SRI_CERTIFICATE_SIZE], zero[32] = {0};
+	uint32_t now = (uint32_t)time(NULL);
 
+	// the server never had the authority's secret key: a static key and a
+	// certificate are all a responder is made of, and they serve every
+	// connection
 	CHECK_EQ(handshake(&server, &miner, authority_pk), SV2_SRI_OK);
 	CHECK(sv2_sri_noise_is_transport(server));
 	CHECK(sv2_sri_noise_is_transport(miner));
 	CHECK(sv2_sri_noise_is_authenticated(miner));
 	sv2_sri_noise_free(server);
 	sv2_sri_noise_free(miner);
-
-	// no pinned key: any responder, not authenticated
-	CHECK_EQ(handshake(&server, &miner, NULL), SV2_SRI_OK);
-	CHECK(sv2_sri_noise_is_transport(miner));
-	CHECK(!sv2_sri_noise_is_authenticated(miner));
+	CHECK_EQ(handshake(&server, &miner, authority_pk), SV2_SRI_OK);
 	sv2_sri_noise_free(server);
 	sv2_sri_noise_free(miner);
 
@@ -104,15 +160,34 @@ static void test_handshake(void) {
 	CHECK_EQ(sv2_sri_authority_keypair_generate(other_sk, other_pk), SV2_SRI_OK);
 	CHECK_EQ(handshake(&server, &miner, other_pk), SV2_SRI_ERR_CERT);
 	CHECK(!sv2_sri_noise_is_transport(miner));
+	CHECK(!sv2_sri_noise_is_authenticated(miner));
 	sv2_sri_noise_free(server);
 	sv2_sri_noise_free(miner);
 
-	// a key pair that does not match, and a zero validity, make no responder
-	CHECK(sv2_sri_noise_responder_new(other_pk, authority_sk, 3600) == NULL);
-	CHECK(sv2_sri_noise_responder_new(authority_pk, authority_sk, 0) == NULL);
-	CHECK(sv2_sri_noise_responder_new(NULL, authority_sk, 3600) == NULL);
+	// a certificate that has run out, by the miner's clock
+	CHECK_EQ(handshake_with(&server, &miner, static_sk, certificate, authority_pk, now + 2 * 3600), SV2_SRI_ERR_CERT);
+	sv2_sri_noise_free(server);
+	sv2_sri_noise_free(miner);
+
+	// someone else's certificate: it names a static key this server does not hold
+	CHECK_EQ(sv2_sri_certificate_sign(authority_sk, other_pk, now - 300, now + 3600, other_cert), SV2_SRI_OK);
+	CHECK_EQ(handshake_with(&server, &miner, static_sk, other_cert, authority_pk, now), SV2_SRI_ERR_CERT);
+	sv2_sri_noise_free(server);
+	sv2_sri_noise_free(miner);
+	// with its key it is as good as the first
+	CHECK_EQ(handshake_with(&server, &miner, other_sk, other_cert, authority_pk, now), SV2_SRI_OK);
+	sv2_sri_noise_free(server);
+	sv2_sri_noise_free(miner);
+
+	// no key, no session: a responder needs a secret key and a certificate,
+	// an initiator an authority key to pin (there is no unauthenticated mode)
+	CHECK(sv2_sri_noise_responder_new(zero, certificate) == NULL);
+	CHECK(sv2_sri_noise_responder_new(NULL, certificate) == NULL);
+	CHECK(sv2_sri_noise_responder_new(static_sk, NULL) == NULL);
+	CHECK(sv2_sri_noise_initiator_new(NULL) == NULL);
 	sv2_sri_noise_free(NULL);
 	CHECK(!sv2_sri_noise_is_transport(NULL));
+	CHECK(!sv2_sri_noise_is_authenticated(NULL));
 }
 
 // Encrypt `frame` on `from` and hand the wire bytes to `to` in pieces of
@@ -342,6 +417,7 @@ static void test_util(void) {
 
 int main(void) {
 	test_keys();
+	test_certificate();
 	test_handshake();
 	test_transport_and_messages();
 	test_channels();
