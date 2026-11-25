@@ -2,18 +2,20 @@
 #
 # Every suite starts its own tests/fake_bitcoind.py and gateway the same
 # way, relying only on what any DATUM Gateway with an SV2 server needs:
-# its JSON configuration with a stratum_v2 section, an authority key file,
-# and the SV2 port.  The key file is created here (tests/sri/authority_key.py)
-# so the public key is known without reading the gateway's log, readiness
-# is the SV2 port accepting connections, and blocks are what the fake node
-# accepted.  Nothing depends on the gateway's log lines, so the suites run
-# unchanged against another gateway build given as <datum_gateway>.
+# its JSON configuration with a stratum_v2 section, a static key and
+# certificate, and the SV2 port.  They are SRI's development credentials
+# (tests/dev_credentials.sh), so the authority key is known without
+# reading the gateway's log, readiness is the SV2 port accepting
+# connections, and blocks are what the fake node accepted.  Nothing
+# depends on the gateway's log lines, so the suites run unchanged against
+# another gateway build given as <datum_gateway>.
 #
 # A suite sets SUITE, sources this file, calls sri_init "$@", and reports
 # each check with result; it exits 1 if any check failed.
 
 SRI_HERE=$(cd "$(dirname "$0")" && pwd)
 TESTS=$(cd "$SRI_HERE/.." && pwd)
+. "$TESTS/dev_credentials.sh"
 FAILED=0
 
 # result <PASS|FAIL|NOT EXERCISED|INFO> <check> <detail>; INFO records an
@@ -79,12 +81,12 @@ sri_start() {
 	python3 "$TESTS/fake_bitcoind.py" --port $RPC ${1:+--nbits $1} --state "$W/state.json" > "$W/node.log" 2>&1 &
 	NODE_PID=$!
 	wait_for "$W/node.log" listening 300 || exit 1
-	AUTH=$(python3 -I "$SRI_HERE/authority_key.py" "$W/authority.key")
+	AUTH=$SV2_DEV_AUTHORITY
 	cat > "$W/datum.json" <<JSON
 {
 	"bitcoind": { "rpcuser": "x", "rpcpassword": "y", "rpcurl": "http://127.0.0.1:$RPC", "work_update_seconds": 5, "notify_fallback": true },
 	"stratum": { "listen_addr": "127.0.0.1", "listen_port": $V1, "vardiff_min": 1, "max_threads": 1, "max_clients_per_thread": 32, "max_clients": 32 },
-	"stratum_v2": { "listen_addr": "127.0.0.1", "listen_port": $V2, "authority_key_file": "$W/authority.key", "max_threads": 1, "max_clients_per_thread": 32, "max_clients": 32 },
+	"stratum_v2": { "listen_addr": "127.0.0.1", "listen_port": $V2, $SV2_DEV_KEYS, "max_threads": 1, "max_clients_per_thread": 32, "max_clients": 32 },
 	"mining": { "pool_address": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "coinbase_tag_primary": "sv2.cc", "coinbase_tag_secondary": "sri-$SUITE" },
 	"api": { "listen_addr": "127.0.0.1", "listen_port": $API, "admin_password": "" },
 	"logger": { "log_to_console": true, "log_level_console": 1, "log_to_file": false },

@@ -43,14 +43,12 @@
 //
 // The responder keys are plain data, the same as in src/sv2_noise.h but
 // for the static key's ElligatorSwift encoding, which noise_sv2 makes
-// itself.  Since noise_sv2 3.0.0 (stratum-mining/stratum#2497) a responder
-// is built from a static key and a certificate issued for it, and signs
-// nothing: sv2_noise_responder_keys_init() makes the static key and signs
-// the one certificate every handshake presents, and
-// sv2_noise_responder_keys_refresh() signs the next one at half its
-// validity, as the C layer does.  The authority secret is still held here
-// for that; taking it off the gateway is a matter of filling static_sk
-// and cert from a key and certificate issued elsewhere.
+// itself: the static key and the certificate the authority issued for it,
+// never the authority secret.  Since noise_sv2 3.0.0
+// (stratum-mining/stratum#2497) a responder is built from exactly those
+// and signs nothing; sv2_noise_responder_keys_load() fills them from a key
+// file, and the certificate functions are noise_sv2's
+// SignatureNoiseMessage through sv2_sri_certificate_sign() and _verify().
 //
 // An initiator must pin an authority key: noise_sv2 has no unauthenticated
 // handshake any more, so sv2_noise_init_initiator() with a NULL key fails.
@@ -70,13 +68,11 @@
 #define SV2_NOISE_PROTOCOL_NAME "Noise_NX_Secp256k1+EllSwift_ChaChaPoly_SHA256"
 
 typedef struct {
-	unsigned char authority_sk[32];
 	unsigned char authority_pk[32]; // x-only, what miners configure
-	
+
 	unsigned char static_sk[32];
 	unsigned char static_xonly[32]; // what the certificate is about
-	
-	uint32_t cert_validity_seconds;
+
 	uint32_t cert_valid_from;
 	uint32_t cert_not_valid_after;
 	unsigned char cert[SV2_NOISE_CERT_SIZE];
@@ -107,8 +103,13 @@ typedef struct {
 	T_SV2_NOISE_CERT_INFO cert;
 } T_SV2_NOISE;
 
+// As in src/sv2_noise.h
+int sv2_noise_keygen(secp256k1_context *secp, unsigned char sk[32], unsigned char xonly[32]);
+int sv2_noise_pubkey(secp256k1_context *secp, const unsigned char sk[32], unsigned char xonly[32]);
+int sv2_noise_cert_issue(secp256k1_context *secp, const unsigned char authority_sk[32], const unsigned char static_xonly[32], uint32_t valid_from, uint32_t not_valid_after, unsigned char cert[SV2_NOISE_CERT_SIZE]);
+int sv2_noise_cert_verify(secp256k1_context *secp, const unsigned char authority_pk[32], const unsigned char static_xonly[32], const unsigned char cert[SV2_NOISE_CERT_SIZE], uint32_t now);
+int sv2_noise_responder_keys_load(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char authority_pk[32], const unsigned char static_sk[32], const unsigned char cert[SV2_NOISE_CERT_SIZE], uint32_t now);
 int sv2_noise_responder_keys_init(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, const unsigned char *authority_sk, uint32_t cert_validity_seconds, uint32_t now);
-int sv2_noise_responder_keys_refresh(T_SV2_NOISE_RESPONDER_KEYS *keys, secp256k1_context *secp, uint32_t now, bool *renewed);
 
 int sv2_noise_authority_pk_to_base58(const unsigned char pk[32], char *out, size_t out_sz);
 int sv2_noise_authority_pk_from_base58(const char *in, unsigned char pk[32]);

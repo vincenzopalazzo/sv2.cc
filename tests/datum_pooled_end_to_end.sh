@@ -53,6 +53,7 @@ MINER="$2"
 SHARES="${3:-2}"
 BLOCKS="${4:-1}"
 HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/dev_credentials.sh"
 W=$(mktemp -d)
 NODE_PID=""
 POOL_PID=""
@@ -101,7 +102,7 @@ cat > "$W/datum.json" <<JSON
 {
 	"bitcoind": { "rpcuser": "x", "rpcpassword": "y", "rpcurl": "http://127.0.0.1:$RPC", "work_update_seconds": 5, "notify_fallback": true },
 	"stratum": { "listen_addr": "127.0.0.1", "listen_port": $V1, "vardiff_min": 1, "max_threads": 1, "max_clients_per_thread": 8, "max_clients": 8 },
-	"stratum_v2": { "listen_addr": "127.0.0.1", "listen_port": $V2, "authority_key_file": "$W/authority.key", "max_threads": 1, "max_clients_per_thread": 8, "max_clients": 8 },
+	"stratum_v2": { "listen_addr": "127.0.0.1", "listen_port": $V2, $SV2_DEV_KEYS, "max_threads": 1, "max_clients_per_thread": 8, "max_clients": 8 },
 	"mining": { "pool_address": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "coinbase_tag_primary": "sv2.cc", "coinbase_tag_secondary": "pooled" },
 	"api": { "listen_addr": "127.0.0.1", "listen_port": $API, "admin_password": "secret123" },
 	"logger": { "log_to_console": true, "log_level_console": 1, "log_to_file": false },

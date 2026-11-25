@@ -77,7 +77,9 @@ typedef struct {
 	
 	secp256k1_context *secp;
 	T_SV2_NOISE_RESPONDER_KEYS keys;
+	char key_file_refusal[256]; // why the last read of stratum_v2.active_static_key did not pass
 	uint64_t next_cert_check_tsms;
+	uint64_t next_expiry_warn_tsms;
 	
 	// the routine job spread goes channel by channel (V1's goes client by
 	// client); it carries on from this client and channel slot

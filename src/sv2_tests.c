@@ -649,8 +649,7 @@ static void test_noise_handshake(void) {
 	T_SV2_NOISE ni, nr;
 	unsigned char wrong_pk[32];
 	uint32_t now = 1800000000;
-	bool renewed;
-	
+
 	CHECK_EQ_INT(sv2_noise_responder_keys_init(&keys, secp, NULL, 3600, now), SV2_OK);
 	CHECK_EQ_INT(keys.cert_valid_from, now);
 	CHECK_EQ_INT(keys.cert_not_valid_after, now + 3600);
@@ -675,11 +674,10 @@ static void test_noise_handshake(void) {
 		CHECK(memcmp(ni.ck, zero, 32) == 0);
 	}
 	
-	// unauthenticated handshake still yields a working transport
-	CHECK_EQ_INT(run_handshake(secp, &keys, NULL, now, now, &ni, &nr), SV2_OK);
-	CHECK(!ni.cert.authenticated);
-	CHECK(sv2_noise_is_transport(&ni));
-	
+	// there is no handshake without a key to pin
+	CHECK_EQ_INT(sv2_noise_init_initiator(&ni, secp, NULL), SV2_ERR_INVALID);
+	CHECK(!sv2_noise_is_transport(&ni));
+
 	// wrong authority key is rejected by the initiator only
 	memset(wrong_pk, 0x11, 32);
 	wrong_pk[0] = 0x02; // still a valid x coordinate with high probability
@@ -694,16 +692,8 @@ static void test_noise_handshake(void) {
 	CHECK_EQ_INT(run_handshake(secp, &keys, keys.authority_pk, now, now + 3600 + 9, &ni, &nr), SV2_OK);
 	
 	// the responder refuses to use an expired certificate at all
-	CHECK_EQ_INT(run_handshake(secp, &keys, NULL, now + 3601, now, &ni, &nr), SV2_ERR_CERT);
-	
-	// refresh: nothing before half life, a new window after
-	CHECK_EQ_INT(sv2_noise_responder_keys_refresh(&keys, secp, now + 100, &renewed), SV2_OK);
-	CHECK(!renewed);
-	CHECK_EQ_INT(sv2_noise_responder_keys_refresh(&keys, secp, now + 1801, &renewed), SV2_OK);
-	CHECK(renewed);
-	CHECK_EQ_INT(keys.cert_valid_from, now + 1801);
-	CHECK_EQ_INT(run_handshake(secp, &keys, keys.authority_pk, now + 1801, now + 1801, &ni, &nr), SV2_OK);
-	
+	CHECK_EQ_INT(run_handshake(secp, &keys, keys.authority_pk, now + 3601, now, &ni, &nr), SV2_ERR_CERT);
+
 	// a tampered act 2 fails the AEAD, not the signature
 	{
 		unsigned char act1[SV2_NOISE_ACT1_SIZE], act2[SV2_NOISE_ACT2_SIZE];
@@ -718,7 +708,7 @@ static void test_noise_handshake(void) {
 	// state machine refuses out of order calls
 	{
 		unsigned char act1[SV2_NOISE_ACT1_SIZE], act2[SV2_NOISE_ACT2_SIZE];
-		CHECK_EQ_INT(sv2_noise_init_initiator(&ni, secp, NULL), SV2_OK);
+		CHECK_EQ_INT(sv2_noise_init_initiator(&ni, secp, keys.authority_pk), SV2_OK);
 		CHECK_EQ_INT(sv2_noise_initiator_act2(&ni, act2, now), SV2_ERR_STATE);
 		CHECK_EQ_INT(sv2_noise_responder_act2(&ni, act1, act2, now), SV2_ERR_STATE);
 		CHECK_EQ_INT(sv2_noise_init_responder(&nr, secp, &keys), SV2_OK);
@@ -728,11 +718,12 @@ static void test_noise_handshake(void) {
 	// a static key with a matching keypair means initiator sees the same
 	// x-only key the responder signed; derive via a known secret to be sure
 	{
-		unsigned char sk[32];
+		unsigned char sk[32], pk[32];
 		T_SV2_NOISE_RESPONDER_KEYS k2;
 		memset(sk, 0x42, 32);
 		CHECK_EQ_INT(sv2_noise_responder_keys_init(&k2, secp, sk, 60, now), SV2_OK);
-		CHECK(memcmp(k2.authority_sk, sk, 32) == 0);
+		CHECK_EQ_INT(sv2_noise_pubkey(secp, sk, pk), SV2_OK);
+		CHECK(memcmp(k2.authority_pk, pk, 32) == 0);
 		CHECK_EQ_INT(run_handshake(secp, &k2, k2.authority_pk, now, now, &ni, &nr), SV2_OK);
 		CHECK(memcmp(ni.cert.responder_static_xonly, k2.static_xonly, 32) == 0);
 		// an invalid secret key is refused
@@ -779,9 +770,8 @@ static void test_certificates(void) {
 	CHECK_EQ_INT(sv2_noise_cert_verify(secp, auth_pk, static_xonly, bad, now), SV2_ERR_CERT);
 	CHECK_EQ_INT(sv2_noise_cert_issue(secp, auth_sk, static_xonly, now, now - 1, bad), SV2_ERR_INVALID);
 
-	// loaded keys hold no authority secret and handshake as issued
+	// loaded keys handshake as issued
 	CHECK_EQ_INT(sv2_noise_responder_keys_load(&keys, secp, auth_pk, static_sk, cert, now), SV2_OK);
-	CHECK(memcmp(keys.authority_sk, zero, 32) == 0);
 	CHECK(memcmp(keys.authority_pk, auth_pk, 32) == 0);
 	CHECK_EQ_INT(keys.cert_valid_from, now - 600);
 	CHECK_EQ_INT(keys.cert_not_valid_after, now + 3600);
@@ -1015,7 +1005,7 @@ static void test_noise_transport(void) {
 	CHECK_EQ_INT(sv2_noise_encrypt_frame(&ni, frame, 42, wire, sizeof(wire)), SV2_ERR_NONCE);
 	
 	// before the handshake there is no transport
-	CHECK_EQ_INT(sv2_noise_init_initiator(&ni, secp, NULL), SV2_OK);
+	CHECK_EQ_INT(sv2_noise_init_initiator(&ni, secp, keys.authority_pk), SV2_OK);
 	CHECK_EQ_INT(sv2_noise_encrypt_frame(&ni, frame, 42, wire, sizeof(wire)), SV2_ERR_STATE);
 	CHECK_EQ_INT(sv2_noise_read_frame(&ni, wire, 42, plain, sizeof(plain), &out_len, &consumed), SV2_ERR_STATE);
 	
