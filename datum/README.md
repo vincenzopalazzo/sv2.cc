@@ -125,12 +125,14 @@ go on with the same key, so miners keep their configuration: give its 64
 hex digits as `SV2_AUTHORITY_SECRET_KEY`.
 
 Copy the file to the gateway, readable by its owner only (the gateway
-refuses one other users can access), and set `stratum_v2.active_static_key`
+refuses one anyone else can access), and set `stratum_v2.active_static_key`
 to its path. At startup the gateway checks it as a miner will (version,
 validity window, signature by the authority) and refuses to start,
 saying why, if it would not be accepted. The same three values can also
 be given inline as `stratum_v2.static_private_key`, `certificate` and
-`authority_public_key`, which then take precedence over the file. The
+`authority_public_key`, which then take precedence over the file; the
+config file then holds the static key, so keep it readable by its owner
+only as well. The
 authority key miners pin is `authority_public_key` from the config, or
 else the file's; every key file must be signed by it.
 

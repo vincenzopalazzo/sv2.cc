@@ -153,9 +153,9 @@ int sv2_keyfile_read(T_SV2_KEYFILE *kf, const char *path, const char **why) {
 		*why = "it is not a regular file";
 		goto done;
 	}
-	// a static key other users on the host can read or replace is no secret
-	if (st.st_mode & S_IRWXO) {
-		*why = "other users can access the file (chmod 600 it)";
+	// a static key anyone but its owner can read or replace is no secret
+	if (st.st_mode & (S_IRWXG | S_IRWXO)) {
+		*why = "users other than its owner can access the file (chmod 600 it)";
 		goto done;
 	}
 	for (;;) {
