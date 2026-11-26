@@ -35,6 +35,7 @@
 #include "sv2_keyfile.h"
 
 #define FIELD_COUNT 3
+#define UNKNOWN_FIELD (-2)
 
 static const char *const field_names[FIELD_COUNT] = { "static_private_key", "certificate", "authority_public_key" };
 
@@ -68,9 +69,9 @@ static const char *skip_blank(const char *p, const char *end) {
 }
 
 // One line, [p, end): blank, a comment, or name = value.  Returns the field
-// index with its quoted value, FIELD_COUNT for a line to skip (blank, a
-// comment, a name this does not read, whatever its value), or -1 when the
-// line is none of these or a field's value is not a "string".
+// index with its quoted value, FIELD_COUNT for a blank line or a comment,
+// UNKNOWN_FIELD for a name that is not a field, or -1 when the line is none
+// of these or a field's value is not a "string".
 static int parse_line(const char *p, const char *end, const char **value, size_t *value_len) {
 	const char *name, *quote;
 	size_t name_len;
@@ -86,7 +87,7 @@ static int parse_line(const char *p, const char *end, const char **value, size_t
 	for (i = 0; i < FIELD_COUNT; i++) {
 		if (strlen(field_names[i]) == name_len && !memcmp(field_names[i], name, name_len)) field = i;
 	}
-	if (field == FIELD_COUNT) return FIELD_COUNT;
+	if (field == FIELD_COUNT) return UNKNOWN_FIELD;
 
 	p = skip_blank(p + 1, end);
 	if (p == end || *p != '"') return -1;
@@ -111,6 +112,12 @@ int sv2_keyfile_parse(T_SV2_KEYFILE *kf, const char *text, const char **why) {
 		end = strchr(p, '\n');
 		if (!end) end = p + strlen(p);
 		field = parse_line(p, end, &value, &value_len);
+		// sv2-apps refuses unknown fields too: a misspelled name never
+		// drops a check
+		if (field == UNKNOWN_FIELD) {
+			*why = "a line names a field other than static_private_key, certificate and authority_public_key";
+			goto done;
+		}
 		if (field < 0) {
 			*why = "a line is not of the form name = \"value\"";
 			goto done;

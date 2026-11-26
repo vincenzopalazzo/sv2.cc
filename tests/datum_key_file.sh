@@ -78,7 +78,7 @@ refused "\"listen_addr\": \"127.0.0.1\"" "needs a static key and a certificate i
 refused "\"static_private_key\": \"$SV2_DEV_STATIC_KEY\"" "certificate is missing"
 refused "\"active_static_key\": \"$W/none.toml\"" "the file cannot be opened"
 refused "\"active_static_key\": \"$W/open.toml\"" "users other than its owner can access the file"
-refused "\"active_static_key\": \"$W/expired.toml\"" "the certificate is valid from"
+refused "\"active_static_key\": \"$W/expired.toml\"" "the certificate is not valid now: it is valid from"
 refused "\"active_static_key\": \"$W/key1.toml\", \"authority_public_key\": \"$SV2_DEV_AUTHORITY\"" "is not signed by authority $SV2_DEV_AUTHORITY"
 
 cp -p "$W/key1.toml" "$W/key.toml"
@@ -116,5 +116,13 @@ mv "$W/bad.toml" "$W/key.toml"
 wait_log "refused the key file $W/key.toml (certificate is missing)" 900
 miner after_bad "$AUTH" || fail "a miner was refused after a bad key file"
 echo "a bad key file was refused; the renewed certificate stays"
+
+# one out of its window is refused once, not again on every check
+cp -p "$W/expired.toml" "$W/key.toml"
+wait_log "refused the key file $W/key.toml (the certificate is not valid now" 900
+sleep 65
+n=$(grep -c "refused the key file $W/key.toml (the certificate is not valid now" "$W/datum.log")
+[ "$n" -eq 1 ] || fail "the expired key file was refused $n times in two checks"
+echo "an expired key file was refused once"
 
 echo "datum_key_file: all checks passed"
