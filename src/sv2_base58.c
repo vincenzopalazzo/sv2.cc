@@ -36,6 +36,8 @@ static void checksum(const unsigned char *data, size_t len, unsigned char out[CH
 	sv2_crypto_sha256(data, len, once);
 	sv2_crypto_sha256(once, sizeof(once), twice);
 	memcpy(out, twice, CHECKSUM_SIZE);
+	sv2_crypto_memzero(once, sizeof(once));
+	sv2_crypto_memzero(twice, sizeof(twice));
 }
 
 int sv2_base58check_encode(const unsigned char *data, size_t len, char *out, size_t out_sz) {

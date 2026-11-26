@@ -56,7 +56,7 @@ typedef struct {
 int sv2_keyfile_decode(T_SV2_KEYFILE *kf, const char *static_private_key, const char *certificate, const char *authority_public_key, const char **why);
 
 // Parse the text of a key file, or read and parse the file at path, which
-// other users must have no access to.
+// only its owner may access.
 int sv2_keyfile_parse(T_SV2_KEYFILE *kf, const char *text, const char **why);
 int sv2_keyfile_read(T_SV2_KEYFILE *kf, const char *path, const char **why);
 

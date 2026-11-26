@@ -77,7 +77,7 @@ refused "\"authority_key_file\": \"$W/authority.key\"" "authority_key_file and c
 refused "\"listen_addr\": \"127.0.0.1\"" "needs a static key and a certificate issued for it"
 refused "\"static_private_key\": \"$SV2_DEV_STATIC_KEY\"" "certificate is missing"
 refused "\"active_static_key\": \"$W/none.toml\"" "the file cannot be opened"
-refused "\"active_static_key\": \"$W/open.toml\"" "other users can access the file"
+refused "\"active_static_key\": \"$W/open.toml\"" "users other than its owner can access the file"
 refused "\"active_static_key\": \"$W/expired.toml\"" "the certificate is valid from"
 refused "\"active_static_key\": \"$W/key1.toml\", \"authority_public_key\": \"$SV2_DEV_AUTHORITY\"" "is not signed by authority $SV2_DEV_AUTHORITY"
 

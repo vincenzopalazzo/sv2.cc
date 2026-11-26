@@ -870,11 +870,13 @@ static void test_keyfile(void) {
 		close(fd);
 		CHECK_EQ_INT(sv2_keyfile_read(&back, path, &why), SV2_OK);
 		CHECK(memcmp(back.cert, kf.cert, SV2_NOISE_CERT_SIZE) == 0);
-		// not one other users can access
+		// only its owner may access it
 		CHECK(chmod(path, 0644) == 0);
 		CHECK_EQ_INT(sv2_keyfile_read(&back, path, &why), SV2_ERR_INVALID);
-		CHECK(strstr(why, "other users") != NULL);
+		CHECK(strstr(why, "other than its owner") != NULL);
 		CHECK(chmod(path, 0640) == 0);
+		CHECK_EQ_INT(sv2_keyfile_read(&back, path, &why), SV2_ERR_INVALID);
+		CHECK(chmod(path, 0400) == 0);
 		CHECK_EQ_INT(sv2_keyfile_read(&back, path, &why), SV2_OK);
 		unlink(path);
 		CHECK_EQ_INT(sv2_keyfile_read(&back, path, &why), SV2_ERR_INVALID);
