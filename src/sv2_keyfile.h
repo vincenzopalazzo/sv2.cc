@@ -38,8 +38,9 @@
 //                         (sv2_noise_authority_pk_to_base58()), optional
 //
 // either as three values or as the file an `active_static_key` setting
-// points at: TOML, one `name = "value"` per line, `#` comments, other
-// names ignored.  Backend-neutral, and nothing here allocates.
+// points at: TOML, one `name = "value"` per line, `#` comments, and no
+// other names (sv2-apps' StaticKeyFile refuses unknown fields too).
+// Backend-neutral, and nothing here allocates.
 
 #define SV2_KEYFILE_MAX_SIZE 4096
 

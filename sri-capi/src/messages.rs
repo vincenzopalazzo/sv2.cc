@@ -1010,7 +1010,8 @@ pub unsafe extern "C" fn sv2_sri_message_decode(
                     && header.ext_type_without_channel_msg() == 0
                     && msg_type == SV2_SRI_MSG_SETUP_CONNECTION
                     && len > 0
-                    // SAFETY: `len` > 0 readable bytes at `payload`
+                    && !payload.is_null()
+                    // SAFETY: `len` > 0 readable bytes at a non-null `payload`
                     && Protocol::try_from(unsafe { *payload }).is_err() =>
                 {
                     // SAFETY: as above, and the slice from `parse` is gone

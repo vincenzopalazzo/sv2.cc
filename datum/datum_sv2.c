@@ -112,18 +112,19 @@ static void sv2_utc(uint32_t t, char *out, size_t out_sz) {
 	strftime(out, out_sz, "%Y-%m-%d %H:%M:%S UTC", &tm);
 }
 
-// Why a certificate failed sv2_noise_responder_keys_load(), for the operator
+// Why a certificate failed sv2_noise_responder_keys_load(), for the operator.
+// No clock reading: the key file check logs a refusal again only when this
+// changes, and the log line carries the time.
 static void sv2_cert_problem(const unsigned char cert[SV2_NOISE_CERT_SIZE], uint32_t now, char *why, size_t why_sz) {
 	uint32_t valid_from = sv2_get_u32(cert + 2), not_valid_after = sv2_get_u32(cert + 6);
-	char from[32], until[32], clock[32];
+	char from[32], until[32];
 
 	sv2_utc(valid_from, from, sizeof(from));
 	sv2_utc(not_valid_after, until, sizeof(until));
-	sv2_utc(now, clock, sizeof(clock));
 	if (sv2_get_u16(cert) != SV2_NOISE_CERTIFICATE_VERSION) {
 		snprintf(why, why_sz, "the certificate has version %u, not %u", (unsigned)sv2_get_u16(cert), (unsigned)SV2_NOISE_CERTIFICATE_VERSION);
 	} else if (valid_from > not_valid_after || (uint64_t)now + SV2_NOISE_CERT_TIME_LEEWAY < valid_from || now > not_valid_after) {
-		snprintf(why, why_sz, "the certificate is valid from %s until %s and the clock reads %s", from, until, clock);
+		snprintf(why, why_sz, "the certificate is not valid now: it is valid from %s until %s", from, until);
 	} else {
 		snprintf(why, why_sz, "the certificate is not signed by authority %s for this static key", sv2_authority_pk_b58);
 	}

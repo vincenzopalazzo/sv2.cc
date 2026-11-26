@@ -809,10 +809,7 @@ static void test_keyfile(void) {
 		"static_private_key = \"" SRI_DEV_STATIC_KEY "\"\n"
 		"certificate = \"" SRI_DEV_CERTIFICATE "\"\n"
 		"# Optional: the certificate is checked against it\n"
-		"authority_public_key = \"" SRI_DEV_AUTHORITY "\"\n"
-		"listen_address = \"0.0.0.0:3333\"\n"
-		"shares_per_minute = 6.0\n"
-		"server-id = 1\n";
+		"authority_public_key = \"" SRI_DEV_AUTHORITY "\"\n";
 	T_SV2_KEYFILE kf, back;
 	T_SV2_NOISE_RESPONDER_KEYS keys;
 	unsigned char auth_pk[32];
@@ -858,6 +855,10 @@ static void test_keyfile(void) {
 	CHECK(strstr(why, "authority_public_key") != NULL);
 	CHECK_EQ_INT(sv2_keyfile_parse(&back, "certificate = \"" SRI_DEV_CERTIFICATE "\"\ncertificate = \"" SRI_DEV_CERTIFICATE "\"\n", &why), SV2_ERR_INVALID);
 	CHECK(strstr(why, "twice") != NULL);
+	CHECK_EQ_INT(sv2_keyfile_parse(&back, "static_private_key = \"" SRI_DEV_STATIC_KEY "\"\ncertificate = \"" SRI_DEV_CERTIFICATE "\"\nauthority_pubkey = \"" SRI_DEV_AUTHORITY "\"\n", &why), SV2_ERR_INVALID);
+	CHECK(strstr(why, "a field other than") != NULL);
+	CHECK_EQ_INT(sv2_keyfile_parse(&back, "static_private_key = \"" SRI_DEV_STATIC_KEY "\"\ncertificate = \"" SRI_DEV_CERTIFICATE "\"\nlisten_address = 1\n", &why), SV2_ERR_INVALID);
+	CHECK(strstr(why, "a field other than") != NULL);
 	CHECK_EQ_INT(sv2_keyfile_parse(&back, "certificate " SRI_DEV_CERTIFICATE "\n", &why), SV2_ERR_INVALID);
 	CHECK_EQ_INT(sv2_keyfile_parse(&back, "certificate = \"" SRI_DEV_CERTIFICATE "\n", &why), SV2_ERR_INVALID);
 	CHECK_EQ_INT(sv2_keyfile_parse(&back, "certificate = \"" SRI_DEV_CERTIFICATE "\" trailing\n", &why), SV2_ERR_INVALID);

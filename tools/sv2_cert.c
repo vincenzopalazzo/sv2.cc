@@ -24,8 +24,10 @@
 // sv2_cert: issue the static key and certificate a Stratum V2 server
 // presents, where the authority key is kept, so the server never holds the
 // authority secret (sv2-spec 4.8).  The commands, the environment and the
-// files are those of SRI's sv2-certificate, so either tool's output works
-// with either gateway backend and with SRI's Pool and JDC.
+// TOML key file are those of SRI's sv2-certificate, so either tool's key
+// file works with either gateway backend and with SRI's Pool and JDC.
+// sv2-certificate's --env FILE --env-prefix PREFIX output is not here: a
+// DATUM gateway reads the key file or its own config, not variables.
 //
 //   sv2_cert keygen
 //       a new keypair: an authority key to keep offline, or a static key
@@ -60,7 +62,8 @@ static int usage(void) {
 	fprintf(stderr,
 		"usage: sv2_cert keygen\n"
 		"       SV2_AUTHORITY_SECRET_KEY=... sv2_cert issue-certificate --valid-for SECONDS [--valid-from UNIX] [--toml FILE]\n"
-		"       sv2_cert inspect-certificate CERTIFICATE\n");
+		"       sv2_cert inspect-certificate CERTIFICATE\n"
+		"--toml writes sv2-certificate's key file; its --env output is not supported\n");
 	return 2;
 }
 
