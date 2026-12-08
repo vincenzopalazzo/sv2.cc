@@ -267,7 +267,7 @@ static int handle_frame(T_MINER *m, const unsigned char *frame, uint32_t len) {
 				slot->active = true;
 				m->activations++;
 				sv2_share_hex(p.prev_hash, 32, hex);
-				sv2_tool_log("SetNewPrevHash activates job %u on %s", p.job_id, hex);
+				sv2_tool_log("SetNewPrevHash activates job %u channel=%08x on %s", p.job_id, p.channel_id, hex);
 			} else {
 				sv2_tool_log("SetNewPrevHash for unknown job %u", p.job_id);
 			}
@@ -536,6 +536,7 @@ static int mine_and_submit(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job) {
 		s.ntime = ntime;
 		s.version = version;
 		s.extranonce = sv2_bytes(extranonce, m->extranonce_size);
+		sv2_tool_log("SubmitSharesExtended seq=%u job=%u channel=%08x", s.sequence_number, s.job_id, s.channel_id);
 		return sv2_tool_send_frame(c, ENC_BUF(c), (uint32_t)sv2_msg_submit_shares_extended_encode(ENC_BUF(c), ENC_CAP(c), &s));
 	} else {
 		T_SV2_MSG_SUBMIT_SHARES_STANDARD s;
@@ -545,6 +546,7 @@ static int mine_and_submit(T_SV2_TOOL_CONN *c, T_MINER *m, T_MINER_JOB *job) {
 		s.nonce = nonce;
 		s.ntime = ntime;
 		s.version = version;
+		sv2_tool_log("SubmitSharesStandard seq=%u job=%u channel=%08x", s.sequence_number, s.job_id, s.channel_id);
 		return sv2_tool_send_frame(c, ENC_BUF(c), (uint32_t)sv2_msg_submit_shares_standard_encode(ENC_BUF(c), ENC_CAP(c), &s));
 	}
 }
