@@ -1,5 +1,13 @@
 # sv2.cc
 
+> **sv2.cc was the learning path to [libsv2](https://github.com/vincenzopalazzo/libsv2).**
+> This is where I learned Stratum V2 by building it: the protocol core, the
+> pool and miner simulators, the interop tests against SRI's crates, the
+> key files and the DATUM Gateway integration all started here. The C
+> library that came out of it is libsv2, MIT licensed, and it is what DATUM
+> Gateway's Stratum V2 server builds on. New work on the library goes to
+> libsv2; this repository stays as the lab, with its history.
+
 Stratum V2 in C, written to drop into [DATUM Gateway](https://github.com/OCEAN-xyz/datum_gateway)
 and to be portable enough for the [Bitaxe](https://github.com/bitaxeorg/ESP-Miner).
 
