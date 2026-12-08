@@ -208,7 +208,40 @@ PBLK=$(pool_state 's["blocks"]')
 NBLK=$(python3 -c "import json; print(len(json.load(open('$W/node.json'))['blocks']))")
 [ "$REJ" -eq 0 ] || fail "pool rejected $REJ shares: $(pool_state 's["reject_reasons"]')"
 [ "$ACC" -ge $((SHARES + BLOCKS + 1)) ] || fail "pool accepted only $ACC shares"
-! grep -qiE "share rejected|rejected share|SubmitSharesError" "$W/miner.log" || fail "the gateway rejected shares from the miner"
+# A share the miner sends just as a block moves the chain on reaches the
+# gateway after the new SetNewPrevHash, and stale-share is the right answer
+# to it.  That is the one reject that passes, and only for a share whose
+# channel logged a SetNewPrevHash between the share and its answer
+# (sv2_miner_sim abandons a scan the moment it reads one, so it never sends
+# work it already knows is stale).  Any other reject is a failure.
+REJECTS=$(python3 - "$W/miner.log" <<'EOF'
+import re, sys
+prevhashes, sent, stale, bad = {}, {}, 0, []
+for line in open(sys.argv[1], errors="replace"):
+	m = re.search(r"SetNewPrevHash activates job \d+ channel=([0-9a-f]+) ", line)
+	if m:
+		prevhashes[m.group(1)] = prevhashes.get(m.group(1), 0) + 1
+		continue
+	m = re.search(r"SubmitShares(?:Extended|Standard) seq=(\d+) job=\d+ channel=([0-9a-f]+)", line)
+	if m:
+		sent[(m.group(2), m.group(1))] = prevhashes.get(m.group(2), 0)
+		continue
+	m = re.search(r"SubmitSharesError seq=(\d+): (\S+) channel=([0-9a-f]+)", line)
+	if m:
+		seq, code, channel = m.groups()
+		if code == "stale-share" and (channel, seq) in sent and prevhashes.get(channel, 0) > sent[(channel, seq)]:
+			stale += 1
+			continue
+	if re.search(r"share rejected|rejected share|SubmitSharesError", line, re.I):
+		bad.append(line.strip())
+print(stale, len(bad))
+for line in bad[:5]:
+	print("  " + line)
+EOF
+)
+STALE=$(echo "$REJECTS" | head -n 1 | cut -d' ' -f1)
+[ "$(echo "$REJECTS" | head -n 1 | cut -d' ' -f2)" = 0 ] || fail "the gateway rejected shares from the miner:
+$(echo "$REJECTS" | tail -n +2)"
 [ "$PBLK" -ge "$BLOCKS" ] || fail "pool saw $PBLK blocks, expected at least $BLOCKS"
 [ "$NBLK" -eq "$PBLK" ] || fail "node accepted $NBLK blocks but the pool was told of $PBLK"
 [ "$(pool_state 'sorted(s["users"]) == sorted('"$USERS"') and sum(s["users"].values())')" = "$ACC" ] || fail "pool did not credit every share to $USERS: $(pool_state 's["users"]')"
@@ -222,3 +255,4 @@ PREFIXES=$(pool_state '" ".join(sorted(set(x["user"] + "=" + x["extranonce1"] fo
 GW_ACC=$(curl -s "http://127.0.0.1:$API/v1/decentralized_client_stats" | python3 -c 'import json,sys; print(json.load(sys.stdin)["acceptedShares"])')
 [ "$GW_ACC" -eq "$ACC" ] || fail "gateway counts $GW_ACC pool-accepted shares, the pool accepted $ACC"
 echo "datum pooled end-to-end: $ACC SV2 shares accepted by the DATUM pool ($PBLK blocks, coinbase types $(pool_state 's["coinbase_ids"]')), $(pool_state 's["jobs_validated"]') templates validated, $CHANNELS channel(s) on one connection: $(pool_state 's["users"]')"
+[ "$STALE" -eq 0 ] || echo "  $STALE share(s) sent as a block moved the chain on, answered stale-share as they should be"
