@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Public SV2 endpoint report</title>
+<meta name="claude:search" content="A one-page report on who connected to a public Stratum V2 mining endpoint backed by a DATUM gateway: SV2 sessions per day, TCP connections, open channels, client types and outside operators, with a legend of the key figures and a glossary of the terms. Charts and short tables in black, grey and one yellow accent.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1a1a19);--ink:light-dark(#111,#f2f2ee);--mute:light-dark(#5b5b57,#a9a9a3);--plane:light-dark(#d8d8d4,#2a2a28);--line:light-dark(#c4c4bf,#3a3a37);--acc:#ffe600;--s0:light-dark(#111,#f2f2ee);--s1:#ffe600;--s2:light-dark(#7a7a75,#9a9a94);--s3:light-dark(#fff,#55554f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-weight:500;font-size:clamp(30px,4.4vw,50px);line-height:1.05;margin:0 0 14px;max-width:22ch}
+h2{font-weight:500;font-size:22px;line-height:1.2;margin:0 0 6px}
+p{max-width:68ch;margin:0 0 12px}
+.meta{color:var(--mute);font-size:14px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:1px;background:var(--line);border:1px solid var(--line);margin-top:28px}
+.figs div{background:var(--bg);padding:16px}
+.figs b{display:block;font-size:clamp(28px,3.4vw,40px);font-weight:500;line-height:1.1;font-variant-numeric:tabular-nums}
+.figs span{color:var(--mute);font-size:14px}
+.figs .hot{background:var(--acc);color:#111}.figs .hot span{color:#111}
+.plane{background:var(--plane)}
+.chart{position:relative;margin-top:14px}
+.chart svg{display:block;width:100%;height:auto;overflow:visible}
+.chart text{fill:var(--mute);font:13px "Hanken Grotesk",system-ui,sans-serif}
+.chart .grid line{stroke:var(--line)}
+.read{min-height:1.6em;font-size:14px;color:var(--mute);font-variant-numeric:tabular-nums}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--mute);margin:8px 0 0;padding:0;list-style:none}
+.key i{display:inline-block;width:11px;height:11px;margin-right:6px;vertical-align:-1px;border:1px solid var(--line)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:clamp(24px,4vw,56px)}
+.row{display:grid;grid-template-columns:minmax(0,15em) minmax(0,1fr) 4.5em;gap:10px;align-items:center;font-size:14px;padding:3px 0}
+.row .bar{height:12px;background:var(--plane)}.row .bar i{display:block;height:100%;background:var(--ink)}
+.row b{font-weight:500;text-align:right;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:500;color:var(--mute)}
+dl{margin:0}dt{font-weight:500;margin-top:12px}dd{margin:2px 0 0;color:var(--mute);max-width:80ch}
+.legend{margin-top:18px}.legend summary{cursor:pointer;font-weight:500;padding:10px 0;min-height:44px}
+.legend dd,.gloss dd{color:var(--ink);opacity:.82}
+.gloss{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:0 clamp(24px,4vw,48px)}
+.gloss dt{margin-top:14px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.row{grid-template-columns:minmax(0,1fr) 4em}.row .bar{grid-column:1/-1;order:3}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band"><div class="wrap">
+<h1>Three outside operators have mined through the public SV2 endpoint since 2 Nov</h1>
+<p>A public Stratum V2 endpoint, reachable as mineonsv2.hedwig.sh and sv2.devcrew.cc on port 3336, sits in front of a DATUM gateway that mines on OCEAN. This page counts who connected to it, from the gateway's own log and the logs of the two entry relays.</p>
+<p class="meta">Data from 2 Nov to 15 Dec 2026, 09:25 UTC.</p>
+<div class="figs">
+<div><b>1,456</b><span>SV2 sessions on the gateway, 504 of them with an SV2 handshake</span></div>
+<div><b>10,144</b><span>TCP connections at the two entries, 94% from our home network</span></div>
+<div><b>106</b><span>outside addresses that knocked</span></div>
+<div class="hot"><b>28</b><span>sessions by 3 outside mining operators</span></div>
+<div><b>463</b><span>sessions by our own miners</span></div>
+</div>
+<details class="legend" open>
+<summary>What the numbers mean</summary>
+<dl>
+<dt>SV2 sessions on the gateway: 1,456</dt><dd>Every connection the DATUM gateway accepted on its Stratum V2 port, whatever happened next. 504 of them completed the SV2 handshake, so they were real SV2 clients. The other 952 sent nothing, sent bytes that are not SV2 (often a Stratum V1 miner pointed at the SV2 port), or were short probes.</dd>
+<dt>TCP connections at the two entries: 10,144</dt><dd>Every connection to port 3336 on either public name, counted by the relays before the gateway. One connection becomes at most one session, and many never do: 1,441 found the relay's tunnel down, and others passed the relay while the gateway was not accepting. 9,490 (94%) came from our home network, mostly Bitaxes dialling again after a drop.</dd>
+<dt>Outside addresses that knocked: 106</dt><dd>Distinct IP addresses, other than our home address, that opened at least one TCP connection. Most of them never spoke SV2.</dd>
+<dt>Sessions by outside mining operators: 28</dt><dd>Sessions from outside addresses that completed the handshake as a miner or a mining proxy. Sessions from the same address are one operator; the table below lists them.</dd>
+<dt>Sessions by our own miners: 463</dt><dd>Sessions of our two Bitaxes and other miners on our home network. A Bitaxe opens a new session each time it reconnects, so this counts reconnects, not machines.</dd>
+</dl>
+</details>
+</div></header>
+
+<section class="band plane"><div class="wrap">
+<h2>SV2 sessions per day</h2>
+<p>A session is one connection accepted by the gateway. Outside miners are few and recent; most sessions are our own Bitaxes reconnecting, our tests, and scanners.</p>
+<ul class="key" id="k1"></ul>
+<div class="chart" id="c1"><svg role="img" aria-label="Stacked bars of SV2 sessions per day, by group"></svg></div>
+<div class="read" id="r1">Point at a day to read its numbers.</div>
+</div></section>
+
+<section class="band"><div class="wrap two">
+<div>
+<h2>TCP connections per day</h2>
+<p>Everything that reached port 3336 on either entry. 94% came from our home network: Bitaxes retrying and our own tests. The peak, 7 Nov with 5,176 connections, was ours too: 4,971 of that day's connections passed the relay but the gateway logged 0 sessions: a client on our home network kept dialling while the gateway was not accepting connections. On 23 Nov, 978 connections found the relay's tunnel down because the gateway host was off; 1,441 did over the whole period.</p>
+<ul class="key" id="k2"></ul>
+<div class="chart" id="c2"><svg role="img" aria-label="Stacked bars of TCP connections per day, from home and from outside"></svg></div>
+<div class="read" id="r2">Point at a day to read its numbers.</div>
+</div>
+<div>
+<h2>Channels open on the gateway</h2>
+<p>Highest count in each hour, from the gateway's stats line every five minutes. Gaps are hours with no stats, such as gateway restarts.</p>
+<div class="chart" id="c3"><svg role="img" aria-label="Line of open channels per hour"></svg></div>
+<div class="read" id="r3">Point at the line to read an hour.</div>
+</div>
+</div></section>
+
+<section class="band plane"><div class="wrap">
+<h2>Outside operators</h2>
+<p>Each row is one outside address that opened mining sessions. Names are letters, not addresses. "Most channels" is the highest count on one connection; Operator C's SRI proxy reached the gateway's limit of 64 on 10 Dec, which was raised to 256 that day.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Operator</th><th>Clients (sessions)</th><th>First seen</th><th>Last seen</th><th>Sessions</th><th>Longest session</th><th>Most channels</th><th>Entry</th></tr></thead>
+<tbody><tr><td>Operator A</td><td>SRI translator proxy (8), NerdAxeGamma (outside) (1)</td><td>2 Nov</td><td>3 Nov</td><td>9</td><td>2 h 13 min</td><td>1</td><td>mineonsv2.hedwig.sh</td></tr><tr><td>Operator B</td><td>Braiins (outside) (1)</td><td>23 Nov</td><td>23 Nov</td><td>1</td><td>3 h 12 min</td><td>1</td><td>mineonsv2.hedwig.sh</td></tr><tr><td>Operator C</td><td>SRI translator proxy (14), NerdAxeGamma (outside) (4)</td><td>9 Dec</td><td>15 Dec</td><td>18</td><td>4 d 9 h</td><td>64</td><td>mineonsv2.hedwig.sh, sv2.devcrew.cc</td></tr></tbody>
+</table></div>
+</div></section>
+
+<section class="band"><div class="wrap two">
+<div>
+<h2>Who connected</h2>
+<p>Sessions by client type over the whole period.</p>
+<div class="row"><span>No handshake (scanners)</span><span class="bar"><i style="width:100.0%"></i></span><b>430</b></div><div class="row"><span>Bitaxe trre (ours)</span><span class="bar"><i style="width:80.0%"></i></span><b>344</b></div><div class="row"><span>Non-SV2 bytes from home</span><span class="bar"><i style="width:62.3%"></i></span><b>268</b></div><div class="row"><span>Non-SV2 bytes from outside</span><span class="bar"><i style="width:29.5%"></i></span><b>127</b></div><div class="row"><span>TCP probes from home</span><span class="bar"><i style="width:29.3%"></i></span><b>126</b></div><div class="row"><span>Bitaxe balcony (ours)</span><span class="bar"><i style="width:27.0%"></i></span><b>116</b></div><div class="row"><span>SRI translator proxy</span><span class="bar"><i style="width:5.1%"></i></span><b>22</b></div><div class="row"><span>sv2.cc tests (ours)</span><span class="bar"><i style="width:3.0%"></i></span><b>13</b></div><div class="row"><span>NerdAxeGamma (outside)</span><span class="bar"><i style="width:1.2%"></i></span><b>5</b></div><div class="row"><span>Other home miners</span><span class="bar"><i style="width:0.7%"></i></span><b>3</b></div><div class="row"><span>Braiins (outside)</span><span class="bar"><i style="width:0.2%"></i></span><b>1</b></div><div class="row"><span>Scanner (odd vendor)</span><span class="bar"><i style="width:0.2%"></i></span><b>1</b></div>
+</div>
+<div>
+<h2>How our miners' sessions ended</h2>
+<p>A Bitaxe that hears nothing for 180 seconds drops the connection and dials again, so slow template delivery from our node shows up as closes by the client. One Bitaxe was broken from 28 Nov to 11 Dec and was kicked every two hours for sending no shares.</p>
+<div class="row"><span>Closed by the client</span><span class="bar"><i style="width:100.0%"></i></span><b>199</b></div><div class="row"><span>Kicked: no shares for 2 hours</span><span class="bar"><i style="width:61.3%"></i></span><b>122</b></div><div class="row"><span>Dropped: pool link lost</span><span class="bar"><i style="width:56.8%"></i></span><b>113</b></div><div class="row"><span>Gateway restart</span><span class="bar"><i style="width:13.6%"></i></span><b>27</b></div><div class="row"><span>Still open</span><span class="bar"><i style="width:1.0%"></i></span><b>2</b></div>
+</div>
+</div></section>
+
+<section class="band"><div class="wrap">
+<h2>Terms used on this page</h2>
+<dl class="gloss">
+<dt>Stratum V2 (SV2)</dt><dd>The newer mining protocol between miners and pools: binary, encrypted (Noise), with channels. Stratum V1 is the older text protocol most miners still speak.</dd>
+<dt>DATUM gateway</dt><dd>OCEAN's software that builds block templates from the miner's own Bitcoin node and hands work to miners. Here it also speaks SV2 to miners.</dd>
+<dt>OCEAN</dt><dd>The mining pool the gateway sends shares to.</dd>
+<dt>Entry, relay</dt><dd>The public names miners dial: mineonsv2.hedwig.sh (a VPS) and sv2.devcrew.cc (a small relay host). Each runs haproxy and passes connections down an SSH tunnel to the gateway at home.</dd>
+<dt>TCP connection</dt><dd>One connection to port 3336 at an entry, logged by haproxy when it closes.</dd>
+<dt>Session</dt><dd>One connection that the gateway accepted. It ends when either side closes it.</dd>
+<dt>Handshake</dt><dd>The SV2 SetupConnection message, after the encrypted channel is set up. The client says who it is (its vendor string, such as bitaxe or SRI) and what it supports.</dd>
+<dt>Channel</dt><dd>A stream of mining work inside a session. A single miner opens one; a proxy opens one per machine behind it, so one session can carry many.</dd>
+<dt>Most channels</dt><dd>The highest number of channels seen open at once on one session.</dd>
+<dt>SRI translator proxy</dt><dd>The Stratum V2 Reference Implementation's proxy: it takes Stratum V1 miners on one side and speaks SV2 to the pool on the other.</dd>
+<dt>Bitaxe, NerdAxe Gamma, Braiins OS</dt><dd>Miners and miner firmware that can speak SV2 themselves: Bitaxe and NerdAxe are small open-source miners; Braiins OS runs on larger ASICs.</dd>
+<dt>Our miners, our tests and probes</dt><dd>Anything from our home address: the two Bitaxes, other home miners, test clients of the sv2.cc library, plain TCP checks of the endpoint and miners pointed at it with the wrong protocol.</dd>
+<dt>Outside miners, outside operators</dt><dd>Clients from any other address that completed the handshake as a miner or proxy. Each address that did is one operator, named by letter.</dd>
+<dt>Outside noise</dt><dd>Connections from other addresses that never completed a handshake: port scanners, or Stratum V1 miners and bots sending bytes that are not SV2.</dd>
+<dt>Non-SV2 bytes</dt><dd>The gateway read data that is not an SV2 frame (logged as error -4) and closed the connection. Usually a Stratum V1 miner on the SV2 port.</dd>
+<dt>Kicked: no shares for 2 hours</dt><dd>The gateway closes a session whose channels have sent no share for two hours.</dd>
+<dt>Kicked: no handshake in 15 s</dt><dd>The gateway closes a connection that has not finished the handshake within 15 seconds.</dd>
+<dt>Dropped: pool link lost</dt><dd>The gateway lost its connection to OCEAN and closed its miners' sessions until the link came back.</dd>
+<dt>Gateway restart</dt><dd>The gateway was restarted, which ends every open session.</dd>
+<dt>Closed by the client</dt><dd>The miner or proxy closed the session itself, for example a Bitaxe that heard nothing for 180 seconds.</dd>
+</dl>
+</div></section>
+
+<footer class="band plane"><div class="wrap">
+<h2>Method</h2>
+<dl>
+<dt>Sources</dt><dd>The gateway's log (connections, handshakes with the client's vendor string, channel opens, closes and their reason, channel counts every five minutes) and the haproxy logs of the two entries: the VPS behind mineonsv2.hedwig.sh since 2 Nov and the relay behind sv2.devcrew.cc since 9 Dec. Haproxy writes a line when a connection closes, so connections still open are not in the TCP counts.</dd>
+<dt>Matching</dt><dd>Each gateway session is paired with the entry connection that carried it, by time (within three seconds). "Home" is the address our own Bitaxes connect from.</dd>
+<dt>Privacy</dt><dd>No IP address, bitcoin address or outside worker name is in this page. Outside addresses are counted, and those that mined are named by letter.</dd>
+<dt>Generated</dt><dd>15 Dec 2026, 09:25 UTC, by a script that reads the logs only.</dd>
+</dl>
+</div></footer>
+
+<script id="data" type="application/json">{"daily": [{"d": "2026-11-02", "Our miners": 4, "Outside miners": 3, "Our tests and probes": 7, "Outside noise": 23}, {"d": "2026-11-03", "Our miners": 4, "Outside miners": 6, "Our tests and probes": 5, "Outside noise": 19}, {"d": "2026-11-04", "Our miners": 1, "Outside miners": 0, "Our tests and probes": 0, "Outside noise": 43}, {"d": "2026-11-05", "Our miners": 5, "Outside miners": 0, "Our tests and probes": 1, "Outside noise": 12}, {"d": "2026-11-06", "Our miners": 2, "Outside miners": 0, "Our tests and probes": 4, "Outside noise": 1}, {"d": "2026-11-08", "Our miners": 1, "Outside miners": 0, "Our tests and probes": 0, "Outside noise": 48}, {"d": "2026-11-09", "Our miners": 4, "Outside miners": 0, "Our tests and probes": 273, "Outside noise": 6}, {"d": "2026-11-10", "Our miners": 2, "Outside miners": 0, "Our tests and probes": 0, "Outside noise": 4}, {"d": "2026-11-11", "Our miners": 6, "Outside miners": 0, "Our tests and probes": 4, "Outside noise": 2}, {"d": "2026-11-12", "Our miners": 2, "Outside miners": 0, "Our tests and probes": 2, "Outside noise": 4}, {"d": "2026-11-13", "Our miners": 10, "Outside miners": 0, "Our tests and probes": 8, "Outside noise": 42}, {"d": "2026-11-14", "Our miners": 2, "Outside miners": 0, "Our tests and probes": 0, "Outside noise": 6}, {"d": "2026-11-15", "Our miners": 4, "Outside miners": 0, "Our tests and probes": 3, "Outside noise": 3}, {"d": "2026-11-16", "Our miners": 6, "Outside miners": 0, "Our tests and probes": 4, "Outside noise": 3}, {"d": "2026-11-17", "Our miners": 4, "Outside miners": 0, "Our tests and probes": 2, "Outside noise": 2}, {"d": "2026-11-18", "Our miners": 11, "Outside miners": 0, "Our tests and probes": 4, "Outside noise": 4}, {"d": "2026-11-19", "Our miners": 10, "Outside miners": 0, "Our tests and probes": 6, "Outside noise": 9}, {"d": "2026-11-20", "Our miners": 12, "Outside miners": 0, "Our tests and probes": 12, "Outside noise": 13}, {"d": "2026-11-21", "Our miners": 16, "Outside miners": 0, "Our tests and probes": 11, "Outside noise": 8}, {"d": "2026-11-22", "Our miners": 0, "Outside miners": 0, "Our tests and probes": 0, "Outside noise": 4}, {"d": "2026-11-23", "Our miners": 6, "Outside miners": 1, "Our tests and probes": 3, "Outside noise": 5}, {"d": "2026-11-24", "Our miners": 8, "Outside miners": 0, "Our tests and probes": 1, "Outside noise": 16}, {"d": "2026-11-25", "Our miners": 26, "Outside miners": 0, "Our tests and probes": 4, "Outside noise": 48}, {"d": "2026-11-26", "Our miners": 4, "Outside miners": 0, "Our tests and probes": 0, "Outside noise": 13}, {"d": "2026-11-27", "Our miners": 3, "Outside miners": 0, "Our tests and probes": 2, "Outside noise": 5}, {"d": "2026-11-28", "Our miners": 0, "Outside miners": 0, "Our tests and probes": 0, "Outside noise": 4}, {"d": "2026-11-29", "Our miners": 11, "Outside miners": 0, "Our tests and probes": 2, "Outside noise": 2}, {"d": "2026-11-30", "Our miners": 13, "Outside miners": 0, "Our tests and probes": 2, "Outside noise": 5}, {"d": "2026-12-01", "Our miners": 12, "Outside miners": 0, "Our tests and probes": 0, "Outside noise": 2}, {"d": "2026-12-02", "Our miners": 14, "Outside miners": 0, "Our tests and probes": 3, "Outside noise": 2}, {"d": "2026-12-03", "Our miners": 14, "Outside miners": 0, "Our tests and probes": 1, "Outside noise": 4}, {"d": "2026-12-04", "Our miners": 14, "Outside miners": 0, "Our tests and probes": 3, "Outside noise": 4}, {"d": "2026-12-05", "Our miners": 63, "Outside miners": 0, "Our tests and probes": 12, "Outside noise": 3}, {"d": "2026-12-06", "Our miners": 41, "Outside miners": 0, "Our tests and probes": 1, "Outside noise": 36}, {"d": "2026-12-07", "Our miners": 16, "Outside miners": 0, "Our tests and probes": 1, "Outside noise": 5}, {"d": "2026-12-08", "Our miners": 13, "Outside miners": 0, "Our tests and probes": 2, "Outside noise": 5}, {"d": "2026-12-09", "Our miners": 27, "Outside miners": 9, "Our tests and probes": 19, "Outside noise": 16}, {"d": "2026-12-10", "Our miners": 13, "Outside miners": 9, "Our tests and probes": 2, "Outside noise": 24}, {"d": "2026-12-11", "Our miners": 15, "Outside miners": 0, "Our tests and probes": 0, "Outside noise": 8}, {"d": "2026-12-12", "Our miners": 26, "Outside miners": 0, "Our tests and probes": 0, "Outside noise": 80}, {"d": "2026-12-13", "Our miners": 12, "Outside miners": 0, "Our tests and probes": 0, "Outside noise": 11}, {"d": "2026-12-14", "Our miners": 2, "Outside miners": 0, "Our tests and probes": 0, "Outside noise": 2}, {"d": "2026-12-15", "Our miners": 4, "Outside miners": 0, "Our tests and probes": 3, "Outside noise": 2}], "tcp": [{"d": "2026-11-02", "From home": 18, "From outside": 27}, {"d": "2026-11-03", "From home": 49, "From outside": 25}, {"d": "2026-11-04", "From home": 1, "From outside": 43}, {"d": "2026-11-05", "From home": 23, "From outside": 12}, {"d": "2026-11-06", "From home": 672, "From outside": 2}, {"d": "2026-11-07", "From home": 5174, "From outside": 2}, {"d": "2026-11-08", "From home": 769, "From outside": 51}, {"d": "2026-11-09", "From home": 277, "From outside": 8}, {"d": "2026-11-10", "From home": 2, "From outside": 4}, {"d": "2026-11-11", "From home": 26, "From outside": 5}, {"d": "2026-11-12", "From home": 24, "From outside": 4}, {"d": "2026-11-13", "From home": 98, "From outside": 42}, {"d": "2026-11-14", "From home": 2, "From outside": 6}, {"d": "2026-11-15", "From home": 23, "From outside": 3}, {"d": "2026-11-16", "From home": 22, "From outside": 3}, {"d": "2026-11-17", "From home": 52, "From outside": 5}, {"d": "2026-11-18", "From home": 51, "From outside": 4}, {"d": "2026-11-19", "From home": 36, "From outside": 48}, {"d": "2026-11-20", "From home": 172, "From outside": 13}, {"d": "2026-11-21", "From home": 237, "From outside": 8}, {"d": "2026-11-22", "From home": 0, "From outside": 4}, {"d": "2026-11-23", "From home": 995, "From outside": 6}, {"d": "2026-11-24", "From home": 11, "From outside": 16}, {"d": "2026-11-25", "From home": 50, "From outside": 48}, {"d": "2026-11-26", "From home": 4, "From outside": 13}, {"d": "2026-11-27", "From home": 11, "From outside": 5}, {"d": "2026-11-28", "From home": 0, "From outside": 4}, {"d": "2026-11-29", "From home": 25, "From outside": 2}, {"d": "2026-11-30", "From home": 29, "From outside": 5}, {"d": "2026-12-01", "From home": 12, "From outside": 2}, {"d": "2026-12-02", "From home": 55, "From outside": 2}, {"d": "2026-12-03", "From home": 41, "From outside": 4}, {"d": "2026-12-04", "From home": 27, "From outside": 4}, {"d": "2026-12-05", "From home": 200, "From outside": 4}, {"d": "2026-12-06", "From home": 58, "From outside": 36}, {"d": "2026-12-07", "From home": 36, "From outside": 5}, {"d": "2026-12-08", "From home": 20, "From outside": 5}, {"d": "2026-12-09", "From home": 109, "From outside": 38}, {"d": "2026-12-10", "From home": 19, "From outside": 33}, {"d": "2026-12-11", "From home": 15, "From outside": 8}, {"d": "2026-12-12", "From home": 26, "From outside": 80}, {"d": "2026-12-13", "From home": 12, "From outside": 11}, {"d": "2026-12-14", "From home": 2, "From outside": 2}, {"d": "2026-12-15", "From home": 5, "From outside": 2}], "chan": [["2026-11-02T17:00:00Z", 0], ["2026-11-02T20:00:00Z", 2], ["2026-11-02T21:00:00Z", 2], ["2026-11-02T22:00:00Z", 2], ["2026-11-03T07:00:00Z", 0], ["2026-11-03T08:00:00Z", 0], ["2026-11-03T14:00:00Z", 0], ["2026-11-05T20:00:00Z", 0], ["2026-11-09T10:00:00Z", 2], ["2026-11-09T11:00:00Z", 2], ["2026-11-09T12:00:00Z", 2], ["2026-11-09T13:00:00Z", 2], ["2026-11-09T14:00:00Z", 2], ["2026-11-09T15:00:00Z", 2], ["2026-11-09T16:00:00Z", 2], ["2026-11-09T17:00:00Z", 2], ["2026-11-09T18:00:00Z", 2], ["2026-11-09T19:00:00Z", 2], ["2026-11-09T20:00:00Z", 2], ["2026-11-09T21:00:00Z", 2], ["2026-11-09T22:00:00Z", 2], ["2026-11-09T23:00:00Z", 2], ["2026-11-10T00:00:00Z", 2], ["2026-11-10T01:00:00Z", 2], ["2026-11-10T02:00:00Z", 2], ["2026-11-10T03:00:00Z", 2], ["2026-11-10T04:00:00Z", 2], ["2026-11-10T05:00:00Z", 2], ["2026-11-10T06:00:00Z", 2], ["2026-11-10T07:00:00Z", 2], ["2026-11-10T08:00:00Z", 2], ["2026-11-10T09:00:00Z", 2], ["2026-11-10T10:00:00Z", 2], ["2026-11-10T11:00:00Z", 2], ["2026-11-10T12:00:00Z", 2], ["2026-11-10T13:00:00Z", 2], ["2026-11-10T14:00:00Z", 2], ["2026-11-10T15:00:00Z", 2], ["2026-11-10T16:00:00Z", 2], ["2026-11-10T17:00:00Z", 2], ["2026-11-10T18:00:00Z", 2], ["2026-11-10T19:00:00Z", 2], ["2026-11-10T20:00:00Z", 2], ["2026-11-10T21:00:00Z", 2], ["2026-11-10T22:00:00Z", 2], ["2026-11-10T23:00:00Z", 2], ["2026-11-11T00:00:00Z", 2], ["2026-11-11T01:00:00Z", 2], ["2026-11-11T02:00:00Z", 2], ["2026-11-11T03:00:00Z", 2], ["2026-11-11T04:00:00Z", 2], ["2026-11-11T05:00:00Z", 2], ["2026-11-11T06:00:00Z", 2], ["2026-11-11T07:00:00Z", 2], ["2026-11-11T08:00:00Z", 2], ["2026-11-11T09:00:00Z", 2], ["2026-11-11T10:00:00Z", 2], ["2026-11-11T11:00:00Z", 2], ["2026-11-11T12:00:00Z", 2], ["2026-11-11T13:00:00Z", 2], ["2026-11-11T14:00:00Z", 2], ["2026-11-11T15:00:00Z", 2], ["2026-11-11T16:00:00Z", 2], ["2026-11-11T17:00:00Z", 2], ["2026-11-11T18:00:00Z", 2], ["2026-11-11T19:00:00Z", 2], ["2026-11-11T20:00:00Z", 2], ["2026-11-11T21:00:00Z", 2], ["2026-11-11T22:00:00Z", 2], ["2026-11-11T23:00:00Z", 2], ["2026-11-12T00:00:00Z", 2], ["2026-11-12T01:00:00Z", 2], ["2026-11-12T02:00:00Z", 2], ["2026-11-12T03:00:00Z", 2], ["2026-11-12T04:00:00Z", 2], ["2026-11-12T05:00:00Z", 2], ["2026-11-12T06:00:00Z", 2], ["2026-11-12T07:00:00Z", 2], ["2026-11-12T08:00:00Z", 2], ["2026-11-12T09:00:00Z", 2], ["2026-11-12T10:00:00Z", 2], ["2026-11-12T11:00:00Z", 2], ["2026-11-12T12:00:00Z", 2], ["2026-11-12T13:00:00Z", 2], ["2026-11-12T14:00:00Z", 2], ["2026-11-12T15:00:00Z", 2], ["2026-11-12T16:00:00Z", 2], ["2026-11-12T17:00:00Z", 2], ["2026-11-12T18:00:00Z", 2], ["2026-11-12T19:00:00Z", 2], ["2026-11-12T20:00:00Z", 2], ["2026-11-12T21:00:00Z", 2], ["2026-11-12T22:00:00Z", 2], ["2026-11-12T23:00:00Z", 2], ["2026-11-13T00:00:00Z", 2], ["2026-11-13T01:00:00Z", 2], ["2026-11-13T02:00:00Z", 2], ["2026-11-13T03:00:00Z", 2], ["2026-11-13T04:00:00Z", 2], ["2026-11-13T05:00:00Z", 2], ["2026-11-13T06:00:00Z", 2], ["2026-11-13T07:00:00Z", 2], ["2026-11-13T08:00:00Z", 2], ["2026-11-13T09:00:00Z", 2], ["2026-11-13T10:00:00Z", 2], ["2026-11-13T11:00:00Z", 2], ["2026-11-13T12:00:00Z", 2], ["2026-11-13T13:00:00Z", 2], ["2026-11-13T14:00:00Z", 2], ["2026-11-13T15:00:00Z", 2], ["2026-11-13T16:00:00Z", 2], ["2026-11-13T17:00:00Z", 2], ["2026-11-13T18:00:00Z", 2], ["2026-11-13T19:00:00Z", 2], ["2026-11-13T20:00:00Z", 2], ["2026-11-13T21:00:00Z", 2], ["2026-11-13T22:00:00Z", 2], ["2026-11-13T23:00:00Z", 2], ["2026-11-14T00:00:00Z", 2], ["2026-11-14T01:00:00Z", 2], ["2026-11-14T02:00:00Z", 2], ["2026-11-14T03:00:00Z", 2], ["2026-11-14T04:00:00Z", 2], ["2026-11-14T05:00:00Z", 2], ["2026-11-14T06:00:00Z", 2], ["2026-11-14T07:00:00Z", 2], ["2026-11-14T08:00:00Z", 2], ["2026-11-14T09:00:00Z", 2], ["2026-11-14T10:00:00Z", 2], ["2026-11-14T11:00:00Z", 2], ["2026-11-14T12:00:00Z", 2], ["2026-11-14T13:00:00Z", 2], ["2026-11-14T14:00:00Z", 2], ["2026-11-14T15:00:00Z", 2], ["2026-11-14T16:00:00Z", 2], ["2026-11-14T17:00:00Z", 2], ["2026-11-14T18:00:00Z", 2], ["2026-11-14T19:00:00Z", 2], ["2026-11-14T20:00:00Z", 2], ["2026-11-14T21:00:00Z", 2], ["2026-11-14T22:00:00Z", 2], ["2026-11-14T23:00:00Z", 2], ["2026-11-15T00:00:00Z", 2], ["2026-11-15T01:00:00Z", 2], ["2026-11-15T02:00:00Z", 2], ["2026-11-15T03:00:00Z", 2], ["2026-11-15T04:00:00Z", 2], ["2026-11-15T05:00:00Z", 2], ["2026-11-15T06:00:00Z", 2], ["2026-11-15T07:00:00Z", 2], ["2026-11-15T08:00:00Z", 2], ["2026-11-15T09:00:00Z", 2], ["2026-11-15T10:00:00Z", 2], ["2026-11-15T11:00:00Z", 2], ["2026-11-15T12:00:00Z", 2], ["2026-11-15T13:00:00Z", 2], ["2026-11-15T14:00:00Z", 2], ["2026-11-15T15:00:00Z", 2], ["2026-11-15T16:00:00Z", 2], ["2026-11-15T17:00:00Z", 2], ["2026-11-15T18:00:00Z", 2], ["2026-11-15T19:00:00Z", 2], ["2026-11-15T20:00:00Z", 2], ["2026-11-15T21:00:00Z", 2], ["2026-11-15T22:00:00Z", 2], ["2026-11-15T23:00:00Z", 2], ["2026-11-16T00:00:00Z", 2], ["2026-11-16T01:00:00Z", 2], ["2026-11-16T02:00:00Z", 2], ["2026-11-16T03:00:00Z", 2], ["2026-11-16T04:00:00Z", 2], ["2026-11-16T05:00:00Z", 2], ["2026-11-16T06:00:00Z", 2], ["2026-11-16T07:00:00Z", 2], ["2026-11-16T08:00:00Z", 2], ["2026-11-16T09:00:00Z", 2], ["2026-11-16T10:00:00Z", 2], ["2026-11-16T11:00:00Z", 2], ["2026-11-16T12:00:00Z", 2], ["2026-11-16T13:00:00Z", 2], ["2026-11-16T14:00:00Z", 2], ["2026-11-16T15:00:00Z", 2], ["2026-11-16T16:00:00Z", 2], ["2026-11-16T17:00:00Z", 2], ["2026-11-16T18:00:00Z", 2], ["2026-11-16T19:00:00Z", 2], ["2026-11-16T20:00:00Z", 2], ["2026-11-16T21:00:00Z", 2], ["2026-11-16T22:00:00Z", 2], ["2026-11-16T23:00:00Z", 2], ["2026-11-17T00:00:00Z", 2], ["2026-11-17T01:00:00Z", 2], ["2026-11-17T02:00:00Z", 2], ["2026-11-17T03:00:00Z", 2], ["2026-11-17T04:00:00Z", 2], ["2026-11-17T05:00:00Z", 2], ["2026-11-17T06:00:00Z", 2], ["2026-11-17T07:00:00Z", 2], ["2026-11-17T08:00:00Z", 2], ["2026-11-17T09:00:00Z", 2], ["2026-11-17T10:00:00Z", 2], ["2026-11-17T11:00:00Z", 2], ["2026-11-17T12:00:00Z", 2], ["2026-11-17T13:00:00Z", 2], ["2026-11-17T14:00:00Z", 2], ["2026-11-17T15:00:00Z", 2], ["2026-11-17T16:00:00Z", 2], ["2026-11-17T17:00:00Z", 2], ["2026-11-17T18:00:00Z", 2], ["2026-11-17T19:00:00Z", 2], ["2026-11-17T20:00:00Z", 2], ["2026-11-17T21:00:00Z", 2], ["2026-11-17T22:00:00Z", 2], ["2026-11-17T23:00:00Z", 2], ["2026-11-18T00:00:00Z", 2], ["2026-11-18T01:00:00Z", 2], ["2026-11-18T02:00:00Z", 2], ["2026-11-18T03:00:00Z", 2], ["2026-11-18T04:00:00Z", 2], ["2026-11-18T05:00:00Z", 2], ["2026-11-18T06:00:00Z", 2], ["2026-11-18T07:00:00Z", 2], ["2026-11-18T08:00:00Z", 2], ["2026-11-18T09:00:00Z", 2], ["2026-11-18T10:00:00Z", 2], ["2026-11-18T11:00:00Z", 2], ["2026-11-18T12:00:00Z", 2], ["2026-11-18T13:00:00Z", 2], ["2026-11-18T14:00:00Z", 2], ["2026-11-18T15:00:00Z", 2], ["2026-11-18T16:00:00Z", 2], ["2026-11-18T17:00:00Z", 2], ["2026-11-18T18:00:00Z", 2], ["2026-11-18T19:00:00Z", 2], ["2026-11-18T20:00:00Z", 2], ["2026-11-18T21:00:00Z", 2], ["2026-11-18T22:00:00Z", 2], ["2026-11-18T23:00:00Z", 2], ["2026-11-19T00:00:00Z", 2], ["2026-11-19T01:00:00Z", 2], ["2026-11-19T02:00:00Z", 2], ["2026-11-19T03:00:00Z", 2], ["2026-11-19T04:00:00Z", 2], ["2026-11-19T05:00:00Z", 2], ["2026-11-19T06:00:00Z", 2], ["2026-11-19T07:00:00Z", 2], ["2026-11-19T08:00:00Z", 2], ["2026-11-19T09:00:00Z", 2], ["2026-11-19T10:00:00Z", 2], ["2026-11-19T11:00:00Z", 2], ["2026-11-19T12:00:00Z", 2], ["2026-11-19T13:00:00Z", 2], ["2026-11-19T14:00:00Z", 2], ["2026-11-19T15:00:00Z", 2], ["2026-11-19T16:00:00Z", 2], ["2026-11-19T17:00:00Z", 2], ["2026-11-19T18:00:00Z", 2], ["2026-11-19T19:00:00Z", 2], ["2026-11-19T20:00:00Z", 2], ["2026-11-19T21:00:00Z", 2], ["2026-11-19T22:00:00Z", 2], ["2026-11-19T23:00:00Z", 2], ["2026-11-20T00:00:00Z", 2], ["2026-11-20T01:00:00Z", 2], ["2026-11-20T02:00:00Z", 2], ["2026-11-20T03:00:00Z", 2], ["2026-11-20T04:00:00Z", 2], ["2026-11-20T05:00:00Z", 2], ["2026-11-20T06:00:00Z", 2], ["2026-11-20T07:00:00Z", 2], ["2026-11-20T08:00:00Z", 2], ["2026-11-20T09:00:00Z", 2], ["2026-11-20T10:00:00Z", 2], ["2026-11-20T11:00:00Z", 2], ["2026-11-20T12:00:00Z", 2], ["2026-11-20T13:00:00Z", 2], ["2026-11-20T14:00:00Z", 2], ["2026-11-20T15:00:00Z", 2], ["2026-11-20T16:00:00Z", 2], ["2026-11-20T17:00:00Z", 2], ["2026-11-20T18:00:00Z", 2], ["2026-11-20T19:00:00Z", 2], ["2026-11-20T20:00:00Z", 2], ["2026-11-20T21:00:00Z", 2], ["2026-11-20T22:00:00Z", 2], ["2026-11-20T23:00:00Z", 2], ["2026-11-21T00:00:00Z", 2], ["2026-11-21T01:00:00Z", 2], ["2026-11-21T02:00:00Z", 2], ["2026-11-21T03:00:00Z", 2], ["2026-11-21T04:00:00Z", 2], ["2026-11-21T05:00:00Z", 2], ["2026-11-21T06:00:00Z", 2], ["2026-11-21T07:00:00Z", 2], ["2026-11-21T08:00:00Z", 2], ["2026-11-21T09:00:00Z", 2], ["2026-11-21T10:00:00Z", 2], ["2026-11-21T11:00:00Z", 2], ["2026-11-21T12:00:00Z", 2], ["2026-11-21T13:00:00Z", 2], ["2026-11-21T14:00:00Z", 2], ["2026-11-21T15:00:00Z", 2], ["2026-11-21T16:00:00Z", 2], ["2026-11-21T17:00:00Z", 2], ["2026-11-21T18:00:00Z", 2], ["2026-11-21T19:00:00Z", 2], ["2026-11-21T20:00:00Z", 2], ["2026-11-21T21:00:00Z", 2], ["2026-11-21T22:00:00Z", 2], ["2026-11-21T23:00:00Z", 2], ["2026-11-22T00:00:00Z", 2], ["2026-11-22T01:00:00Z", 2], ["2026-11-22T02:00:00Z", 2], ["2026-11-22T03:00:00Z", 2], ["2026-11-22T04:00:00Z", 2], ["2026-11-22T05:00:00Z", 2], ["2026-11-22T06:00:00Z", 2], ["2026-11-22T07:00:00Z", 2], ["2026-11-22T08:00:00Z", 2], ["2026-11-22T09:00:00Z", 2], ["2026-11-22T10:00:00Z", 2], ["2026-11-22T11:00:00Z", 2], ["2026-11-22T12:00:00Z", 2], ["2026-11-22T13:00:00Z", 2], ["2026-11-22T14:00:00Z", 2], ["2026-11-22T15:00:00Z", 2], ["2026-11-22T16:00:00Z", 2], ["2026-11-22T17:00:00Z", 2], ["2026-11-22T18:00:00Z", 2], ["2026-11-22T19:00:00Z", 2], ["2026-11-22T20:00:00Z", 2], ["2026-11-22T21:00:00Z", 2], ["2026-11-22T22:00:00Z", 2], ["2026-11-22T23:00:00Z", 2], ["2026-11-23T00:00:00Z", 2], ["2026-11-23T01:00:00Z", 2], ["2026-11-23T02:00:00Z", 2], ["2026-11-23T03:00:00Z", 2], ["2026-11-23T04:00:00Z", 2], ["2026-11-23T05:00:00Z", 2], ["2026-11-23T06:00:00Z", 2], ["2026-11-23T07:00:00Z", 2], ["2026-11-23T10:00:00Z", 2], ["2026-11-23T11:00:00Z", 2], ["2026-11-23T12:00:00Z", 2], ["2026-11-23T13:00:00Z", 2], ["2026-11-23T14:00:00Z", 2], ["2026-11-23T15:00:00Z", 2], ["2026-11-23T16:00:00Z", 2], ["2026-11-23T17:00:00Z", 3], ["2026-11-23T18:00:00Z", 3], ["2026-11-23T19:00:00Z", 3], ["2026-11-23T20:00:00Z", 3], ["2026-11-23T21:00:00Z", 2], ["2026-11-23T22:00:00Z", 2], ["2026-11-23T23:00:00Z", 2], ["2026-11-24T00:00:00Z", 2], ["2026-11-24T01:00:00Z", 2], ["2026-11-24T02:00:00Z", 2], ["2026-11-24T03:00:00Z", 2], ["2026-11-24T04:00:00Z", 2], ["2026-11-24T05:00:00Z", 2], ["2026-11-24T06:00:00Z", 2], ["2026-11-24T07:00:00Z", 2], ["2026-11-24T08:00:00Z", 2], ["2026-11-24T09:00:00Z", 2], ["2026-11-24T10:00:00Z", 2], ["2026-11-24T11:00:00Z", 2], ["2026-11-24T12:00:00Z", 2], ["2026-11-24T13:00:00Z", 2], ["2026-11-24T14:00:00Z", 2], ["2026-11-24T15:00:00Z", 2], ["2026-11-24T16:00:00Z", 2], ["2026-11-24T17:00:00Z", 2], ["2026-11-24T18:00:00Z", 2], ["2026-11-24T19:00:00Z", 2], ["2026-11-24T20:00:00Z", 2], ["2026-11-24T21:00:00Z", 2], ["2026-11-24T22:00:00Z", 2], ["2026-11-24T23:00:00Z", 2], ["2026-11-25T00:00:00Z", 2], ["2026-11-25T01:00:00Z", 2], ["2026-11-25T02:00:00Z", 2], ["2026-11-25T03:00:00Z", 2], ["2026-11-25T04:00:00Z", 2], ["2026-11-25T05:00:00Z", 2], ["2026-11-25T06:00:00Z", 2], ["2026-11-25T07:00:00Z", 2], ["2026-11-25T08:00:00Z", 2], ["2026-11-25T09:00:00Z", 2], ["2026-11-25T10:00:00Z", 2], ["2026-11-25T11:00:00Z", 2], ["2026-11-25T12:00:00Z", 2], ["2026-11-25T13:00:00Z", 2], ["2026-11-25T14:00:00Z", 2], ["2026-11-25T15:00:00Z", 2], ["2026-11-25T16:00:00Z", 2], ["2026-11-25T17:00:00Z", 2], ["2026-11-25T18:00:00Z", 2], ["2026-11-25T19:00:00Z", 2], ["2026-11-25T20:00:00Z", 2], ["2026-11-25T21:00:00Z", 2], ["2026-11-25T22:00:00Z", 2], ["2026-11-25T23:00:00Z", 2], ["2026-11-26T00:00:00Z", 2], ["2026-11-26T01:00:00Z", 2], ["2026-11-26T02:00:00Z", 2], ["2026-11-26T03:00:00Z", 2], ["2026-11-26T04:00:00Z", 2], ["2026-11-26T05:00:00Z", 2], ["2026-11-26T06:00:00Z", 2], ["2026-11-26T07:00:00Z", 2], ["2026-11-26T08:00:00Z", 2], ["2026-11-26T09:00:00Z", 2], ["2026-11-26T10:00:00Z", 2], ["2026-11-26T11:00:00Z", 2], ["2026-11-26T12:00:00Z", 2], ["2026-11-26T13:00:00Z", 2], ["2026-11-26T14:00:00Z", 2], ["2026-11-26T15:00:00Z", 2], ["2026-11-26T16:00:00Z", 2], ["2026-11-26T17:00:00Z", 2], ["2026-11-26T18:00:00Z", 2], ["2026-11-26T19:00:00Z", 2], ["2026-11-26T20:00:00Z", 2], ["2026-11-26T21:00:00Z", 2], ["2026-11-26T22:00:00Z", 2], ["2026-11-26T23:00:00Z", 2], ["2026-11-27T00:00:00Z", 2], ["2026-11-27T01:00:00Z", 2], ["2026-11-27T02:00:00Z", 2], ["2026-11-27T03:00:00Z", 2], ["2026-11-27T04:00:00Z", 2], ["2026-11-27T05:00:00Z", 2], ["2026-11-27T06:00:00Z", 2], ["2026-11-27T07:00:00Z", 2], ["2026-11-27T08:00:00Z", 2], ["2026-11-27T09:00:00Z", 2], ["2026-11-30T05:00:00Z", 0], ["2026-12-02T05:00:00Z", 0], ["2026-12-03T05:00:00Z", 0], ["2026-12-04T05:00:00Z", 0], ["2026-12-05T00:00:00Z", 0], ["2026-12-05T05:00:00Z", 0], ["2026-12-05T06:00:00Z", 0], ["2026-12-06T06:00:00Z", 0], ["2026-12-06T11:00:00Z", 0], ["2026-12-07T15:00:00Z", 0], ["2026-12-09T05:00:00Z", 0], ["2026-12-09T10:00:00Z", 2], ["2026-12-09T11:00:00Z", 3], ["2026-12-09T12:00:00Z", 2], ["2026-12-09T13:00:00Z", 2], ["2026-12-09T14:00:00Z", 3], ["2026-12-09T15:00:00Z", 3], ["2026-12-09T16:00:00Z", 3], ["2026-12-09T17:00:00Z", 4], ["2026-12-09T18:00:00Z", 4], ["2026-12-09T19:00:00Z", 4], ["2026-12-09T20:00:00Z", 4], ["2026-12-09T21:00:00Z", 4], ["2026-12-09T22:00:00Z", 4], ["2026-12-09T23:00:00Z", 4], ["2026-12-10T00:00:00Z", 4], ["2026-12-10T01:00:00Z", 4], ["2026-12-10T02:00:00Z", 4], ["2026-12-10T03:00:00Z", 4], ["2026-12-10T04:00:00Z", 4], ["2026-12-10T05:00:00Z", 4], ["2026-12-10T06:00:00Z", 4], ["2026-12-10T07:00:00Z", 4], ["2026-12-10T08:00:00Z", 4], ["2026-12-10T09:00:00Z", 4], ["2026-12-10T10:00:00Z", 4], ["2026-12-10T11:00:00Z", 2], ["2026-12-10T12:00:00Z", 4], ["2026-12-10T13:00:00Z", 26], ["2026-12-10T14:00:00Z", 2], ["2026-12-10T15:00:00Z", 2], ["2026-12-10T16:00:00Z", 2], ["2026-12-10T17:00:00Z", 2], ["2026-12-10T18:00:00Z", 2], ["2026-12-10T19:00:00Z", 2], ["2026-12-10T20:00:00Z", 2], ["2026-12-10T21:00:00Z", 3], ["2026-12-10T22:00:00Z", 3], ["2026-12-10T23:00:00Z", 3], ["2026-12-11T00:00:00Z", 3], ["2026-12-11T01:00:00Z", 3], ["2026-12-11T02:00:00Z", 3], ["2026-12-11T03:00:00Z", 3], ["2026-12-11T04:00:00Z", 3], ["2026-12-11T05:00:00Z", 3], ["2026-12-11T06:00:00Z", 3], ["2026-12-11T07:00:00Z", 3], ["2026-12-11T08:00:00Z", 3], ["2026-12-11T09:00:00Z", 3], ["2026-12-11T10:00:00Z", 3], ["2026-12-11T11:00:00Z", 3], ["2026-12-11T12:00:00Z", 3], ["2026-12-11T13:00:00Z", 3], ["2026-12-11T14:00:00Z", 3], ["2026-12-11T15:00:00Z", 3], ["2026-12-11T16:00:00Z", 3], ["2026-12-11T17:00:00Z", 3], ["2026-12-11T18:00:00Z", 3], ["2026-12-11T19:00:00Z", 3], ["2026-12-11T20:00:00Z", 3], ["2026-12-11T21:00:00Z", 3], ["2026-12-11T22:00:00Z", 3], ["2026-12-11T23:00:00Z", 3], ["2026-12-12T00:00:00Z", 3], ["2026-12-12T01:00:00Z", 3], ["2026-12-12T02:00:00Z", 3], ["2026-12-12T03:00:00Z", 3], ["2026-12-12T04:00:00Z", 3], ["2026-12-12T05:00:00Z", 3], ["2026-12-12T06:00:00Z", 3], ["2026-12-12T07:00:00Z", 3], ["2026-12-12T08:00:00Z", 3], ["2026-12-12T09:00:00Z", 3], ["2026-12-12T10:00:00Z", 3], ["2026-12-12T11:00:00Z", 3], ["2026-12-12T12:00:00Z", 3], ["2026-12-12T13:00:00Z", 3], ["2026-12-12T14:00:00Z", 3], ["2026-12-12T15:00:00Z", 3], ["2026-12-12T16:00:00Z", 3], ["2026-12-12T17:00:00Z", 3], ["2026-12-12T18:00:00Z", 3], ["2026-12-12T19:00:00Z", 3], ["2026-12-12T20:00:00Z", 3], ["2026-12-12T21:00:00Z", 3], ["2026-12-12T22:00:00Z", 3], ["2026-12-12T23:00:00Z", 3], ["2026-12-13T00:00:00Z", 3], ["2026-12-13T01:00:00Z", 3], ["2026-12-13T02:00:00Z", 3], ["2026-12-13T03:00:00Z", 3], ["2026-12-13T04:00:00Z", 3], ["2026-12-13T05:00:00Z", 3], ["2026-12-13T06:00:00Z", 3], ["2026-12-13T07:00:00Z", 3], ["2026-12-13T08:00:00Z", 3], ["2026-12-13T09:00:00Z", 3], ["2026-12-13T10:00:00Z", 3], ["2026-12-13T11:00:00Z", 3], ["2026-12-13T12:00:00Z", 3], ["2026-12-13T13:00:00Z", 3], ["2026-12-13T14:00:00Z", 3], ["2026-12-13T15:00:00Z", 3], ["2026-12-13T16:00:00Z", 3], ["2026-12-13T17:00:00Z", 3], ["2026-12-13T18:00:00Z", 3], ["2026-12-13T19:00:00Z", 3], ["2026-12-13T20:00:00Z", 3], ["2026-12-13T21:00:00Z", 3], ["2026-12-13T22:00:00Z", 3], ["2026-12-13T23:00:00Z", 3], ["2026-12-14T00:00:00Z", 3], ["2026-12-14T01:00:00Z", 3], ["2026-12-14T02:00:00Z", 3], ["2026-12-14T03:00:00Z", 3], ["2026-12-14T04:00:00Z", 3], ["2026-12-14T05:00:00Z", 3], ["2026-12-14T06:00:00Z", 3], ["2026-12-14T07:00:00Z", 3], ["2026-12-14T08:00:00Z", 3], ["2026-12-14T09:00:00Z", 3], ["2026-12-14T10:00:00Z", 3], ["2026-12-14T11:00:00Z", 3], ["2026-12-14T12:00:00Z", 3], ["2026-12-14T13:00:00Z", 3], ["2026-12-14T14:00:00Z", 3], ["2026-12-14T15:00:00Z", 3], ["2026-12-14T16:00:00Z", 3], ["2026-12-14T17:00:00Z", 3], ["2026-12-14T18:00:00Z", 3], ["2026-12-14T19:00:00Z", 3], ["2026-12-14T20:00:00Z", 3], ["2026-12-14T21:00:00Z", 3], ["2026-12-14T22:00:00Z", 3], ["2026-12-14T23:00:00Z", 3], ["2026-12-15T00:00:00Z", 3], ["2026-12-15T01:00:00Z", 3], ["2026-12-15T02:00:00Z", 3], ["2026-12-15T03:00:00Z", 3], ["2026-12-15T04:00:00Z", 3], ["2026-12-15T05:00:00Z", 3], ["2026-12-15T06:00:00Z", 3], ["2026-12-15T07:00:00Z", 3], ["2026-12-15T08:00:00Z", 2], ["2026-12-15T09:00:00Z", 2]]}</script>
+<script>
+{
+const D = JSON.parse(document.getElementById("data").textContent);
+const NS = "http://www.w3.org/2000/svg";
+const fmt = (n) => n.toLocaleString("en-US");
+const mon = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const dlabel = (s) => { const [y, m, d] = s.split("-").map(Number); return d + " " + mon[m - 1]; };
+const el = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.append(e); return e; };
+const days = (rows) => { const out = [], a = new Date(rows[0].d + "T00:00:00Z"), b = new Date(rows[rows.length - 1].d + "T00:00:00Z"); for (let t = a; t <= b; t = new Date(+t + 864e5)) out.push(t.toISOString().slice(0, 10)); return out; };
+
+function key(id, keys) {
+  document.getElementById(id).innerHTML = keys.map((k, i) => '<li><i style="background:var(--s' + i + ')"></i>' + k + '</li>').join("");
+}
+
+function bars(id, readId, rows, keys, capAt) {
+  const svg = document.querySelector("#" + id + " svg"), read = document.getElementById(readId);
+  const all = days(rows), byDay = new Map(rows.map((r) => [r.d, r]));
+  const data = all.map((d) => { const r = byDay.get(d) || {}; const v = keys.map((k) => r[k] || 0); return {d, v, t: v.reduce((a, b) => a + b, 0)}; });
+  const draw = () => {
+    const W = svg.clientWidth || 600, H = Math.max(200, Math.min(340, W * 0.42)), top = 18, bot = 24;
+    const totals = data.map((x) => x.t).sort((a, b) => a - b), q = totals[Math.floor(totals.length * 0.9)] || 1;
+    let max = totals[totals.length - 1] || 1; if (capAt && max > q * 3) max = Math.ceil(q * 2);
+    const step = Math.pow(10, Math.floor(Math.log10(max))), nice = Math.ceil(max / step) * step;
+    const left = 12 + 7.5 * fmt(nice).length, w = (W - left - 4) / data.length;
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H); svg.replaceChildren();
+    const y = (v) => H - bot - (Math.min(v, nice) / nice) * (H - top - bot);
+    const g = el("g", {class: "grid"}, svg);
+    for (let i = 0; i <= 4; i++) { const v = nice * i / 4, yy = y(v); el("line", {x1: left, x2: W - 4, y1: yy, y2: yy}, g); const t = el("text", {x: left - 6, y: yy + 4, "text-anchor": "end"}, svg); t.textContent = fmt(Math.round(v)); }
+    const every = Math.max(1, Math.ceil(data.length / Math.max(2, Math.floor((W - left) / 64))));
+    data.forEach((x, i) => {
+      let acc = 0;
+      x.v.forEach((v, k) => { if (!v) return; const y0 = y(acc), y1 = y(acc + v); acc += v; if (y0 - y1 > 0) el("rect", {x: left + i * w + w * 0.08, width: w * 0.84, y: y1, height: y0 - y1, fill: "var(--s" + k + ")"}, svg); });
+      if (i % every === 0) { const t = el("text", {x: left + i * w + w / 2, y: H - 6, "text-anchor": "middle"}, svg); t.textContent = dlabel(x.d); }
+    });
+    let lastEnd = -1e9;
+    data.map((x, i) => [x, i]).filter(([x]) => x.t > nice).sort((a, b) => b[0].t - a[0].t).forEach(([x, i]) => {
+      const cx = left + i * w + w / 2, half = 4 * fmt(x.t).length + 4;
+      if (Math.abs(cx - lastEnd) < half * 2) return; lastEnd = cx;
+      const t = el("text", {x: cx, y: 12, "text-anchor": "middle"}, svg); t.textContent = fmt(x.t);
+    });
+    const hit = el("rect", {x: left, y: 0, width: W - left - 4, height: H - bot, fill: "transparent"}, svg);
+    const show = (e) => { const r = svg.getBoundingClientRect(), mx = (e.clientX - r.left) * W / r.width, i = Math.max(0, Math.min(data.length - 1, Math.floor((mx - left) / w))), x = data[i]; read.textContent = dlabel(x.d) + ": " + keys.map((k, j) => k + " " + fmt(x.v[j])).join(", ") + " (total " + fmt(x.t) + ")"; };
+    hit.addEventListener("pointermove", show); hit.addEventListener("pointerdown", show);
+  };
+  const ro = new ResizeObserver(draw); ro.observe(svg);
+}
+
+function line(id, readId, pts) {
+  const svg = document.querySelector("#" + id + " svg"), read = document.getElementById(readId);
+  const P = pts.map(([t, v]) => [Date.parse(t), v]);
+  const draw = () => {
+    const W = svg.clientWidth || 600, H = Math.max(200, Math.min(340, W * 0.42)), top = 10, bot = 24, left = 34;
+    const t0 = P[0][0], t1 = P[P.length - 1][0], vmax = Math.max(1, ...P.map((p) => p[1]));
+    const nice = Math.ceil(vmax / 5) * 5, x = (t) => left + (t - t0) / (t1 - t0 || 1) * (W - left - 8), y = (v) => H - bot - v / nice * (H - top - bot);
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H); svg.replaceChildren();
+    const g = el("g", {class: "grid"}, svg);
+    for (let i = 0; i <= 4; i++) { const v = nice * i / 4, yy = y(v); el("line", {x1: left, x2: W - 8, y1: yy, y2: yy}, g); const t = el("text", {x: left - 6, y: yy + 4, "text-anchor": "end"}, svg); t.textContent = fmt(v); }
+    const n = Math.max(2, Math.floor((W - left) / 80));
+    for (let i = 0; i <= n; i++) { const t = t0 + (t1 - t0) * i / n, d = new Date(t); const tx = el("text", {x: x(t), y: H - 6, "text-anchor": i === 0 ? "start" : i === n ? "end" : "middle"}, svg); tx.textContent = d.getUTCDate() + " " + mon[d.getUTCMonth()]; }
+    let dstr = "", prev = null;
+    for (const [t, v] of P) { dstr += (prev === null || t - prev > 2 * 36e5 ? "M" : "L") + x(t).toFixed(1) + "," + y(v).toFixed(1); prev = t; }
+    el("path", {d: dstr, fill: "none", stroke: "var(--s0)", "stroke-width": 1.5}, svg);
+    const dot = el("circle", {r: 4, fill: "var(--acc)", stroke: "var(--s0)", visibility: "hidden"}, svg);
+    const hit = el("rect", {x: left, y: 0, width: W - left - 8, height: H - bot, fill: "transparent"}, svg);
+    const show = (e) => { const r = svg.getBoundingClientRect(), mx = (e.clientX - r.left) * W / r.width, t = t0 + (mx - left) / (W - left - 8) * (t1 - t0);
+      let best = P[0]; for (const p of P) if (Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
+      dot.setAttribute("cx", x(best[0])); dot.setAttribute("cy", y(best[1])); dot.setAttribute("visibility", "visible");
+      const d = new Date(best[0]); read.textContent = d.getUTCDate() + " " + mon[d.getUTCMonth()] + ", " + String(d.getUTCHours()).padStart(2, "0") + ":00 UTC: " + best[1] + " channels"; };
+    hit.addEventListener("pointermove", show); hit.addEventListener("pointerdown", show);
+  };
+  const ro = new ResizeObserver(draw); ro.observe(svg);
+}
+
+const G = ["Our miners", "Outside miners", "Our tests and probes", "Outside noise"];
+key("k1", G); bars("c1", "r1", D.daily, G, false);
+const T = ["From home", "From outside"];
+key("k2", T); bars("c2", "r2", D.tcp, T, true);
+line("c3", "r3", D.chan);
+}
+</script>
+</body>
+</html>
