@@ -52,7 +52,7 @@ dl{margin:0}dt{font-weight:500;margin-top:12px}dd{margin:2px 0 0;color:var(--mut
 <header class="band"><div class="wrap">
 <h1>Four outside operators have mined through the public SV2 endpoint since 2 Nov</h1>
 <p>A public Stratum V2 endpoint, reachable as mineonsv2.hedwig.sh and sv2.devcrew.cc on port 3336, sits in front of a DATUM gateway that mines on OCEAN. This page counts who connected to it, from the gateway's own log and the logs of the two entry relays.</p>
-<p class="meta">Data from 2 Nov to 23 Dec 2026, 09:10 UTC.</p>
+<p class="meta">Data from 2 Nov to 23 Dec 2026, 09:24 UTC.</p>
 <div class="figs">
 <div><b>1,642</b><span>SV2 sessions on the gateway, 543 of them with an SV2 handshake</span></div>
 <div><b>10,364</b><span>TCP connections at the two entries, 92% from our home network</span></div>
@@ -71,7 +71,7 @@ dl{margin:0}dt{font-weight:500;margin-top:12px}dd{margin:2px 0 0;color:var(--mut
 </dl>
 </details>
 </div></header>
-<section class="band" id="latest"><div class="wrap"><h2>Latest analysis, 23 Dec 2026</h2><p>Since the run of 22 Dec the endpoint logged 8 new sessions and 9 new TCP connections, every one of them passing the relay&#x27;s tunnel to the gateway. Two of the new sessions were our own probes, four were outside connections that never sent a handshake, and two were our Bitaxe on the balcony reconnecting. No outside operator opened a new session and no new operator appeared.</p><p>Operator D&#x27;s SRI translator proxy session from 21 Dec 21:18Z is still open after 1 day 11 hours, with one channel through sv2.devcrew.cc. Our Bitaxe on the balcony closed its 27-hour session on 22 Dec at 19:50Z and reconnected 16 seconds later; that session was closed by the client on 23 Dec at 00:18Z after 4 hours 27 minutes, the next one lasted one minute, and the miner has not come back to the endpoint since; the data does not say why. Our other Bitaxe has held one session since 21 Dec 16:36Z. There were no kicks, pool-link drops or restarts, and open channels peaked at 3 per hour, down to 2 since 23 Dec 01:00Z, against the all-time peak of 26.</p></div></section>
+<section class="band" id="latest"><div class="wrap"><h2>Latest analysis, 23 Dec 2026</h2><p>Since the run of 22 Dec the endpoint logged 8 new sessions and 9 new TCP connections, every one of them passing the relay&#x27;s tunnel to the gateway. Two of the new sessions were our own probes, four were outside connections that never sent a handshake, and two were our Bitaxe on the balcony reconnecting. No outside operator opened a new session and no new operator appeared. A second refresh on 23 Dec at 09:24Z found nothing new since the one at 09:10Z.</p><p>Operator D&#x27;s SRI translator proxy session from 21 Dec 21:18Z is still open after 1 day 12 hours, with one channel through sv2.devcrew.cc. Our Bitaxe on the balcony closed its 27-hour session on 22 Dec at 19:50Z and reconnected 16 seconds later; that session was closed by the client on 23 Dec at 00:18Z after 4 hours 27 minutes, the next one lasted one minute, and the miner has not come back to the endpoint in the 9 hours since; the data does not say why. Our other Bitaxe has held one session since 21 Dec 16:36Z. There were no kicks, pool-link drops or restarts, and open channels peaked at 3 per hour, down to 2 since 23 Dec 01:00Z, against the all-time peak of 26.</p></div></section>
 <section class="band plane"><div class="wrap">
 <h2>SV2 sessions per day</h2>
 <p>A session is one connection accepted by the gateway. Outside miners are few and recent; most sessions are our own Bitaxes reconnecting, our tests, and scanners.</p>
@@ -101,7 +101,7 @@ dl{margin:0}dt{font-weight:500;margin-top:12px}dd{margin:2px 0 0;color:var(--mut
 <p>Each row is one outside address that opened mining sessions. Names are letters, not addresses. "Most channels" is the highest count on one connection; Operator C's SRI proxy reached the gateway's limit of 64 on 10 Dec, which was raised to 256 that day.</p>
 <div class="scroll"><table class="stack">
 <thead><tr><th>Operator</th><th>Clients (sessions)</th><th>First seen</th><th>Last seen</th><th>Sessions</th><th>Longest session</th><th>Most channels</th><th>Entry</th></tr></thead>
-<tbody><tr><td>Operator A</td><td>SRI translator proxy (8), NerdAxeGamma (outside) (1)</td><td>2 Nov</td><td>3 Nov</td><td>9</td><td>2 h 13 min</td><td>1</td><td>mineonsv2.hedwig.sh</td></tr><tr><td>Operator B</td><td>Braiins (outside) (1)</td><td>23 Nov</td><td>23 Nov</td><td>1</td><td>3 h 12 min</td><td>1</td><td>mineonsv2.hedwig.sh</td></tr><tr><td>Operator C</td><td>SRI translator proxy (14), NerdAxeGamma (outside) (4)</td><td>9 Dec</td><td>15 Dec</td><td>18</td><td>4 d 9 h</td><td>64</td><td>mineonsv2.hedwig.sh, sv2.devcrew.cc</td></tr><tr><td>Operator D</td><td>SRI translator proxy (6)</td><td>15 Dec</td><td>23 Dec</td><td>6</td><td>1 d 11 h</td><td>1</td><td>sv2.devcrew.cc</td></tr></tbody>
+<tbody><tr><td>Operator A</td><td>SRI translator proxy (8), NerdAxeGamma (outside) (1)</td><td>2 Nov</td><td>3 Nov</td><td>9</td><td>2 h 13 min</td><td>1</td><td>mineonsv2.hedwig.sh</td></tr><tr><td>Operator B</td><td>Braiins (outside) (1)</td><td>23 Nov</td><td>23 Nov</td><td>1</td><td>3 h 12 min</td><td>1</td><td>mineonsv2.hedwig.sh</td></tr><tr><td>Operator C</td><td>SRI translator proxy (14), NerdAxeGamma (outside) (4)</td><td>9 Dec</td><td>15 Dec</td><td>18</td><td>4 d 9 h</td><td>64</td><td>mineonsv2.hedwig.sh, sv2.devcrew.cc</td></tr><tr><td>Operator D</td><td>SRI translator proxy (6)</td><td>15 Dec</td><td>23 Dec</td><td>6</td><td>1 d 12 h</td><td>1</td><td>sv2.devcrew.cc</td></tr></tbody>
 </table></div>
 </div></section>
 
@@ -150,7 +150,7 @@ dl{margin:0}dt{font-weight:500;margin-top:12px}dd{margin:2px 0 0;color:var(--mut
 <dt>Sources</dt><dd>The gateway's log (connections, handshakes with the client's vendor string, channel opens, closes and their reason, channel counts every five minutes) and the haproxy logs of the two entries: the VPS behind mineonsv2.hedwig.sh since 2 Nov and the relay behind sv2.devcrew.cc since 9 Dec. Haproxy writes a line when a connection closes, so connections still open are not in the TCP counts.</dd>
 <dt>Matching</dt><dd>Each gateway session is paired with the entry connection that carried it, by time (within three seconds). "Home" is the address our own Bitaxes connect from.</dd>
 <dt>Privacy</dt><dd>No IP address, bitcoin address or outside worker name is in this page. Outside addresses are counted, and those that mined are named by letter.</dd>
-<dt>Generated</dt><dd>23 Dec 2026, 09:10 UTC, by a script that reads the logs only.</dd>
+<dt>Generated</dt><dd>23 Dec 2026, 09:24 UTC, by a script that reads the logs only.</dd>
 </dl>
 </div></footer>
 
